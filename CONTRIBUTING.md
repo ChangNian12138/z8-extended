@@ -13,7 +13,7 @@ Before implementing a feature that adds or changes any of the following, please 
 - Any new or resized **ROM bank**
 - Any new or shared **ROM hook address**
 - Any fixed **DRAM scratch / mailbox / NVM** address
-- Any native **menu page, menu row, or custom control (`f2` / `g1` / `g2`)** slot
+- Any other native **menu page, menu row, or custom control (`f2` / `g1` / `g2`)** slot
 
 See [docs/architecture.md](docs/architecture.md) and [modules/registry.json](modules/registry.json) for the current ROM bank map.
 
@@ -24,6 +24,8 @@ See [docs/architecture.md](docs/architecture.md) and [modules/registry.json](mod
 - **Native source modules (`modules/<name>/`)**
   - Use this for clean-room C/ASM features authored in source form and compiled directly by `core/pipeline/builder.py`.
   - If a module is optional, provide a zero-overhead stub (see `modules/lut-3d/stub/` and `modules/usb-diag/stub/` for examples) and register it in `modules/registry.json`.
+- **Pages and rows in `Setup → Z8 Extensions`**
+  - Follow [docs/ui-framework.md](docs/ui-framework.md). Pages are tables next to their module and need no address coordination.
 - **External third-party compatibility adapters (`compat/<name>/`)**
   - When integrating an external firmware patch or third-party project, follow the **non-fork external dynamic relocator** pattern used by `compat/nfp/` (e.g., `--with-<name> /path/to/upstream`).
   - Do **not** commit precompiled binaries, vendored upstream dumps, or encoded binary diffs (such as zlib/base64 blobs wrapped in `.json`) into this repository.

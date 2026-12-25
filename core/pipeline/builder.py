@@ -262,7 +262,12 @@ def required_paths_for_plan(plan: dict) -> list[Path]:
         r / 'core/runtime/ext_menu/ext_help.inc',
         r / 'core/runtime/ext_menu/af_follow.h',
         r / 'core/runtime/ext_menu/ext_menu_ro_tables.c',
+        r / 'core/runtime/ext_menu/ext_menu_text.h',
         r / 'core/runtime/ext_menu/gen_ext_menu_tables.py',
+        r / 'core/ui/z8_ui.c',
+        r / 'core/ui/z8_ui.h',
+        r / 'core/ui/pages.def',
+        *(r / src for src in ui_page_sources()),
         r / 'core/layer0/layer0_provider.c',
         r / 'core/layer0/photo_workspace.c',
         r / 'core/layer0/lut_hooks.S',
@@ -451,6 +456,12 @@ def required_paths_for_plan(plan: dict) -> list[Path]:
             r / 'compat/spaf/NOTICE.md',
         ]
     return req
+
+
+def ui_page_sources() -> list[str]:
+    """Menu page files listed in core/ui/pages.def, each once."""
+    text = (REPO_ROOT / 'core/ui/pages.def').read_text(encoding='utf-8')
+    return list(dict.fromkeys(re.findall(r'^Z8UI_PAGE\(.*"([^"]+)"\)$', text, re.M)))
 
 
 def check_paths_for_plan(plan: dict) -> list[str]:
@@ -1200,7 +1211,7 @@ SECTIONS {
         '-fno-pic', '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
         '-ffunction-sections', '-fdata-sections', '-mgeneral-regs-only', '-mstrict-align',
         '-moutline', '-mno-outline-atomics', '-Wall', '-Wextra', '-Werror',
-        '-I', str(ext_menu_dir), '-I', str(c64_src_dir), '-I', str(sq_src_dir),
+        '-I', str(ext_menu_dir), '-I', str(REPO_ROOT / 'core/ui'), '-I', str(c64_src_dir), '-I', str(sq_src_dir),
         '-I', str(ptp_src_dir), '-I', str(inc_dir), '-I', str(disp_inc),
         '-I', str(filmsim_src / 'include'), '-I', str(layer0_dir), '-I', str(lut_core_dir),
         '-I', str(live_src / 'ui'), '-I', str(live_src / 'codec'), '-I', str(live_src / 'codec/freestanding'),
@@ -1225,6 +1236,8 @@ SECTIONS {
         ext_menu_dir / 'ext_cfg.c',
         ext_menu_dir / 'ext_menu_ui.c',
         ext_menu_dir / 'ext_menu_ro_tables.c',
+        REPO_ROOT / 'core/ui/z8_ui.c',
+        *(REPO_ROOT / src for src in ui_page_sources()),
         c64_src_dir / 'slotcard.c',
         live_src / 'codec/pair_journal.c',
         (ptp_src_dir / 'z8_nf_ptp.c') if plan.get('usb_diag_enabled') else (ptp_stub_dir / 'usb_diag_stub.c'),
@@ -1356,6 +1369,10 @@ SECTIONS {
             ], check=True)
             font_stamp.write_text(font_key + '\n', encoding='utf-8')
         face_index_args = ['--extra', str(s3_fonts)]
+        # A character the camera cannot draw is a build error, not a blank on the screen.
+        gen_ext = load_mod('z8ext_gen_ext', ext_menu_dir / 'gen_ext_menu_tables.py')
+        gen_ext.audit_stage3_cjk_glyphs(stock_main_path.read_bytes(), gen_ext.menu_text_sources(),
+                                        s3_fonts / 'cjk_ext_1.hif', s3_fonts / 'cjk_ext_2.hif')
     subprocess.run([sys.executable, '-B', str(REPO_ROOT / 'core/font-cjk/face_outlines.py'),
                     str(stock_main_path), str(obj / 'face_hif.h'), *face_index_args], check=True)
     enrux_objs = [obj / 'v71nf_enrux_z8_enroll_hud_card.c.o']
@@ -1559,7 +1576,10 @@ SECTIONS {{
     *v71nf_p0ux_p0_enroll_plan.c.o(.text* .face_ux* .rodata*)
     *v71r7_b1_layer0_provider.c.o(.reserve_slot_a.l0_pvtr .reserve_slot_c.l0_pvtr .reserve_slot_c.l0_cold .reserve_slot_d.l0_pvtr)
     *filmsim_02-z8_hdf_kernels.c.o(.rodata.hdf_srgb_lin_lo .rodata.hdf_srgb_lin_hi)
-    *v71nf_ext_ext_menu_ui.c.o(.menu_help.index)
+    *v71nf_ext_*.o(.menu_help.index)
+    *v71nf_ext_*_page.c.o(.rodata.*rows)
+    *v71nf_ext_root_page.c.o(.menu_help.sc)
+    *v71nf_ext_lut_page.c.o(.menu_help.en)
     *(.reserve_font_a .reserve_font_a.*)
   }}
   ASSERT(SIZEOF(.reserve_font_a) <= 0x6000, "reserve_font_a overflow")
@@ -1567,7 +1587,7 @@ SECTIONS {{
   .reserve_lang_a 0x40acfb00 : {{
     *v71nf_reid_p0_reid_fsm.c.o(.text* .face_reid_p0* .rodata*)
     *v71nf_reid_p0_reid_body_fsm.c.o(.face_c2_zoom .face_c2_zoom.* .text.p0_reid_classify_face_tier* .face_reid_p0.text.p0_reid_classify_face_tier*)
-    *v71nf_ext_ext_menu_ui.c.o(.menu_help.sc)
+    *v71nf_ext_*.o(.menu_help.sc)
     *(.reserve_lang_a .reserve_lang_a.*)
   }}
   ASSERT(SIZEOF(.reserve_lang_a) <= 0x3300, "reserve_lang_a overflow")
@@ -1635,7 +1655,7 @@ SECTIONS {{
 
   /* Shared extension language blocks end below this page-aligned bank. */
   .menu_aux 0x40a78000 : {{
-    *v71nf_ext_ext_menu_ui.c.o(.menu_help.zh .menu_help.tc .menu_help.ja)
+    *v71nf_ext_*.o(.menu_help.zh .menu_help.tc .menu_help.ja)
     *v71nf_aicore_z8_faceprio_hook.c.o(.text.fp_sync_shadow_from_dv)
     *v71nf_ext_ext_menu_ui.c.o(.text.ext_menu_activate)
     *live_runtime.c.o(.text.live_event_wrap)
@@ -1961,7 +1981,7 @@ SECTIONS {{
 
   .reserve_font_b 0x40bfb000 : {{
     *v71nf_c2hd_z8_c2_hd.c.o(.reserve_font_b*)
-    *v71nf_ext_ext_menu_ui.c.o(.menu_help.en)
+    *v71nf_ext_*.o(.menu_help.en)
     *(.reserve_font_b .reserve_font_b.*)
   }}
   ASSERT(SIZEOF(.reserve_font_b) <= 0x5000, "reserve_font_b overflow")

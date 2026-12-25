@@ -1,0 +1,24 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Every page behind Setup -> Z8 Extensions (native Page 0x5D5).
+ *
+ *   Z8UI_PAGE(ID, number, name, "source")   described by a table in "source"
+ *   Z8UI_LEGACY(ID, number)                 still drawn by the switch in ext_menu_ui.c
+ *
+ * To add a page: take the next free number and add one line. The builder, the host
+ * tests and the glyph audit all read their file list from here.
+ * Numbers have no gaps and are never reused. Order does not matter. */
+Z8UI_PAGE(ROOT,          0, root,        "core/ui/root_page.c")
+Z8UI_PAGE(LIVE,          1, live,        "modules/live-photo/ui/live_page.c")
+Z8UI_PAGE(FILMSIM,       2, filmsim,     "modules/filmsim-hdf/ui/filmsim_page.c")
+Z8UI_PAGE(LUT,           3, lut,         "modules/lut-3d/ui/lut_page.c")
+Z8UI_LEGACY(C64,         4)
+Z8UI_LEGACY(DIAG,        5)
+Z8UI_LEGACY(SQ,          6)
+Z8UI_LEGACY(FACEPRIO,    7)
+Z8UI_LEGACY(FACE_LIST,   8)
+Z8UI_LEGACY(FACE_DETAIL, 9)
+Z8UI_LEGACY(AF_OPT,      10)
+Z8UI_LEGACY(AF_MORE,     11)
+Z8UI_LEGACY(PHOTO_SOURCE, 12)
+Z8UI_LEGACY(C64_DEL,     13)
+Z8UI_PAGE(LIVE_FORMAT,   14, live_format, "modules/live-photo/ui/live_page.c")

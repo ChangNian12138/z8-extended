@@ -261,8 +261,12 @@ echo "[6/9] Host ASan+UBSan: modules/ai-af + modules/face-priority + core/runtim
   -I"$ROOT/modules/face-priority/integration" \
   -I"$ROOT/modules/face-priority/reid_engine" \
   -I"$ROOT/modules/face-priority/ui" \
-  "$ROOT/tests/test_ext_help_host.c" -o "$TMPDIR_TESTS/test_ext_help_host"
+  -I"$ROOT/core/ui" \
+  "$ROOT/tests/test_ext_help_host.c" "$ROOT/core/ui/z8_ui.c" -o "$TMPDIR_TESTS/test_ext_help_host"
 "$TMPDIR_TESTS/test_ext_help_host"
+
+echo "Host ASan+UBSan: menu row engine, page tables and menu snapshot (tests/ui)"
+CC="$CC" bash "$ROOT/tests/ui/menu.sh" check
 
 "$CC" "${ASAN_FLAGS[@]}" ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"} -DV71R7_HOST_TEST=1 \
   -I"$ROOT/core/include" \

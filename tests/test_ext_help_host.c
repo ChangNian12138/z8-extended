@@ -3,6 +3,13 @@
 #define Z8_BIRD_AF
 #include "ext_menu_ui.c"
 
+/* Table pages carry their own help: tests/ui/test_z8_ui.c checks those, here they are empty. */
+#define Z8UI_PAGE(id, number, name, source) const Z8UiPage z8ui_page_##name = { 0 };
+#define Z8UI_LEGACY(id, number)
+#include "pages.def"
+#undef Z8UI_PAGE
+#undef Z8UI_LEGACY
+
 int sq_native_lookup_text(int32_t lang, uint32_t id, const uint16_t **text, uint32_t *bytes) {
     return 0;
 }
@@ -13,26 +20,27 @@ int main(void) {
     unsigned char used[H_COUNT] = {0};
     for (unsigned safe = 0; safe <= 2; ++safe) {
         snap.safe_bypass = !!safe;
-        for (unsigned view = 0; view <= VIEW_LIVE_FORMAT; ++view) {
+        for (unsigned view = 0; view < Z8UI_VIEW_COUNT; ++view) {
+            if (z8ui_page(view)) continue;
             for (unsigned n = 0; n <= Z8_ENROLL_MAX_UI_PERSONS; ++n) {
                 snap.fp_person_count = n;
                 snap.c64_used_slots = n;
                 unsigned count = view_row_count(view, &snap);
                 assert(count <= EXT_CHILD_ROWS);
                 for (unsigned i = 0; i < count; ++i) {
-                    const ExtLabel4 *tip = help_for_row(view, i, safe, !n);
+                    const ExtLabel4 *tip = help_for_row(view, i, !n);
                     assert(tip != &k_help);
-                    assert((tip == &help_labels[H_back]) == (view == VIEW_ROOT ? i == count-1 : i == 0));
+                    assert((tip == &help_labels[H_back]) == (i == 0));
                     used[tip - help_labels] = 1;
                 }
             }
         }
     }
-    assert(help_for_row(VIEW_AF_OPT, 1, 0, 0) == &help_labels[H_bird]);
-    assert(help_for_row(VIEW_AF_OPT, 3, 0, 0) == &help_labels[H_follow]);
-    assert(help_for_row(VIEW_AF_OPT, 4, 0, 0) == &help_labels[H_scene]);
-    assert(help_for_row(VIEW_AF_OPT, 5, 0, 0) == &help_labels[H_style]);
-    assert(help_for_row(VIEW_AF_MORE, 1, 0, 0) == &help_labels[H_lock]);
+    assert(help_for_row(VIEW_AF_OPT, 1, 0) == &help_labels[H_bird]);
+    assert(help_for_row(VIEW_AF_OPT, 3, 0) == &help_labels[H_follow]);
+    assert(help_for_row(VIEW_AF_OPT, 4, 0) == &help_labels[H_scene]);
+    assert(help_for_row(VIEW_AF_OPT, 5, 0) == &help_labels[H_style]);
+    assert(help_for_row(VIEW_AF_MORE, 1, 0) == &help_labels[H_lock]);
     for (unsigned l = 0; l < 4; ++l) {
         for (unsigned id = 0x1f54; id <= 0x1f5a; ++id) {
             const uint16_t *text;
