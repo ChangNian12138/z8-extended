@@ -8,6 +8,7 @@
  *   - native_display.c (attach_global / present / detach / OpenVG state restore)
  */
 #include "z8_display_vg.h"
+#include "z8_present_native.h"
 #include "z8_display_mem.h"
 #include <assert.h>
 #include <stdio.h>
@@ -99,7 +100,18 @@ static uint32_t mock_get_vis(void *s) { (void)s; return 0u; }
 static void mock_set_vis(void *s, uint32_t v) { (void)s;(void)v; }
 static void mock_paint_rect(const uint16_t *r, const uint32_t *sz, const void *b, void *p) { (void)r;(void)sz;(void)b;(void)p; }
 static void mock_rgba_f32(uint32_t rgba, void *out) { (void)rgba; fx_memset(out, 0, 16u); }
-static void *mock_cur_page(void) { return NULL; }
+static void *g_cur_page;
+static uint32_t g_repaints;
+static void *mock_cur_page(void) { return g_cur_page; }
+static void mock_clear_rect(const uint16_t *r, const uint32_t *size, void *p) {
+    (void)p;
+    assert(r && size);
+}
+static uint32_t mock_dispatch(void *surface, void *a, void *b) {
+    assert(surface == g_surface && !a && !b);
+    ++g_repaints;
+    return 1;
+}
 static void mock_submit(void *prog, uint32_t a, uint32_t b) { (void)prog; assert(a == 3u && b == 7u); ++g_submits; }
 static uint32_t mock_ext_draw(void *surf, void *a, void *b) {
     (void)a; (void)b;
@@ -173,6 +185,8 @@ const FxNativeDisplayProfile fx_native_display_profile = {
     .gui_target_dimensions = P(mock_dims),
     .native_constant_paint_rectangle = P(mock_paint_rect),
     .native_current_page = P(mock_cur_page),
+    .native_transparent_clear_rectangle = P(mock_clear_rect),
+    .native_object_dispatch = P(mock_dispatch),
     .native_global_surface = P(mock_glob_surf),
     .native_global_target = P(mock_glob_tgt),
     .native_graphics_acquire = P(mock_gfx_acq),
@@ -391,12 +405,46 @@ static void test_icon32_ovg_rpc_lock_and_finish_contract(void)
     g_enforce_vg_finish_order = 0;
 }
 
+static int compose_menu(const ZpView *v, ZpFrame *f, uint16_t progress) {
+    (void)v;
+    zp_draw(f, ZP_FILL, (ZpRect){0, 0, 720, 480}, 0x102030, 0, 0, 0);
+    zp_draw(f, ZP_FILL, (ZpRect){progress / 4, 60, 240, 56}, 0x543210, 0, 12, 0);
+    return 1;
+}
+
+static void test_native_presentation(void) {
+    _Alignas(8) uint8_t page[96] = {0};
+    *(void **)(void *)(page + 32) = g_surface;
+    g_cur_page = page;
+    FxSceneCommand commands[2][64];
+    ZpNative n = {0};
+    for (int i = 0; i < 2; ++i) {
+        n.buffers[i].commands = commands[i];
+        n.buffers[i].capacity = 64;
+    }
+    ZpView v = {.generation=1, .page=1, .width=720, .height=480};
+    ZpPlugin plugin = {.abi=ZP_ABI, .compose=compose_menu, .duration_ms=100};
+    ZpSession session;
+    assert(zp_open(&session, &plugin, &v));
+    zp_transition(&session, ZP_ENTERING, 0);
+    assert(zp_native_present(&n, page, &session, &v, 0) == FX_OK);
+    const FxScene *first = n.display.scene;
+    assert(zp_native_present(&n, page, &session, &v, 50) == FX_OK);
+    assert(n.display.scene != first && n.display.frames == 2 && g_inserted_obj);
+    g_mock_vg_err_code = 0x1005u;
+    assert(zp_native_present(&n, page, &session, &v, 100) != FX_OK);
+    assert(session.failed && !n.display.attached && !g_inserted_obj && g_repaints == 1);
+    g_mock_vg_err_code = 0;
+    g_cur_page = NULL;
+}
+
 int main(void)
 {
     test_memory_primitives();
     test_scene_and_glyphs();
     test_native_display_lifecycle();
     test_icon32_ovg_rpc_lock_and_finish_contract();
+    test_native_presentation();
     puts("[PASS] clean-room core/display memory + scene + glyph + OpenVG lifecycle + icon32 RPC/vgFinish contract");
     return 0;
 }

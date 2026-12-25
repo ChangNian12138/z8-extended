@@ -42,6 +42,11 @@ case "${1:-}" in
     "${CC:-clang}" "${FLAGS[@]}" "$ROOT/tests/ui/test_z8_ui.c" "$OUT/menu_sim.o" "${SOURCES[@]}" \
       "$ROOT/core/runtime/ext_menu/ext_menu_ro_tables.c" -o "$OUT/test_z8_ui"
     "$OUT/test_z8_ui"
+    "${CC:-clang}" "${FLAGS[@]}" "$ROOT/tests/ui/test_present.c" "$OUT/menu_sim.o" "${SOURCES[@]}" \
+      "$ROOT/core/runtime/ext_menu/ext_menu_ro_tables.c" "$ROOT/core/ui/z8_present.c" \
+      "$ROOT/core/ui/z8_present_menu.c" "$ROOT/core/ui/z8_present_scene.c" \
+      "$ROOT/core/display/scene.c" "$ROOT/core/display/memory.c" -o "$OUT/test_present"
+    "$OUT/test_present"
     "$OUT/menu_sim" fuzz 60 > /dev/null
     "$OUT/menu_sim" snapshot > "$OUT/now.txt"
     if ! diff -u "$SNAPSHOT" "$OUT/now.txt"; then

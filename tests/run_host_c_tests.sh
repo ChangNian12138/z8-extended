@@ -463,6 +463,8 @@ echo "Host ASan+UBSan: clean-room core/display (memory, scene, glyph, OpenVG lif
 "$CC" "${ASAN_FLAGS[@]}" \
   -I"$ROOT/core/display/include" \
   -I"$ROOT/core/include" \
+  -I"$ROOT/core/ui" \
+  "$ROOT/core/ui/z8_present.c" "$ROOT/core/ui/z8_present_scene.c" "$ROOT/core/ui/z8_present_native.c" \
   "$ROOT/tests/test_display_cleanroom_host.c" \
   "$ROOT/core/display/memory.c" \
   "$ROOT/core/display/scene.c" \

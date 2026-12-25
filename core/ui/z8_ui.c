@@ -82,6 +82,12 @@ static uint32_t option_index(const Z8UiRow *row, uint32_t value) {
     return i < row->count ? i : UINT32_MAX;
 }
 
+uint32_t z8ui_checked(const Z8UiRow *row, const ExtSnapshot *s) {
+    if (!row->size) return 0;
+    if (row->kind == Z8UI_KIND_PICK) return field_get(row, s) == row->arg;
+    return row->kind == Z8UI_KIND_TOGGLE && field_get(row, s) != 0;
+}
+
 uint32_t z8ui_state(const Z8UiRow *row, const ExtSnapshot *s) {
     return row->state ? row->state(s) : Z8UI_SHOW;
 }

@@ -129,6 +129,7 @@ enum { Z8UI_STAY = 0x100u, Z8UI_LEAVE = 0x101u }; /* anything smaller is a page 
 const Z8UiPage *z8ui_page(uint32_t view);            /* NULL for a legacy view */
 /* Which rows are on screen now. shown[n] is the table index of display row n. */
 uint32_t z8ui_layout(const Z8UiPage *page, const ExtSnapshot *s, uint8_t shown[EXT_CHILD_ROWS]);
+uint32_t z8ui_checked(const Z8UiRow *row, const ExtSnapshot *s);
 uint32_t z8ui_state(const Z8UiRow *row, const ExtSnapshot *s);
 void     z8ui_format(const Z8UiRow *row, const ExtSnapshot *s, Z8UiLine *line);
 uint32_t z8ui_press(const Z8UiRow *row, ExtSnapshot *s);
