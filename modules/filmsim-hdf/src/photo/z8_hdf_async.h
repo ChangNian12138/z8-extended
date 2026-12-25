@@ -58,7 +58,7 @@
 #define Z8_HDF_POOL_SLOTS             3u
 #define Z8_HDF_QUEUE_CAP              8u
 #define Z8_HDF_DEFER_CAP              32u
-#define Z8_HDF_TRACK_SLOTS            8u
+#define Z8_HDF_TRACK_SLOTS            24u
 #define Z8_HDF_DCF_RING_CAP           64u
 #define Z8_HDF_PATH_MAX               48u
 
@@ -127,7 +127,9 @@ enum z8_hda_rev_state {
     Z8_HDA_REV_IDLE              = 0u,
     Z8_HDA_REV_PENDING           = 1u,
     Z8_HDA_REV_RUNNING           = 2u,
-    Z8_HDA_REV_DONE              = 3u
+    Z8_HDA_REV_DONE              = 3u,
+    Z8_HDA_REV_PRIVATE           = 4u, /* CPU2 may only touch owned scratch */
+    Z8_HDA_REV_ABANDONED         = 5u  /* caller left; CPU2 releases scratch */
 };
 
 typedef struct {
@@ -138,6 +140,12 @@ typedef struct {
     uint64_t shot_id;
     Z8FilmSimConfig cfg;
     struct z8_photo_descriptor desc;
+    uint64_t review_ctx, desc_va, resource;
+    uint32_t lut_gen, swap_seq;
+    uint8_t *private_image; /* CPU2 may only access this private allocation */
+    struct z8_native_filmsim_photo *pin;
+    struct z8_nfsp_allocation scratch;
+    uint8_t scratch_owned;
 } Z8HdfReviewFastReq;
 
 /* Error codes recorded in telemetry */
@@ -318,6 +326,9 @@ typedef struct {
     uint64_t stock_digest;
     uint32_t playback_deferred_counted;
     uint32_t dcf_bound;
+    uint32_t identity_verified; /* coding digest already verified against closed .JPG */
+    uint32_t dcf_code_off;      /* coding-stream offset captured with dcf_spot_digest */
+    uint64_t dcf_spot_digest;   /* header + first/last coding-window fingerprint */
     uint32_t dcf_ticket_gen;
     uint32_t dcf_try_after_gen; /* monotonic lower bound advanced on Z8_HDA_ERR_IDENTITY_RETRY */
     uint32_t dcf_idx;           /* bound index inside dcf_ring[] for safe un-consume on retry */
@@ -376,6 +387,7 @@ typedef struct {
     uint32_t want_lut;
     uint32_t want_hdf;
     uint32_t want_grain;
+    uint32_t prefer_defer;
     uint32_t wait_seen;
     uint32_t wait_failed;
     uint32_t thumb_seen;
@@ -441,9 +453,8 @@ typedef struct {
                            uint64_t in_dma, uint32_t in_bytes,
                            const uint8_t desc40[Z8_PHOTO_DESCRIPTOR_BYTES],
                            uint32_t *out_w, uint32_t *out_h);
-    /* Fast Auto Image Review post-develop XM6 Core 0 grader for FUN_40eade18 output
-     * descriptor *(ctx + 0x6560) (supports NV16, NV12, and 10-bit HIF10).
-     * Returns 1 if graded on XM6, 0 if skipped/failed. */
+    /* Grade the review on CPU2. A nonzero lut_gen always selects
+     * private_image. The stock XM6 path uses the producer descriptor. */
     int  (*grade_review_fast)(void *ctx, const Z8HdfReviewFastReq *req);
     /* Native FAT file ops (0x402dd4f8/6c8/78c/558/8e8/9fc/a4c) */
     Z8HdfFileOps file_ops;
@@ -454,6 +465,14 @@ typedef struct {
     uint32_t work_slab_bytes_override;
     uint32_t playback_reserve_override;
     uint32_t pool_slot_limit; /* 0 -> Z8_HDF_POOL_SLOTS (3) */
+    /* Optional nonblocking probe for the XM6-only post-develop path. */
+    int (*review_available)(void *ctx);
+    /* The producing thread alone reads / publishes the developed RAW
+     * preview. CPU2 grades a pinned private image, even on timeout. */
+    uint32_t (*review_generation)(void *ctx, const Z8FilmSimConfig *cfg);
+    struct z8_native_filmsim_photo *(*review_scratch)(void *ctx, int hw, struct z8_nfsp_allocation *out);
+    void (*review_release)(struct z8_native_filmsim_photo *slot);
+    uint8_t *(*review_output)(void *ctx, uint64_t dma, uint32_t bytes);
 } Z8HdfAsyncOps;
 
 /* Master Async Background HDF Engine (allocated in cached kernel heap) */
@@ -461,6 +480,7 @@ typedef struct z8_hdf_async_engine {
     uint32_t magic;
     uint32_t lock;
     uint32_t stopped;
+    uint32_t worker_active;
     uint32_t recovery_required;
     uint32_t storage_claim; /* nonblocking HIL observer: bit 0 queue, bit 1 commit */
     uint32_t hard_suspend;
@@ -506,6 +526,11 @@ typedef struct z8_hdf_async_engine {
     Z8HdfReviewFastReq review_fast;
 } Z8HdfAsyncEngine;
 
+static inline int z8_hdf_async_worker_active(const Z8HdfAsyncEngine *eng)
+{
+    return eng && __atomic_load_n(&eng->worker_active, __ATOMIC_ACQUIRE) != 0u;
+}
+
 /* Lifecycle & configuration */
 void z8_hdf_async_init(Z8HdfAsyncEngine *eng, const Z8HdfAsyncOps *ops);
 void z8_hdf_async_set_playback_priority(Z8HdfAsyncEngine *eng, uint32_t active);
@@ -518,12 +543,16 @@ void z8_hdf_async_on_stop(Z8HdfAsyncEngine *eng);
 uint32_t z8_hdf_async_hard_suspend(Z8HdfAsyncEngine *eng, uint32_t max_wait_ms);
 void     z8_hdf_async_hard_resume(Z8HdfAsyncEngine *eng);
 void     z8_hdf_async_release_if_dormant(Z8HdfAsyncEngine *eng);
+void     z8_hdf_async_release_idle_slabs(Z8HdfAsyncEngine *eng);
 int      z8_hdf_async_is_busy(Z8HdfAsyncEngine *eng);
 
 /* Non-blocking PhotoDevelop hook handlers (ZERO 30-second blocking wait!) */
 void z8_hdf_async_on_resize(Z8HdfAsyncEngine *eng, uint64_t ctx,
                             const Z8FilmSimConfig *cfg, uint32_t shot_seq,
                             int want_lut, int want_hdf, int want_grain);
+void z8_hdf_async_on_resize_deferred(Z8HdfAsyncEngine *eng, uint64_t ctx,
+                                     const Z8FilmSimConfig *cfg, uint32_t shot_seq,
+                                     int want_lut, int want_hdf, int want_grain);
 void z8_hdf_async_on_wait(Z8HdfAsyncEngine *eng, uint64_t outer,
                           uint32_t event, uint64_t result);
 void z8_hdf_async_on_thumbnail_resize(Z8HdfAsyncEngine *eng, uint64_t outer,

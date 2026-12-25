@@ -348,6 +348,10 @@ typedef struct {
     uint32_t (*sync_submit)(void *ctx, Z8Xm6RgblutJob *job, uint64_t job_dma, uint32_t lock_arg);
 } Z8Xm6HwOps;
 
+/* Optional per-strip CPU prep hook run after XM6 submission while the DSP strip
+ * is in flight. row_end is the exclusive LUT coverage required by upcoming grain. */
+typedef int (*Z8Xm6GrainPrepFn)(void *ctx, uint32_t row_end, uint32_t xm6_running);
+
 /* Indirect vtable stored in .rodata so z8_native_filmsim_photo.c & pipeline stages
  * can invoke XM6 without hard-linking z8_xm6_bridge.c in standalone host tests. */
 typedef struct {
@@ -393,6 +397,15 @@ typedef struct {
                             uint8_t blur_mode, uint8_t reduced_res,
                             uint32_t prng_seed, const void *zf_raw_buf,
                             uint32_t *elapsed_us_out);
+    int  (*still_grain_pipe)(struct z8_xm6_bridge *b, uint8_t xm6_mode,
+                             uint64_t src_y_dma, uint64_t dst_y_dma,
+                             uint32_t width, uint32_t height,
+                             uint32_t y_stride, uint32_t y_span,
+                             uint8_t intensity, uint8_t size,
+                             uint8_t blur_mode, uint8_t reduced_res,
+                             uint32_t prng_seed, const void *zf_raw_buf,
+                             Z8Xm6GrainPrepFn prep, void *prep_ctx,
+                             uint32_t *elapsed_us_out);
 } Z8Xm6BridgeOps;
 
 /* 64B-aligned DMA parameter block layout stored inside dma_param_raw */
@@ -484,8 +497,10 @@ void z8_xm6_read_hw_raw(const struct z8_xm6_bridge *b,
                         uint8_t *loader_fault_out,
                         uint8_t *fw_loaded_out);
 
-/* Layer 1: O(1) HW ready gate (< 5 ns on QEMU -> returns 0), including
- * V71.7 Core 0 mailbox idle-word check (0xA02E7EED0[0..3]). */
+/* Nonblocking presence check. A busy peer or mailbox is not an absent
+ * core. A successful probe never replaces the checks at submission. */
+int  z8_xm6_core0_present(const struct z8_xm6_bridge *b, uint8_t xm6_mode);
+/* These checks also consider the Core 0 mailbox (0xA02E7EED0[0..3]). */
 int  z8_xm6_core0_mailbox_idle(const struct z8_xm6_bridge *b);
 int  z8_xm6_core0_hw_ready(const struct z8_xm6_bridge *b, uint8_t xm6_mode);
 int  z8_xm6_core0_hw_only_ready(const struct z8_xm6_bridge *b);
@@ -562,6 +577,16 @@ int  z8_xm6_still_grain(struct z8_xm6_bridge *b, uint8_t xm6_mode,
                         uint8_t blur_mode, uint8_t reduced_res,
                         uint32_t prng_seed, const void *zf_raw_buf,
                         uint32_t *elapsed_us_out);
+
+int  z8_xm6_still_grain_pipe(struct z8_xm6_bridge *b, uint8_t xm6_mode,
+                             uint64_t src_y_dma, uint64_t dst_y_dma,
+                             uint32_t width, uint32_t height,
+                             uint32_t y_stride, uint32_t y_span,
+                             uint8_t intensity, uint8_t size,
+                             uint8_t blur_mode, uint8_t reduced_res,
+                             uint32_t prng_seed, const void *zf_raw_buf,
+                             Z8Xm6GrainPrepFn prep, void *prep_ctx,
+                             uint32_t *elapsed_us_out);
 
 /* Live Mode 2 NV12 HDF (1024x{680,682}, Slot 41 LIVE_256_YC, 35ms timeout, 0ms lock wait).
  * Returns Z8_XM6_LIVE_OK (1), Z8_XM6_LIVE_FALLBACK (0), Z8_XM6_LIVE_SKIP_DIRTY (-1),
@@ -650,6 +675,7 @@ void z8_xm6_fill_status(const struct z8_xm6_bridge *b, uint8_t xm6_mode, Z8FilmS
 void z8_xm6_reset_breaker(struct z8_xm6_bridge *b);
 void z8_xm6_clear_live_soft_backoff(struct z8_xm6_bridge *b);
 int  z8_xm6_release_ext_ws(struct z8_xm6_bridge *b);
+int  z8_xm6_release_ext_ws_fast(struct z8_xm6_bridge *b);
 void z8_xm6_set_pool_suspended(struct z8_xm6_bridge *b, uint32_t suspended);
 
 /* Off-screen 0-diff hardware self-test (Z8_FS_OP_XM6_DIAG, op 10) */

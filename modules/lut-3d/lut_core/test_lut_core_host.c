@@ -604,7 +604,7 @@ static void test_b_neon_vs_scalar_and_cache(void)
 
     assert(v71r7_lut_prepare_from_buffer(bufs[0], lens[0], "ID.CUBE", 10u, NULL) == 1);
     assert(v71r7_lut_apply_still_nv16(y1, uv1, w, h, w, w, cache_neon, &cache_gen) == 1);
-    assert(cache_gen == 10u);
+    assert(cache_gen == 0u); /* exact 1D path leaves the 4 MiB cache untouched */
 
     /* Switch to 3D cross LUT gen 11 -> must auto-clear stale gen-10 cache! */
     assert(v71r7_lut_prepare_from_buffer(bufs[2], lens[2], "CROSS.CUBE", 11u, NULL) == 1);
@@ -1415,7 +1415,7 @@ static void test_f_xm6_hardening(void)
     }
     assert(z8_xm6_core0_hw_ready(&bridge, Z8_XM6_MODE_AUTO) == 1);
 
-    /* --- Part 3: Stock Core 0 Opcode 12 (RGBLUT) via z8_xm6_rgblut_nv16 & lut_runtime --- */
+    /* --- Part 3: strict 1D ARM path + direct stock Core 0 Opcode 12 hardening --- */
     uint32_t sep_len = 0;
     uint8_t *sep_buf = gen_cube_1d_separable(17u, 1, &sep_len);
     assert(v71r7_lut_prepare_from_buffer(sep_buf, sep_len, "LUTS\\XM6\\SwapRB.CUBE", 40u, NULL) == 1);
@@ -1442,19 +1442,26 @@ static void test_f_xm6_hardening(void)
     uint64_t dc_dma = SIM_POOL_BASE + off_dc;
     fill_scene_nv16(sy_cpu, sc_cpu, w, h, pitch, pitch, 0);
 
-    /* Force first RGBLUT arena allocation to straddle 512 MiB -> spacer retry succeeds! */
-    xm.force_first_alloc_straddle = 1;
     uint32_t *cache = (uint32_t *)calloc(CUBE_FRAME_CACHE_WORDS, sizeof(uint32_t));
     uint32_t cgen = 0u;
-    int rc = v71r7_lut_apply_still_nv16_oop(sy_cpu, sc_cpu, sy_dma, sc_dma,
-                                            dy_cpu, dc_cpu, dy_dma, dc_dma,
-                                            w, h, pitch, pitch, cache, &cgen);
-    assert(rc == 2); /* Executed on XM6 Core 0 Opcode 12! */
+    Z8Xm6RgblutCurves xcurves;
+    memset(&xcurves, 0, sizeof(xcurves));
+    uint32_t cgen_active = 0u;
+    assert(v71r7_lut_get_active_curves(xcurves.values, xcurves.source, &cgen_active) == 1);
+    uint32_t elapsed_us = 0u;
+
+    /* Force first RGBLUT arena allocation to straddle 512 MiB -> spacer retry succeeds! */
+    xm.force_first_alloc_straddle = 1;
+    int xrc = z8_xm6_rgblut_nv16(&bridge, Z8_XM6_MODE_AUTO, &xcurves,
+                                 sy_cpu, sc_cpu, sy_dma, sc_dma,
+                                 dy_cpu, dc_cpu, dy_dma, dc_dma,
+                                 w, h, pitch, &elapsed_us);
+    assert(xrc == Z8_XM6_STILL_OK);
     assert(xm.sync_submit_calls == 1);
     assert(xm.alloc_calls == 2); /* 1 straddling spacer + 1 clean arena */
     assert(xm.live_allocs == 0); /* Both spacer & arena cleanly freed! */
 
-    /* Compare XM6 Op12 output vs ARM 3D LUT output (1D curve Q15 rounding <= 2 LSB max) */
+    /* Compare XM6 Op12 output vs exact ARM 1D output (stock Q15 <= 2 LSB max) */
     uint8_t *arm_y = (uint8_t *)malloc(plane_bytes);
     uint8_t *arm_c = (uint8_t *)malloc(plane_bytes);
     memcpy(arm_y, sy_cpu, plane_bytes);
@@ -1470,29 +1477,36 @@ static void test_f_xm6_hardening(void)
     /* Stock 10-bit fixed matrix vs 16-bit ARM matrix agrees within <= 2 LSB across full frame */
     assert(max_diff <= 2);
 
-    /* Busy mailbox rejects Op12 cleanly without tripping breaker & falls back to ARM! */
-    xm.mailbox[0] = 0x11111111u;
-    rc = v71r7_lut_apply_still_nv16_oop(sy_cpu, sc_cpu, sy_dma, sc_dma,
-                                        dy_cpu, dc_cpu, dy_dma, dc_dma,
-                                        w, h, pitch, pitch, cache, &cgen);
-    assert(rc == 1); /* Transparent ARM fallback! */
-    assert(bridge.breaker_tripped == 0u);
-    assert(bridge.last_err == Z8_XM6_ERR_NOT_READY);
+    /* Strict runtime path must ignore ready XM6 and stay byte-exact on ARM. */
+    int rc = v71r7_lut_apply_still_nv16_oop(sy_cpu, sc_cpu, sy_dma, sc_dma,
+                                            dy_cpu, dc_cpu, dy_dma, dc_dma,
+                                            w, h, pitch, pitch, cache, &cgen);
+    assert(rc == 1);
+    assert(xm.sync_submit_calls == 1); /* no new XM6 submission */
     assert(memcmp(dy_cpu, arm_y, plane_bytes) == 0);
     assert(memcmp(dc_cpu, arm_c, plane_bytes) == 0);
+
+    /* Busy mailbox rejects direct Op12 cleanly without tripping breaker. */
+    xm.mailbox[0] = 0x11111111u;
+    xrc = z8_xm6_rgblut_nv16(&bridge, Z8_XM6_MODE_AUTO, &xcurves,
+                             sy_cpu, sc_cpu, sy_dma, sc_dma,
+                             dy_cpu, dc_cpu, dy_dma, dc_dma,
+                             w, h, pitch, &elapsed_us);
+    assert(xrc == Z8_XM6_STILL_FALLBACK_CLEAN);
+    assert(bridge.breaker_tripped == 0u);
+    assert(bridge.last_err == Z8_XM6_ERR_NOT_READY);
     xm.mailbox[0] = Z8_XM6_MAILBOX_IDLE_W0;
 
-    /* Uncertain Op12 response trips one-shot breaker & transparently falls back to ARM! */
+    /* Uncertain Op12 response trips the one-shot breaker and releases its arena. */
     xm.force_sync_uncertain = 1;
-    rc = v71r7_lut_apply_still_nv16_oop(sy_cpu, sc_cpu, sy_dma, sc_dma,
-                                        dy_cpu, dc_cpu, dy_dma, dc_dma,
-                                        w, h, pitch, pitch, cache, &cgen);
-    assert(rc == 1); /* Transparent ARM fallback after breaker trip! */
+    xrc = z8_xm6_rgblut_nv16(&bridge, Z8_XM6_MODE_AUTO, &xcurves,
+                             sy_cpu, sc_cpu, sy_dma, sc_dma,
+                             dy_cpu, dc_cpu, dy_dma, dc_dma,
+                             w, h, pitch, &elapsed_us);
+    assert(xrc == Z8_XM6_STILL_FALLBACK_DIRTY);
     assert(bridge.breaker_tripped == 1u);
     assert(bridge.last_err == Z8_XM6_ERR_TIMEOUT);
     assert(xm.live_allocs == 0);
-    assert(memcmp(dy_cpu, arm_y, plane_bytes) == 0);
-    assert(memcmp(dc_cpu, arm_c, plane_bytes) == 0);
 
     /* Safe reset refuses while mailbox is non-idle, then recovers once mailbox is idle! */
     xm.force_sync_uncertain = 0;
@@ -1503,10 +1517,11 @@ static void test_f_xm6_hardening(void)
     xm.mailbox[0] = Z8_XM6_MAILBOX_IDLE_W0;
     z8_xm6_reset_breaker(&bridge);
     assert(z8_xm6_core0_hw_ready(&bridge, Z8_XM6_MODE_AUTO) == 1);
-    rc = v71r7_lut_apply_still_nv16_oop(sy_cpu, sc_cpu, sy_dma, sc_dma,
-                                        dy_cpu, dc_cpu, dy_dma, dc_dma,
-                                        w, h, pitch, pitch, cache, &cgen);
-    assert(rc == 2);
+    xrc = z8_xm6_rgblut_nv16(&bridge, Z8_XM6_MODE_AUTO, &xcurves,
+                             sy_cpu, sc_cpu, sy_dma, sc_dma,
+                             dy_cpu, dc_cpu, dy_dma, dc_dma,
+                             w, h, pitch, &elapsed_us);
+    assert(xrc == Z8_XM6_STILL_OK);
 
     /* Verify Live HDF FX_Z8_FLIGHT_XM6_SUBMIT is edge-logged ONCE (no 60 Hz ring flood!) */
     {
@@ -2596,6 +2611,216 @@ static void test_k_r17_pool_suspend_and_undrained_smp(void)
     printf("  PASS (k)\n");
 }
 
+static void parse_cube_for_curve(const uint8_t *buf, uint32_t len, JpegCube *cube)
+{
+    jpeg_cube_init(cube);
+    uint32_t pos = (len >= 3u && buf[0] == 0xEFu) ? 3u : 0u;
+    char line[CUBE_LINE];
+    uint32_t ll = 0u;
+    while (pos < len) {
+        char ch = (char)buf[pos++];
+        if (ch == '\n') {
+            line[ll] = '\0';
+            assert(jpeg_cube_line(cube, line) == 1);
+            ll = 0u;
+        } else {
+            line[ll++] = ch;
+        }
+    }
+    if (ll) {
+        line[ll] = '\0';
+        assert(jpeg_cube_line(cube, line) == 1);
+    }
+    assert(jpeg_cube_finish(cube) == 1);
+}
+
+struct curve_probe {
+    const uint8_t *src_y, *src_uv;
+    uint32_t stride, height;
+    uint32_t begins, ends, published_bytes;
+};
+
+static int curve_probe_begin(const V71r7Nv16Reader *r, uint32_t first, uint32_t rows,
+                             const uint8_t **y, const uint8_t **uv)
+{
+    struct curve_probe *probe = r->context;
+    if (!probe || !rows || first > probe->height || rows > probe->height - first) {
+        return 0;
+    }
+    *y = probe->src_y + (size_t)first * probe->stride;
+    *uv = probe->src_uv + (size_t)first * probe->stride;
+    __atomic_fetch_add(&probe->begins, 1u, __ATOMIC_RELAXED);
+    return 1;
+}
+
+static int curve_probe_end(void *ctx, uint8_t *y, uint8_t *uv, uint32_t bytes)
+{
+    (void)y;
+    (void)uv;
+    struct curve_probe *probe = ctx;
+    __atomic_fetch_add(&probe->ends, 1u, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&probe->published_bytes, bytes, __ATOMIC_RELAXED);
+    return 1;
+}
+
+static void test_exact_1d_runtime(const uint8_t *buf, uint32_t len,
+                                  const uint8_t exact[3][256], const uint8_t source[3],
+                                  uint32_t gen, uint32_t rng)
+{
+    enum { W = 64u, H = 64u, N = W * H };
+    assert(v71r7_lut_prepare_from_buffer(buf, len, "LUTS\\Exact\\Runtime1D.cube",
+                                         gen, NULL) == 1);
+    uint8_t *src_y = (uint8_t *)malloc(N), *src_uv = (uint8_t *)malloc(N);
+    uint8_t *dst_y = (uint8_t *)malloc(N), *dst_uv = (uint8_t *)malloc(N);
+    uint8_t *ref_y = (uint8_t *)malloc(N), *ref_uv = (uint8_t *)malloc(N);
+    assert(src_y && src_uv && dst_y && dst_uv && ref_y && ref_uv);
+    for (uint32_t i = 0u; i < N; ++i) {
+        rng = rng * 1664525u + 1013904223u;
+        src_y[i] = (uint8_t)(rng >> 24);
+        rng = rng * 1664525u + 1013904223u;
+        src_uv[i] = (uint8_t)(rng >> 24);
+    }
+    for (uint32_t r = 0u; r < H; ++r) {
+        jpeg_cube_curve_row(exact, source, src_y + r * W, src_uv + r * W,
+                            ref_y + r * W, ref_uv + r * W, W);
+    }
+
+    _Alignas(64) uint32_t done = 0u;
+    uint32_t cancel = 0u;
+    struct curve_probe probe = {
+        .src_y = src_y, .src_uv = src_uv, .stride = W, .height = H
+    };
+    V71r7Nv16Reader reader = {
+        .context = &probe, .shot_generation = 77u, .cancel = &cancel, .completed = &done,
+        .begin = curve_probe_begin, .end = curve_probe_end, .stride = W,
+        .plane = 0u, .auxiliary = 0u, .publish = 1u
+    };
+    memset(dst_y, 0x5a, N);
+    memset(dst_uv, 0xa5, N);
+    int rc = v71r7_lut_grade_native_nv16(&reader, gen, dst_y, dst_uv, W, H,
+                                         NULL, NULL, NULL);
+    assert(rc == 3 && done == H && probe.begins == probe.ends && probe.begins != 0u);
+    assert(probe.published_bytes == N);
+    assert(!memcmp(dst_y, ref_y, N) && !memcmp(dst_uv, ref_uv, N));
+
+    done = 0u;
+    probe.begins = probe.ends = probe.published_bytes = 0u;
+    assert(v71r7_lut_grade_native_nv16(&reader, gen + 1u, dst_y, dst_uv, W, H,
+                                       NULL, NULL, NULL) == 0);
+    assert(done == 0u && probe.begins == 0u);
+
+    uint32_t dummy[16];
+    uint32_t cache_gen = 0x12345678u;
+    memset(dst_y, 0x11, N);
+    memset(dst_uv, 0x22, N);
+    assert(v71r7_lut_apply_still_nv16_oop(src_y, src_uv, 0u, 0u,
+                                         dst_y, dst_uv, 0u, 0u,
+                                         W, H, W, W, dummy, &cache_gen) == 1);
+    assert(cache_gen == 0x12345678u);
+    assert(!memcmp(dst_y, ref_y, N) && !memcmp(dst_uv, ref_uv, N));
+
+    memset(dst_y, 0x33, N);
+    memset(dst_uv, 0x44, N);
+    assert(v71r7_lut_apply_still_nv16_oop(src_y, src_uv, 0u, 0u,
+                                         dst_y, dst_uv, 0u, 0u,
+                                         W, H, W, W, NULL, NULL) == 1);
+    assert(!memcmp(dst_y, ref_y, N) && !memcmp(dst_uv, ref_uv, N));
+
+    memcpy(dst_y, src_y, N);
+    memcpy(dst_uv, src_uv, N);
+    assert(v71r7_lut_apply_still_nv16(dst_y, dst_uv, W, H, W, W, dummy, &cache_gen) == 1);
+    assert(!memcmp(dst_y, ref_y, N) && !memcmp(dst_uv, ref_uv, N));
+
+    memcpy(dst_y, src_y, N);
+    memcpy(dst_uv, src_uv, N);
+    assert(v71r7_lut_review_nv16(gen, dst_y, dst_uv, W, H, W) == 1);
+    assert(!memcmp(dst_y, ref_y, N) && !memcmp(dst_uv, ref_uv, N));
+    memcpy(dst_y, src_y, N);
+    memcpy(dst_uv, src_uv, N);
+    assert(v71r7_lut_review_nv16(gen + 1u, dst_y, dst_uv, W, H, W) == 0);
+    assert(!memcmp(dst_y, src_y, N) && !memcmp(dst_uv, src_uv, N));
+    assert(v71r7_lut_still_acquire(gen) == NULL);
+
+    free(src_y); free(src_uv); free(dst_y); free(dst_uv); free(ref_y); free(ref_uv);
+}
+
+static void test_l_exact_1d_curve(void)
+{
+    printf("[Test (l)] exact 1D 256-entry LUT kernels vs 3D exact reference...\n");
+    static const uint32_t widths[] = { 2u, 4u, 14u, 16u, 32u, 66u, 130u, 256u };
+    for (int swap = 0; swap <= 1; ++swap) {
+        uint32_t len = 0u;
+        uint8_t *buf = gen_cube_1d_separable(17u, swap, &len);
+        assert(buf != NULL);
+        JpegCube *cube = (JpegCube *)calloc(1, sizeof(JpegCube));
+        assert(cube != NULL);
+        parse_cube_for_curve(buf, len, cube);
+
+        uint16_t curves[3][256];
+        uint8_t source[3];
+        uint8_t exact[3][256];
+        assert(jpeg_cube_compile_curves(cube, curves, source) == 1);
+        assert(jpeg_cube_compile_exact_1d(cube, exact, source) == 1);
+
+        uint32_t rng = 0x9e3779b9u ^ (uint32_t)swap;
+        for (unsigned i = 0u; i < 20000u; ++i) {
+            rng = rng * 1664525u + 1013904223u;
+            uint8_t r = (uint8_t)(rng >> 24);
+            rng = rng * 1664525u + 1013904223u;
+            uint8_t g = (uint8_t)(rng >> 24);
+            rng = rng * 1664525u + 1013904223u;
+            uint8_t b = (uint8_t)(rng >> 24);
+            uint8_t out[3];
+            jpeg_cube_rgb(cube, r, g, b, out);
+            uint8_t in[3] = { r, g, b };
+            for (unsigned c = 0u; c < 3u; ++c) {
+                assert(exact[source[c]][in[source[c]]] == out[c]);
+            }
+        }
+
+        for (unsigned wi = 0u; wi < sizeof(widths) / sizeof(widths[0]); ++wi) {
+            uint32_t w = widths[wi];
+            uint8_t *sy = (uint8_t *)malloc(w), *sc = (uint8_t *)malloc(w);
+            uint8_t *ref_y = (uint8_t *)malloc(w), *ref_c = (uint8_t *)malloc(w);
+            uint8_t *sca_y = (uint8_t *)malloc(w), *sca_c = (uint8_t *)malloc(w);
+            uint8_t *ne_y = (uint8_t *)malloc(w), *ne_c = (uint8_t *)malloc(w);
+            uint8_t *ip_y = (uint8_t *)malloc(w), *ip_c = (uint8_t *)malloc(w);
+            assert(sy && sc && ref_y && ref_c && sca_y && sca_c && ne_y && ne_c && ip_y && ip_c);
+            for (uint32_t i = 0u; i < w; ++i) {
+                rng = rng * 1664525u + 1013904223u;
+                sy[i] = (uint8_t)(rng >> 24);
+                rng = rng * 1664525u + 1013904223u;
+                sc[i] = (uint8_t)(rng >> 24);
+            }
+            for (uint32_t x = 0u; x + 1u < w; x += 2u) {
+                JpegCubeChroma off = jpeg_cube_chroma(sc[x], sc[x + 1u]);
+                uint32_t a = jpeg_cube_sample(cube, sy[x], off);
+                uint32_t b = jpeg_cube_sample(cube, sy[x + 1u], off);
+                ref_y[x] = (uint8_t)a;
+                ref_y[x + 1u] = (uint8_t)b;
+                ref_c[x] = (uint8_t)((((a >> 8) & 255u) + ((b >> 8) & 255u) + 1u) >> 1);
+                ref_c[x + 1u] = (uint8_t)((((a >> 16) & 255u) + ((b >> 16) & 255u) + 1u) >> 1);
+            }
+            jpeg_cube_curve_row(exact, source, sy, sc, sca_y, sca_c, w);
+            jpeg_cube_curve_row_neon(exact, source, sy, sc, ne_y, ne_c, w);
+            memcpy(ip_y, sy, w);
+            memcpy(ip_c, sc, w);
+            jpeg_cube_curve_row_neon(exact, source, ip_y, ip_c, ip_y, ip_c, w);
+            assert(memcmp(ref_y, sca_y, w) == 0 && memcmp(ref_c, sca_c, w) == 0);
+            assert(memcmp(ref_y, ne_y, w) == 0 && memcmp(ref_c, ne_c, w) == 0);
+            assert(memcmp(ref_y, ip_y, w) == 0 && memcmp(ref_c, ip_c, w) == 0);
+            free(sy); free(sc); free(ref_y); free(ref_c);
+            free(sca_y); free(sca_c); free(ne_y); free(ne_c);
+            free(ip_y); free(ip_c);
+        }
+        test_exact_1d_runtime(buf, len, exact, source, 60u + (uint32_t)swap, rng);
+        free(cube);
+        free(buf);
+    }
+    v71r7_lut_clear_active();
+    printf("  PASS (l)\n");
+}
+
 int main(void)
 {
     memset(v71r7_host_dram_region, 0, sizeof(v71r7_host_dram_region));
@@ -2612,8 +2837,9 @@ int main(void)
     test_i_r11_direct_4mib_lut();
     test_j_r10_stp_and_copy_plane_smp();
     test_k_r17_pool_suspend_and_undrained_smp();
+    test_l_exact_1d_curve();
 
     v71r7_lut_runtime_shutdown_for_test();
-    printf("\n=== ALL 11 V71.7-r17 LUT CORE & XM6 HARDENING TEST GROUPS (a..k) PASSED (ASan+UBSan CLEAN) ===\n");
+    printf("\n=== ALL 12 V71.7-r17 LUT CORE & XM6 HARDENING TEST GROUPS (a..l) PASSED (ASan+UBSan CLEAN) ===\n");
     return 0;
 }

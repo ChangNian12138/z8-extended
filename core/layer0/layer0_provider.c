@@ -211,7 +211,7 @@ enum {
     POOL_SUSPEND_DRAIN_MS = 500U,
     POWER_DRAIN_MS = 100U,
     POWER_DRAIN_TICKS = 100U,
-    POWER_FRAME_DRAIN_MS = 500U,
+    POWER_FRAME_DRAIN_MS = 100U,
     POWER_OFF_SYNC = 10U,
     POWER_CANCEL_SYNC = 11U
 };
@@ -4741,7 +4741,7 @@ int v71r7_layer0_pool_suspend(void)
         if (!prev_flag) {
             v71r7_flight_record(FX_Z8_FLIGHT_POOL_SUSPEND, l0_core_id(), 0U, 0U, 0U);
         }
-        return 0;
+        return v71r7_lut_exact_release() ? 0 : 1;
     }
 
     uint32_t prev_ctx = atomic_exchange_explicit(&s->pool_suspended, 1U, memory_order_acq_rel);
@@ -4777,7 +4777,7 @@ int v71r7_layer0_pool_suspend(void)
                        (now - entered) >= POOL_SUSPEND_DRAIN_MS);
         is_quar = (atomic_load(&s->metrics.quarantined) ||
                    photo_workspace_is_quarantined(&s->pool)) ? 1 : 0;
-        if (have_busy) {
+        if (have_busy && v71r7_lut_exact_release()) {
             if (!photo_workspace_is_allocated(&s->pool) && !s->view.cpu) {
                 atomic_store(&s->busy, 0U);
                 return 0;
@@ -4845,6 +4845,7 @@ V71R7_BANK2_COLD void v71r7_layer0_power_off_sync(void)
 {
     FxZ8LutIoGate *gate = v71r7_io_gate();
     fx_z8_lut_io_close(gate, 0);
+    int table_drained = v71r7_lut_exact_release();
 
     Layer0Ctx *s = layer0_ctx_get();
     if (!s) {
@@ -4864,7 +4865,7 @@ V71R7_BANK2_COLD void v71r7_layer0_power_off_sync(void)
 
     uint64_t start = l0_ticks();
     int drained = display_drained(s);
-    if (layer0_is_dormant_fast(s) && drained && !io_pending() &&
+    if (table_drained && layer0_is_dormant_fast(s) && drained && !io_pending() &&
         !atomic_load(&s->metrics.hook_active)) {
         atomic_store(&s->power.elapsed_us, duration_us(start));
         atomic_store(&s->power.after_mask, 0U);
@@ -4915,10 +4916,11 @@ V71R7_BANK2_COLD void v71r7_layer0_power_off_sync(void)
     v71r7_heartbeat_idle(FX_Z8_HB_REAR_STEP);
 
     drained = display_drained(s);
+    if (!table_drained) table_drained = v71r7_lut_exact_release();
     atomic_store(&s->power.elapsed_us, duration_us(start));
     atomic_store(&s->power.after_mask, atomic_load(&s->metrics.active_banks_mask));
     atomic_store(&s->power.result,
-                 (drained && !io_pending() && !photo_workspace_is_allocated(&s->pool))
+                 (table_drained && drained && !io_pending() && !photo_workspace_is_allocated(&s->pool))
                      ? V71R7_L0_OK
                      : V71R7_L0_BUSY);
 }
@@ -4946,14 +4948,14 @@ V71R7_BANK2_COLD void v71r7_layer0_power_cancel_sync(void)
 }
 
 extern void     live_runtime_power_off_sync(void);
-extern uint32_t filmsim_runtime_pool_suspend(void);
+extern uint32_t filmsim_runtime_power_off_suspend(void);
 
 /* Hooks #5 & #6: 0x40D67328 (POWER_CANCEL_SYNC=11) & 0x40D67340 (POWER_OFF_SYNC=10). */
 void v71r7_power_sync_hook_c(uint32_t command, uint64_t payload)
 {
     if (command == POWER_OFF_SYNC) {
         live_runtime_power_off_sync();
-        (void)filmsim_runtime_pool_suspend();
+        (void)filmsim_runtime_power_off_suspend();
         v71r7_layer0_power_off_sync();
     }
     l0_stock_power_sync(command, payload);
@@ -4965,6 +4967,7 @@ void v71r7_power_sync_hook_c(uint32_t command, uint64_t payload)
 V71R7_BANK2_COLD void v71r7_layer0_lifecycle_stop(void)
 {
     fx_z8_lut_io_close(v71r7_io_gate(), 1); /* Sets FX_Z8_LUT_IO_STOPPED bit 31 permanently */
+    (void)v71r7_lut_exact_release();
     Layer0Ctx *s = layer0_ctx_get();
     if (!s) {
         return;
@@ -5029,6 +5032,9 @@ uint32_t v71r7_layer0_worker_step(void)
         goto done;
     }
 
+    /* Run at most one slice outside capture. The still dispatcher never waits
+     * on the table and never borrows the preview workspace. */
+    (void)v71r7_lut_exact_step();
     uint32_t lut_gen = 0U;
     int lut_on = query_lut_active(s, &lut_gen);
     V71r7WysiwygOps wops;

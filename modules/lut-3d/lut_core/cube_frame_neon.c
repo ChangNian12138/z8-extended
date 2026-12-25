@@ -14,90 +14,914 @@
 #if defined(__aarch64__)
 #include <arm_neon.h>
 
-static inline uint8x8_t load_bytes(const uint8_t *p)
-{
-#ifdef V71R7_HOST_TEST
-    return vld1_u8(p);
+#if defined(__ELF__) && !defined(V71R7_HOST_TEST)
+#define CURVE_NEON_TEXT __attribute__((section(".ext_menu.lut_curve"), noinline))
 #else
-    uint8x8_t value;
-    __asm__("ld1 {%0.8b}, [%1]" : "=w"(value) : "r"(p), "m"(*(const uint8_t (*)[8])p));
-    return value;
+#define CURVE_NEON_TEXT
 #endif
+
+/* AdvSIMD lacks indexed loads. ST4 lays out 16 Y,Cb,Cr,0 keys for
+ * paired integer loads. Keep three batches in flight before reusing the
+ * first four registers. LD4 then splits the 16 results into channels.
+ * The two 64-byte scratch lines are local to each caller. Each aligned
+ * 32-bit LDR is a single-copy relaxed load. The sparse and tagged paths
+ * recheck misses before consumption. */
+#define GATHER_16_ISSUE \
+    "ldp w6,w7,[%[idx],#0]\n" \
+    "ldp w8,w9,[%[idx],#8]\n" \
+    "ldp w10,w11,[%[idx],#16]\n" \
+    "ldp w12,w13,[%[idx],#24]\n" \
+    "ldp w14,w15,[%[idx],#32]\n" \
+    "ldp w16,w17,[%[idx],#40]\n" \
+    "ldp w19,w20,[%[idx],#48]\n" \
+    "ldp w21,w22,[%[idx],#56]\n" \
+    "ldr w6,[%[t],w6,uxtw #2]\n" \
+    "ldr w7,[%[t],w7,uxtw #2]\n" \
+    "ldr w8,[%[t],w8,uxtw #2]\n" \
+    "ldr w9,[%[t],w9,uxtw #2]\n" \
+    "ldr w10,[%[t],w10,uxtw #2]\n" \
+    "ldr w11,[%[t],w11,uxtw #2]\n" \
+    "ldr w12,[%[t],w12,uxtw #2]\n" \
+    "ldr w13,[%[t],w13,uxtw #2]\n" \
+    "ldr w14,[%[t],w14,uxtw #2]\n" \
+    "ldr w15,[%[t],w15,uxtw #2]\n" \
+    "ldr w16,[%[t],w16,uxtw #2]\n" \
+    "ldr w17,[%[t],w17,uxtw #2]\n" \
+    "ldr w19,[%[t],w19,uxtw #2]\n" \
+    "ldr w20,[%[t],w20,uxtw #2]\n" \
+    "ldr w21,[%[t],w21,uxtw #2]\n" \
+    "ldr w22,[%[t],w22,uxtw #2]\n"
+
+#define GATHER_16_STORE \
+    "stp w6,w7,[%[pix],#0]\n" \
+    "stp w8,w9,[%[pix],#8]\n" \
+    "stp w10,w11,[%[pix],#16]\n" \
+    "stp w12,w13,[%[pix],#24]\n" \
+    "stp w14,w15,[%[pix],#32]\n" \
+    "stp w16,w17,[%[pix],#40]\n" \
+    "stp w19,w20,[%[pix],#48]\n" \
+    "stp w21,w22,[%[pix],#56]\n"
+
+#define GATHER_16 GATHER_16_ISSUE GATHER_16_STORE
+
+#define BUILD_IDX_16 \
+    "ld2 {v1.8b,v2.8b},[%[sc]],#16\n" \
+    "ld1 {v0.16b},[%[sy]],#16\n" \
+    "zip1 v1.16b,v1.16b,v1.16b\n" \
+    "zip1 v2.16b,v2.16b,v2.16b\n" \
+    "ushr v5.16b,v2.16b,#4\n" \
+    "eor v1.16b,v1.16b,v5.16b\n" \
+    "shl v4.16b,v2.16b,#4\n" \
+    "eor v0.16b,v0.16b,v4.16b\n" \
+    "st4 {v0.16b-v3.16b},[%[idx]]\n"
+
+#define PROCESS_16 \
+    "ld4 {v4.16b-v7.16b},[%[pix]]\n" \
+    "trn1 v0.16b,v5.16b,v6.16b\n" \
+    "trn2 v1.16b,v5.16b,v6.16b\n" \
+    "st1 {v4.16b},[%[dy]],#16\n" \
+    "urhadd v0.16b,v0.16b,v1.16b\n" \
+    "st1 {v0.16b},[%[dc]],#16\n"
+
+#if defined(__ELF__) && !defined(V71R7_HOST_TEST)
+__attribute__((section(".core2_hd.lut_exact_neon"), noinline))
+#endif
+void jpeg_cube_exact_row_neon(const uint32_t *table, const uint8_t *sy, const uint8_t *sc,
+                              uint8_t *dy, uint8_t *dc, uint32_t width)
+{
+    _Alignas(64) uint32_t index[16], pixels[16];
+    uint32_t blocks = width >> 5;
+    if (blocks) {
+        /* Two 16-pixel batches in flight: build B indices while A table loads
+         * are in flight, then process A while B table loads drain. This keeps
+         * the A53 gather pipeline full without changing a single output bit. */
+        __asm__ volatile(
+            "movi v3.16b,#0\n"
+            BUILD_IDX_16
+            "1:\n"
+            GATHER_16_ISSUE
+            BUILD_IDX_16
+            GATHER_16_STORE
+            GATHER_16_ISSUE
+            PROCESS_16
+            "subs %w[n],%w[n],#1\n"
+            "b.eq 2f\n"
+            BUILD_IDX_16
+            GATHER_16_STORE
+            PROCESS_16
+            "b 1b\n"
+            "2:\n"
+            GATHER_16_STORE
+            PROCESS_16
+            : [sy] "+&r"(sy), [sc] "+&r"(sc), [dy] "+&r"(dy), [dc] "+&r"(dc), [n] "+&r"(blocks)
+            : [t] "r"(table), [idx] "r"(index), [pix] "r"(pixels)
+            : "cc","memory","x6","x7","x8","x9","x10","x11","x12","x13",
+              "x14","x15","x16","x17","x19","x20","x21","x22",
+              "v0","v1","v2","v3","v4","v5","v6","v7");
+    }
+    width &= 31u;
+    if (width) jpeg_cube_exact_row(table, sy, sc, dy, dc, width);
 }
 
-static inline void store_bytes(uint8_t *p, uint8x8_t value)
+static const int16_t curve_forward_k[4] = {
+    -22554, 18734, 13172, -7471
+};
+static const uint8_t curve_perm_map[8] = {
+    0, 0, 1, 2, 0, 3, 4, 5
+};
+static const int16_t curve_back_k_perm[6][8] = {
+    { 27066, -7471, 21709, -32768, 27439, 5329, 0, 0 },
+    { -7471, 27066, -32768, 21709, 5329, 27439, 0, 0 },
+    { -19595, -7471, 11059, -32768, -32768, 5329, 0, 0 },
+    { -19595, 27066, 11059, 21709, -32768, 27439, 0, 0 },
+    { -7471, -19595, -32768, 11059, 5329, -32768, 0, 0 },
+    { 27066, -19595, 21709, 11059, 27439, -32768, 0, 0 }
+};
+static const uint8_t curve_lane[16] = {
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+};
+
+#define CURVE_LOOKUP_CHANNEL(IN, OUT) \
+    "and v11.16b," IN ".16b,v26.16b\n" \
+    "shl v3.16b," IN ".16b,#1\n" \
+    "cmlt v3.16b,v3.16b,#0\n" \
+    "cmlt " OUT ".16b," IN ".16b,#0\n" \
+    "ld1 {v7.16b-v10.16b},[x9],#64\n" \
+    "ld1 {v16.16b-v19.16b},[x9],#64\n" \
+    "ld1 {v20.16b-v23.16b},[x9],#64\n" \
+    "tbl v12.16b,{v7.16b,v8.16b,v9.16b,v10.16b},v11.16b\n" \
+    "tbl v13.16b,{v16.16b,v17.16b,v18.16b,v19.16b},v11.16b\n" \
+    "ld1 {v7.16b-v10.16b},[x9],#64\n" \
+    "bit v12.16b,v13.16b,v3.16b\n" \
+    "tbl v13.16b,{v20.16b,v21.16b,v22.16b,v23.16b},v11.16b\n" \
+    "tbl v28.16b,{v7.16b,v8.16b,v9.16b,v10.16b},v11.16b\n" \
+    "bit v13.16b,v28.16b,v3.16b\n" \
+    "bsl " OUT ".16b,v13.16b,v12.16b\n"
+
+#define CURVE_LOOKUPS_DIRECT \
+    "mov x9,%[exact]\n" \
+    CURVE_LOOKUP_CHANNEL("v0", "v0") \
+    CURVE_LOOKUP_CHANNEL("v1", "v1") \
+    CURVE_LOOKUP_CHANNEL("v2", "v2") \
+    "tbl v4.16b,{v0.16b,v1.16b,v2.16b,v3.16b},v29.16b\n"
+
+#define CURVE_FORWARD_BLOCK \
+    "ld2 {v3.8b,v4.8b},[%[sy]],#16\n" \
+    "ld2 {v1.8b,v2.8b},[%[sc]],#16\n" \
+    "usubl v5.8h,v1.8b,v24.8b\n" \
+    "usubl v6.8h,v2.8b,v24.8b\n" \
+    "sqrdmulh v7.8h,v6.8h,v14.h[2]\n" \
+    "add v7.8h,v7.8h,v6.8h\n" \
+    "smull v10.4s,v5.4h,v14.h[0]\n" \
+    "smull2 v11.4s,v5.8h,v14.h[0]\n" \
+    "smlal v10.4s,v6.4h,v14.h[1]\n" \
+    "smlal2 v11.4s,v6.8h,v14.h[1]\n" \
+    "raddhn v8.4h,v10.4s,v25.4s\n" \
+    "raddhn2 v8.8h,v11.4s,v25.4s\n" \
+    "sub v8.8h,v8.8h,v6.8h\n" \
+    "sqrdmulh v9.8h,v5.8h,v14.h[3]\n" \
+    "shl v13.8h,v5.8h,#1\n" \
+    "add v9.8h,v9.8h,v13.8h\n" \
+    "uaddw v10.8h,v7.8h,v3.8b\n" \
+    "uaddw v11.8h,v7.8h,v4.8b\n" \
+    "sqxtun v0.8b,v10.8h\n" \
+    "sqxtun2 v0.16b,v11.8h\n" \
+    "uaddw v10.8h,v8.8h,v3.8b\n" \
+    "uaddw v11.8h,v8.8h,v4.8b\n" \
+    "sqxtun v1.8b,v10.8h\n" \
+    "sqxtun2 v1.16b,v11.8h\n" \
+    "uaddw v10.8h,v9.8h,v3.8b\n" \
+    "uaddw v11.8h,v9.8h,v4.8b\n" \
+    "sqxtun v2.8b,v10.8h\n" \
+    "sqxtun2 v2.16b,v11.8h\n" \
+
+#define CURVE_BACKWARD_BLOCK \
+    "usubl v9.8h,v0.8b,v1.8b\n" \
+    "usubl2 v10.8h,v0.16b,v1.16b\n" \
+    "usubl v11.8h,v0.8b,v2.8b\n" \
+    "usubl2 v12.8h,v0.16b,v2.16b\n" \
+    "smull v17.4s,v9.4h,v15.h[0]\n" \
+    "smull2 v18.4s,v9.8h,v15.h[0]\n" \
+    "smlal v17.4s,v11.4h,v15.h[1]\n" \
+    "smlal2 v18.4s,v11.8h,v15.h[1]\n" \
+    "raddhn v17.4h,v17.4s,v25.4s\n" \
+    "raddhn2 v17.8h,v18.4s,v25.4s\n" \
+    "uaddw v17.8h,v17.8h,v4.8b\n" \
+    "sqxtun v3.8b,v17.8h\n" \
+    "smull v17.4s,v10.4h,v15.h[0]\n" \
+    "smull2 v18.4s,v10.8h,v15.h[0]\n" \
+    "smlal v17.4s,v12.4h,v15.h[1]\n" \
+    "smlal2 v18.4s,v12.8h,v15.h[1]\n" \
+    "raddhn v17.4h,v17.4s,v25.4s\n" \
+    "raddhn2 v17.8h,v18.4s,v25.4s\n" \
+    "uaddw2 v17.8h,v17.8h,v4.16b\n" \
+    "sqxtun v4.8b,v17.8h\n" \
+    "zip1 v0.16b,v3.16b,v4.16b\n" \
+    "st1 {v0.16b},[%[dy]],#16\n" \
+    "smull v17.4s,v9.4h,v15.h[2]\n" \
+    "smull2 v18.4s,v9.8h,v15.h[2]\n" \
+    "smlal v17.4s,v11.4h,v15.h[3]\n" \
+    "smlal2 v18.4s,v11.8h,v15.h[3]\n" \
+    "raddhn v17.4h,v17.4s,v27.4s\n" \
+    "raddhn2 v17.8h,v18.4s,v27.4s\n" \
+    "sqxtun v3.8b,v17.8h\n" \
+    "smull v17.4s,v10.4h,v15.h[2]\n" \
+    "smull2 v18.4s,v10.8h,v15.h[2]\n" \
+    "smlal v17.4s,v12.4h,v15.h[3]\n" \
+    "smlal2 v18.4s,v12.8h,v15.h[3]\n" \
+    "raddhn v17.4h,v17.4s,v27.4s\n" \
+    "raddhn2 v17.8h,v18.4s,v27.4s\n" \
+    "sqxtun v4.8b,v17.8h\n" \
+    "urhadd v13.8b,v3.8b,v4.8b\n" \
+    "smull v17.4s,v9.4h,v15.h[4]\n" \
+    "smull2 v18.4s,v9.8h,v15.h[4]\n" \
+    "smlal v17.4s,v11.4h,v15.h[5]\n" \
+    "smlal2 v18.4s,v11.8h,v15.h[5]\n" \
+    "raddhn v17.4h,v17.4s,v27.4s\n" \
+    "raddhn2 v17.8h,v18.4s,v27.4s\n" \
+    "sqxtun v3.8b,v17.8h\n" \
+    "smull v17.4s,v10.4h,v15.h[4]\n" \
+    "smull2 v18.4s,v10.8h,v15.h[4]\n" \
+    "smlal v17.4s,v12.4h,v15.h[5]\n" \
+    "smlal2 v18.4s,v12.8h,v15.h[5]\n" \
+    "raddhn v17.4h,v17.4s,v27.4s\n" \
+    "raddhn2 v17.8h,v18.4s,v27.4s\n" \
+    "sqxtun v4.8b,v17.8h\n" \
+    "urhadd v11.8b,v3.8b,v4.8b\n" \
+    "zip1 v13.16b,v13.16b,v11.16b\n" \
+    "st1 {v13.16b},[%[dc]],#16\n"
+
+#define CURVE_ROW_ASM \
+    "ldrb w9,[%[source]]\n" \
+    "add w9,w9,w9,lsl #1\n" \
+    "ldrb w10,[%[source],#1]\n" \
+    "add w9,w9,w10\n" \
+    "ldrb w9,[%[pmap],x9]\n" \
+    "lsl w9,w9,#4\n" \
+    "add x9,%[kperm],x9\n" \
+    "ld1 {v15.8h},[x9]\n" \
+    "lsl w10,w10,#4\n" \
+    "ld1 {v3.16b},[%[lane]]\n" \
+    "dup v29.16b,w10\n" \
+    "add v29.16b,v29.16b,v3.16b\n" \
+    "ld1 {v14.4h},[%[kf]]\n" \
+    "movi v24.16b,#0x80\n" \
+    "movi v25.16b,#0\n" \
+    "movi v26.16b,#0x3f\n" \
+    "movi v27.4s,#0x80\n" \
+    "shl v27.2d,v27.2d,#16\n" \
+    "mov w10,%w[n]\n" \
+    "1:\n" \
+    CURVE_FORWARD_BLOCK \
+    CURVE_LOOKUPS_DIRECT \
+    CURVE_BACKWARD_BLOCK \
+    "subs w10,w10,#1\n" \
+    "b.ne 1b\n"
+
+CURVE_NEON_TEXT
+void jpeg_cube_curve_row_neon(const uint8_t exact[3][256], const uint8_t source[3],
+                              const uint8_t *sy, const uint8_t *sc,
+                              uint8_t *dy, uint8_t *dc, uint32_t width)
 {
-#ifdef V71R7_HOST_TEST
-    vst1_u8(p, value);
+    uint32_t blocks = width >> 4;
+    if (blocks) {
+        __asm__ volatile(CURVE_ROW_ASM
+            : [sy] "+&r"(sy), [sc] "+&r"(sc), [dy] "+&r"(dy), [dc] "+&r"(dc)
+            : [n] "r"(blocks), [exact] "r"(exact), [source] "r"(source),
+              [kperm] "r"(curve_back_k_perm), [pmap] "r"(curve_perm_map),
+              [lane] "r"(curve_lane),
+              [kf] "r"(curve_forward_k)
+            : "cc", "memory", "x9", "x10",
+              "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
+              "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15",
+              "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
+              "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31");
+    }
+    width &= 15u;
+    if (width) {
+        jpeg_cube_curve_row(exact, source, sy, sc, dy, dc, width);
+    }
+}
+
+#if CUBE_USE_PAIR
+/* Preserve the first Y. Only predict the second Y and the shared
+ * chroma if all feasible offsets through |d| have been checked against
+ * this 3D LUT in both directions. A zero tag permits equal Y only. */
+static inline uint8x16_t anchor_error(uint8x16x4_t ref, uint8x16x4_t other, uint8x16_t y)
+{
+    uint8x16_t u = vrhaddq_u8(other.val[1], ref.val[1]);
+    uint8x16_t v = vrhaddq_u8(other.val[2], ref.val[2]);
+    uint8x16_t err = vmaxq_u8(vabdq_u8(u, ref.val[1]), vabdq_u8(v, ref.val[2]));
+    return vmaxq_u8(err, vabdq_u8(y, other.val[0]));
+}
+
+#if defined(__ELF__) && !defined(V71R7_HOST_TEST)
+__attribute__((section(".reserve_slot_c.lut_pair_bake"),noinline))
+#endif
+void jpeg_cube_pair_bake_neon(uint32_t *page)
+{
+    /* Q3 slopes for y+6 minus y-6, rounded and clipped to [0, 15]. */
+    const uint8x16x2_t slope_lut = {{
+        {0,1,1,2,3,3,4,5,5,6,7,7,8,9,9,10},
+        {11,11,12,13,13,14,15,15,15,15,15,15,15,15,15,15}
+    }};
+    const uint8x16_t lane = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
+    for (int m = 0; m < 256; m += 16) {
+        /* Only the two batches at each end need a padded copy. Never form
+         * an out-of-page pointer, even for a rejected boundary lane. */
+        _Alignas(16) uint32_t scratch[80];
+        const uint32_t *base = page + m;
+        uint8x16_t limit = vdupq_n_u8(31);
+        if (m < 32 || m >= 224) {
+            for (int i = 0; i < 80; ++i) {
+                int j = m + i - 32;
+                scratch[i] = page[j < 0 ? 0 : j > 255 ? 255 : j];
+            }
+            base = scratch + 32;
+        }
+        uint8x16x4_t centre = vld4q_u8((const uint8_t *)base);
+        uint8x16_t yl = vld4q_u8((const uint8_t *)(base-6)).val[0];
+        uint8x16_t yr = vld4q_u8((const uint8_t *)(base+6)).val[0];
+        uint8x16_t g = vqtbl2q_u8(slope_lut, vminq_u8(vqsubq_u8(yr, yl), vdupq_n_u8(31)));
+        if (!m || m == 240) {
+            _Alignas(16) uint8_t gradients[16];
+            vst1q_u8(gradients, g);
+            for (int i = 0; i < 6; ++i) {
+                int j = m ? 255-i : i;
+                int l = m ? j-6 : 0, r = m ? 255 : j+6;
+                int diff = (int)(page[r]&255u) - (int)(page[l]&255u);
+                int s = (diff*8 + (r-l)/2)/(r-l);
+                gradients[j-m] = s < 0 ? 0 : s > 15 ? 15 : s;
+            }
+            g = vld1q_u8(gradients);
+        }
+        uint8x16_t y0 = vaddq_u8(lane, vdupq_n_u8((uint8_t)m));
+        uint16x8_t lo = vdupq_n_u16(3), hi = lo;
+        for (unsigned k = 1; k <= 31; ++k) {
+            /* Signed Q3 rounding gives -floor((k*g+3)/8) to the left
+             * and floor((k*g+4)/8) to the right. Ignore impossible Y. */
+            lo = vaddw_u8(lo, vget_low_u8(g));
+            hi = vaddw_high_u8(hi, g);
+            uint8x16_t neg = vshrn_high_n_u16(vshrn_n_u16(lo, 3), hi, 3);
+            uint16x8_t a = vaddq_u16(lo, vdupq_n_u16(1));
+            uint16x8_t b = vaddq_u16(hi, vdupq_n_u16(1));
+            uint8x16_t pos = vshrn_high_n_u16(vshrn_n_u16(a, 3), b, 3);
+            uint8x16x4_t left = vld4q_u8((const uint8_t *)(base-k));
+            uint8x16x4_t right = vld4q_u8((const uint8_t *)(base+k));
+            uint8x16_t el = anchor_error(centre, left, vqsubq_u8(centre.val[0], neg));
+            uint8x16_t er = anchor_error(centre, right, vqaddq_u8(centre.val[0], pos));
+            uint8x16_t step = vdupq_n_u8((uint8_t)k);
+            el = vandq_u8(el, vcgeq_u8(y0, step));
+            er = vandq_u8(er, vcgeq_u8(vmvnq_u8(y0), step));
+            uint8x16_t ok = vcleq_u8(vmaxq_u8(el, er), vdupq_n_u8(CUBE_PAIR_TOL));
+            limit = vminq_u8(limit, vorrq_u8(ok, vdupq_n_u8((uint8_t)(k-1u))));
+            if (vmaxvq_u8(limit) < k) break;
+        }
+        /* Q3 gain in the low nibble and limit in the high five bits.
+         * One bit overlaps. Round the limit down, never up. */
+        uint8x16_t shared = vshrq_n_u8(g, 3);
+        uint8x16_t upper = vandq_u8(vsubq_u8(limit, shared), vdupq_n_u8(30));
+        centre.val[3] = vandq_u8(vcgeq_u8(limit, shared), vorrq_u8(vshlq_n_u8(upper, 3), g));
+        vst4q_u8((uint8_t *)(page + m), centre);
+    }
+}
+
+/* Background only. Reassemble one logical 1 KiB page on the mux stack,
+ * tag it with the existing rule, and restore its cache-line ordering. */
+#if defined(__ELF__) && !defined(V71R7_HOST_TEST)
+__attribute__((section(".reserve_slot_b.lut_layout"),noinline))
+#endif
+void jpeg_cube_pair_tag_lines_neon(uint32_t *page, unsigned cr)
+{
+    _Alignas(64) uint32_t tmp[256];
+    unsigned mask = jpeg_cube_line_mask(cr);
+    for (unsigned i = 0; i < 256; i += 16)
+        vst1q_u32_x4(tmp + i, vld1q_u32_x4(page + (i ^ mask)));
+    jpeg_cube_pair_bake_neon(tmp);
+    for (unsigned i = 0; i < 256; i += 16)
+        vst1q_u32_x4(page + (i ^ mask), vld1q_u32_x4(tmp + i));
+}
+
+#define STORE_PREDICTED_PAIR \
+    "usqadd v25.16b,v4.16b\n" \
+    "st2 {v26.16b,v27.16b},[%[dc]],#32\n" \
+    "st2 {v24.16b,v25.16b},[%[dy]],#32\n"
+
+#define STORE_EXACT_PAIR \
+    GATHER_16 \
+    "ld4 {v2.16b-v5.16b},[%[pix]]\n" \
+    "mov v25.16b,v2.16b\n" \
+    "urhadd v26.16b,v3.16b,v26.16b\n" \
+    "urhadd v27.16b,v4.16b,v27.16b\n" \
+    "st2 {v24.16b,v25.16b},[%[dy]],#32\n" \
+    "st2 {v26.16b,v27.16b},[%[dc]],#32\n"
+
+#if defined(__ELF__) && !defined(V71R7_HOST_TEST)
+__attribute__((section(".reserve_slot_b.lut_pair")))
+#endif
+void jpeg_cube_pair_row_neon(const uint32_t *table, const uint8_t *sy, const uint8_t *sc,
+                             uint8_t *dy, uint8_t *dc, uint32_t width)
+{
+    _Alignas(64) uint32_t index[16], pixels[16];
+    const uint8x16_t gain_mask = vdupq_n_u8(15);
+    uint32_t blocks = width >> 5;
+    if (blocks) {
+        __asm__ volatile(
+            /* Alternate two register sets for the 32-pixel blocks. The
+             * next LD2s overlap this block's gain and limit checks. A
+             * holds Y in v0/v1 and keys in v16..19, B uses v30/v31 and
+             * v20..23. Odd block counts enter at B. No lookahead beyond
+             * a complete block, even for an unpadded in-place last row. */
+            "movi v19.16b,#0\n"
+            "movi v23.16b,#0\n"
+            "tbz %w[n],#0,6f\n"
+            "ld2 {v21.16b,v22.16b},[%[sc]],#32\n"
+            "ld2 {v30.16b,v31.16b},[%[sy]],#32\n"
+            "ushr v6.16b,v22.16b,#4\n"
+            "eor v21.16b,v21.16b,v6.16b\n"
+            "shl v7.16b,v22.16b,#4\n"
+            "eor v20.16b,v30.16b,v7.16b\n"
+            "b 3f\n"
+            "6:\n"
+            "ld2 {v17.16b,v18.16b},[%[sc]],#32\n"
+            "ld2 {v0.16b,v1.16b},[%[sy]],#32\n"
+            "ushr v6.16b,v18.16b,#4\n"
+            "eor v17.16b,v17.16b,v6.16b\n"
+            "shl v29.16b,v18.16b,#4\n"
+            "eor v16.16b,v0.16b,v29.16b\n"
+            /* A always has a successor. Prepare B while checking A. */
+            "1:\n"
+            "st4 {v16.16b-v19.16b},[%[idx]]\n"
+            "uabd v2.16b,v1.16b,v0.16b\n"
+            "sub v3.16b,v1.16b,v0.16b\n"
+            GATHER_16
+            "ld4 {v25.16b-v28.16b},[%[pix]]\n"
+            "ld2 {v21.16b,v22.16b},[%[sc]],#32\n"
+            "ushr v6.16b,v22.16b,#4\n"
+            "eor v21.16b,v21.16b,v6.16b\n"
+            "ushr v4.16b,v28.16b,#3\n"
+            "and v5.16b,v28.16b,%[mask].16b\n"
+            "ld2 {v30.16b,v31.16b},[%[sy]],#32\n"
+            "cmhi v2.16b,v2.16b,v4.16b\n"
+            "smull v16.8h,v3.8b,v5.8b\n"
+            "shl v7.16b,v22.16b,#4\n"
+            "smull2 v0.8h,v3.16b,v5.16b\n"
+            "umaxv b2,v2.16b\n"
+            "rshrn v4.8b,v16.8h,#3\n"
+            "mov v24.16b,v25.16b\n"
+            "eor v20.16b,v30.16b,v7.16b\n"
+            "umov w6,v2.b[0]\n"
+            "rshrn2 v4.16b,v0.8h,#3\n"
+            "cbnz w6,2f\n"
+            STORE_PREDICTED_PAIR
+            /* B decrements by two. Zero or minus one marks the last block.
+             * SIMD and CBNZ leave the SUBS flags intact until B.GT. */
+            "3:\n"
+            "st4 {v20.16b-v23.16b},[%[idx]]\n"
+            "uabd v2.16b,v31.16b,v30.16b\n"
+            "sub v3.16b,v31.16b,v30.16b\n"
+            "subs %w[n],%w[n],#2\n"
+            GATHER_16
+            "ld4 {v25.16b-v28.16b},[%[pix]]\n"
+            "b.le 7f\n"
+            "ld2 {v17.16b,v18.16b},[%[sc]],#32\n"
+            "ushr v6.16b,v18.16b,#4\n"
+            "eor v17.16b,v17.16b,v6.16b\n"
+            "ushr v4.16b,v28.16b,#3\n"
+            "and v5.16b,v28.16b,%[mask].16b\n"
+            "ld2 {v0.16b,v1.16b},[%[sy]],#32\n"
+            "5:\n"
+            "cmhi v2.16b,v2.16b,v4.16b\n"
+            "smull v20.8h,v3.8b,v5.8b\n"
+            "shl v29.16b,v18.16b,#4\n"
+            "smull2 v30.8h,v3.16b,v5.16b\n"
+            "umaxv b2,v2.16b\n"
+            "rshrn v4.8b,v20.8h,#3\n"
+            "mov v24.16b,v25.16b\n"
+            "eor v16.16b,v0.16b,v29.16b\n"
+            "umov w6,v2.b[0]\n"
+            "rshrn2 v4.16b,v30.8h,#3\n"
+            "cbnz w6,4f\n"
+            STORE_PREDICTED_PAIR
+            "b.gt 1b\n"
+            "b 8f\n"
+            /* A single failed lane requires all sixteen odd lookups.
+             * Reuse the current block's chroma and its original odd Y. */
+            "2:\n"
+            "eor v16.16b,v1.16b,v29.16b\n"
+            "st4 {v16.16b-v19.16b},[%[idx]]\n"
+            STORE_EXACT_PAIR
+            "b 3b\n"
+            "4:\n"
+            "eor v20.16b,v31.16b,v7.16b\n"
+            "st4 {v20.16b-v23.16b},[%[idx]]\n"
+            STORE_EXACT_PAIR
+            "b.gt 1b\n"
+            "b 8f\n"
+            /* Last B skips the next A loads. The two tag operations
+             * between them are still required for the current block. */
+            "7:\n"
+            "ushr v4.16b,v28.16b,#3\n"
+            "and v5.16b,v28.16b,%[mask].16b\n"
+            "b 5b\n"
+            "8:\n"
+            : [sy] "+&r"(sy), [sc] "+&r"(sc), [dy] "+&r"(dy), [dc] "+&r"(dc), [n] "+&r"(blocks)
+            : [t] "r"(table), [idx] "r"(index), [pix] "r"(pixels), [mask] "w"(gain_mask)
+            : "cc","memory","x6","x7","x8","x9","x10","x11","x12","x13",
+              "x14","x15","x16","x17","x19","x20","x21","x22",
+              "v0","v1","v2","v3","v4","v5","v6","v7",
+              "v16","v17","v18","v19",
+              "v20","v21","v22","v23","v24","v25","v26","v27","v28","v29","v30","v31");
+    }
+    width &= 31u;
+    if (width) jpeg_cube_exact_row_neon(table, sy, sc, dy, dc, width);
+}
+#undef STORE_PREDICTED_PAIR
+#undef STORE_EXACT_PAIR
+#endif
+#if defined(__ELF__) && !defined(V71R7_HOST_TEST)
+#define SPARSE_TEXT __attribute__((section(".reserve_slot_c.lut_sparse"),noinline))
 #else
-    __asm__("st1 {%1.8b}, [%2]" : "=m"(*(uint8_t (*)[8])p) : "w"(value), "r"(p));
+#define SPARSE_TEXT
 #endif
-}
 
-/* AArch64 NEON has no SIMD gather: perform 4 single-copy atomic 32-bit loads. */
-static inline uint32x4_t gather_u32(const uint32_t *cache, uint32x4_t index)
+/* The caller exclusively owns whole lines. Avoid the byte-at-a-time
+ * firmware memset for the 4 MiB cache and any unbuilt 64 KiB slices. */
+SPARSE_TEXT void jpeg_cube_fill_lines_neon(uint32_t *first, uint32_t bytes, uint32_t value)
 {
-    uint32x4_t p = vdupq_n_u32(__atomic_load_n(cache + vgetq_lane_u32(index, 0), __ATOMIC_RELAXED));
-    p = vsetq_lane_u32(__atomic_load_n(cache + vgetq_lane_u32(index, 1), __ATOMIC_RELAXED), p, 1);
-    p = vsetq_lane_u32(__atomic_load_n(cache + vgetq_lane_u32(index, 2), __ATOMIC_RELAXED), p, 2);
-    return vsetq_lane_u32(__atomic_load_n(cache + vgetq_lane_u32(index, 3), __ATOMIC_RELAXED), p, 3);
+    uint32x4_t v = vdupq_n_u32(value);
+    uint32x4x4_t empty = {{v, v, v, v}};
+    for (uint32_t i = 0; i < bytes / 64u; ++i)
+        vst1q_u32_x4(first + 16u*i, empty);
 }
 
-uint32_t jpeg_cube_cache_row_neon(const JpegCube *cube, uint32_t *cache,
+static inline void store16(uint8_t *p, uint8x16_t v)
+{
+    __asm__("st1 {%1.16b}, [%2]" : "=m"(*(uint8_t (*)[16])p) : "w"(v), "r"(p));
+}
+
+/* Each miss is a full FF byte in v7. Narrow to four bits per lane
+ * and stop at the first batch with any misses, preserving index and
+ * pixels for C. On all hits, finish the NV16 output inside the loop. */
+#define STORE_16_IF_HIT \
+    "shrn v0.8b,v7.8h,#4\n" \
+    "trn1 v1.16b,v5.16b,v6.16b\n" \
+    "trn2 v2.16b,v5.16b,v6.16b\n" \
+    "umov %[bad],v0.d[0]\n" \
+    "urhadd v1.16b,v1.16b,v2.16b\n" \
+    "cbnz %[bad],2f\n" \
+    "subs %w[n],%w[n],#1\n" \
+    "st1 {v4.16b},[%[dy]],#16\n" \
+    "st1 {v1.16b},[%[dc]],#16\n" \
+    "b.ne 1b\n" \
+    "2:\n"
+
+#define GATHER_16_OPERANDS \
+    : [sy] "+&r"(sy), [sc] "+&r"(sc), [dy] "+&r"(dy), [dc] "+&r"(dc), \
+    [n] "+&r"(blocks), [bad] "=&r"(missing) \
+    : [t] "r"(table), [idx] "r"(index), [pix] "r"(pixels) \
+    : "cc","memory","x6","x7","x8","x9","x10","x11","x12","x13", \
+    "x14","x15","x16","x17","x19","x20","x21","x22","v0","v1","v2","v3","v4","v5","v6","v7","v16","v17","v18"
+
+static inline void store_filled16(const uint32_t *pixels, uint8_t *dy, uint8_t *dc)
+{
+    uint8x16x4_t out = vld4q_u8((const uint8_t *)pixels);
+    uint8x16x2_t chroma = vtrnq_u8(out.val[1], out.val[2]);
+    store16(dy, out.val[0]);
+    store16(dc, vrhaddq_u8(chroma.val[0], chroma.val[1]));
+}
+
+#if defined(__ELF__) && !defined(V71R7_HOST_TEST)
+__attribute__((section(".reserve_slot_d.lut_neon")))
+#endif
+uint32_t jpeg_cube_cache_row_neon(const JpegCube *cube, uint32_t *table,
                                   const uint8_t *sy, const uint8_t *sc,
                                   uint8_t *dy, uint8_t *dc, uint32_t width)
 {
-    if (!cube || !cache || !sy || !sc || !dy || !dc || width < 2u) {
-        return 0u;
+    if (!cube || !table || !sy || !sc || !dy || !dc || width < 2u) return 0u;
+    _Alignas(64) uint32_t index[16], pixels[16];
+    uint32_t misses = 0;
+    uint32_t blocks = width >> 4;
+    while (blocks) {
+        uint64_t missing;
+        /* The 4 MiB fallback uses the low six bits of Cb and Cr.
+         * Form the 12-bit page and its tag before duplicating both for
+         * adjacent Ys. An equal tag validates that lane's own snapshot,
+         * even when another helper later replaces the same cache word. */
+        __asm__ volatile(
+            "movi v3.16b,#0\n"
+            "movi v17.8b,#1\n"
+            "movi v18.8b,#15\n"
+            "1:\n"
+            "ld2 {v1.8b,v2.8b},[%[sc]],#16\n"
+            "ld1 {v0.16b},[%[sy]],#16\n"
+            "ushr v4.8b,v1.8b,#6\n"
+            "ushr v5.8b,v2.8b,#6\n"
+            "sli v1.8b,v2.8b,#6\n"
+            "ushr v2.8b,v2.8b,#2\n"
+            "sli v4.8b,v5.8b,#2\n"
+            "zip1 v1.16b,v1.16b,v1.16b\n"
+            "and v2.8b,v2.8b,v18.8b\n"
+            "add v4.8b,v4.8b,v17.8b\n"
+            "zip1 v2.16b,v2.16b,v2.16b\n"
+            "zip1 v16.16b,v4.16b,v4.16b\n"
+            "st4 {v0.16b-v3.16b},[%[idx]]\n"
+            GATHER_16
+            "ld4 {v4.16b-v7.16b},[%[pix]]\n"
+            "cmeq v7.16b,v7.16b,v16.16b\n"
+            "not v7.16b,v7.16b\n"
+            STORE_16_IF_HIT
+            GATHER_16_OPERANDS);
+        if (!missing) break;
+        /* Both source pointers advanced. Nothing has been stored to the
+         * destinations. Recheck only misses, including repeated keys. */
+        const uint8_t *uv = sc - 16;
+        do {
+            unsigned lane = (unsigned)__builtin_ctzll(missing) >> 2;
+            uint32_t key = index[lane];
+            unsigned cb = uv[lane & ~1u], cr = uv[lane | 1u];
+            unsigned tag = 1u + (cb >> 6) + ((cr >> 6) << 2);
+            uint32_t px = __atomic_load_n(table + key, __ATOMIC_RELAXED);
+            if ((px >> 24) != tag) {
+                px = (tag << 24) | jpeg_cube_sample(cube, key & 255u, jpeg_cube_chroma(cb, cr));
+                __atomic_store_n(table + key, px, __ATOMIC_RELAXED);
+                ++misses;
+            }
+            pixels[lane] = px;
+            missing &= ~(UINT64_C(15) << (lane * 4));
+        } while (missing);
+        store_filled16(pixels, dy, dc);
+        dy += 16u;
+        dc += 16u;
+        --blocks;
     }
-    static const uint8_t k_idx_tags[8]  = { 3u, 7u, 11u, 15u, 19u, 23u, 27u, 31u };
-    static const uint8_t k_idx_luma[8]  = { 0u, 4u,  8u, 12u, 16u, 20u, 24u, 28u };
-    static const uint8_t k_idx_cbcr0[8] = { 1u, 2u,  9u, 10u, 17u, 18u, 25u, 26u };
-    static const uint8_t k_idx_cbcr1[8] = { 5u, 6u, 13u, 14u, 21u, 22u, 29u, 30u };
-    const uint8x8_t v_idx_tags  = vld1_u8(k_idx_tags);
-    const uint8x8_t v_idx_luma  = vld1_u8(k_idx_luma);
-    const uint8x8_t v_idx_cbcr0 = vld1_u8(k_idx_cbcr0);
-    const uint8x8_t v_idx_cbcr1 = vld1_u8(k_idx_cbcr1);
-
-    uint32_t x = 0u, misses = 0u;
-    uint32_t bulk = width & ~7u;
-    for (; x < bulk; x += 8u) {
-        if ((x & 63u) == 0u && width - x > 128u) {
-            __builtin_prefetch(sy + x + 128u);
-            __builtin_prefetch(sc + x + 128u);
-        }
-        uint16x8_t y = vmovl_u8(load_bytes(sy + x));
-        uint16x4_t uv = vreinterpret_u16_u8(load_bytes(sc + x));
-        uint16x4_t group = vorr_u16(vand_u16(uv, vdup_n_u16(63u)),
-                                    vand_u16(vshr_n_u16(uv, 2), vdup_n_u16(63u << 6)));
-        uint16x4x2_t pair = vzip_u16(group, group);
-        uint32x4_t lo = gather_u32(cache, vaddw_u16(vshll_n_u16(pair.val[0], 8), vget_low_u16(y)));
-        uint32x4_t hi = gather_u32(cache, vaddw_u16(vshll_n_u16(pair.val[1], 8), vget_high_u16(y)));
-        uint16x4_t tag = vadd_u16(
-            vorr_u16(vand_u16(vshr_n_u16(uv, 6), vdup_n_u16(3u)),
-                     vand_u16(vshr_n_u16(uv, 12), vdup_n_u16(12u))),
-            vdup_n_u16(1u));
-        uint8x16x2_t entries = {{ vreinterpretq_u8_u32(lo), vreinterpretq_u8_u32(hi) }};
-        uint8x8_t tags = vqtbl2_u8(entries, v_idx_tags);
-        uint8x8_t tag_bytes = vreinterpret_u8_u16(vsli_n_u16(tag, tag, 8));
-        uint8x8_t error = veor_u8(tag_bytes, tags);
-        if (__builtin_expect(vget_lane_u64(vreinterpret_u64_u8(error), 0) != 0u, 0)) {
-            misses += jpeg_cube_cache_row_scalar(cube, cache, sy + x, sc + x, dy + x, dc + x, 8u);
-            continue;
-        }
-        uint8x8_t luma  = vqtbl2_u8(entries, v_idx_luma);
-        uint8x8_t cbcr0 = vqtbl2_u8(entries, v_idx_cbcr0);
-        uint8x8_t cbcr1 = vqtbl2_u8(entries, v_idx_cbcr1);
-        store_bytes(dy + x, luma);
-        store_bytes(dc + x, vrhadd_u8(cbcr0, cbcr1));
-    }
-    if (x < width) {
-        misses += jpeg_cube_cache_row_scalar(cube, cache, sy + x, sc + x, dy + x, dc + x, width - x);
-    }
+    width &= 15u;
+    if (width)
+        misses += jpeg_cube_cache_row_scalar(cube, table, sy, sc, dy, dc, width);
     return misses;
 }
 
+SPARSE_TEXT uint32_t jpeg_cube_sparse_row_neon(const JpegCube *cube, uint32_t *table,
+                                               const uint8_t *sy, const uint8_t *sc,
+                                               uint8_t *dy, uint8_t *dc, uint32_t width)
+{
+    _Alignas(64) uint32_t index[16], pixels[16];
+    uint32_t misses = 0;
+    uint32_t blocks = width >> 4;
+    while (blocks) {
+        uint64_t missing;
+        /* Advance both sources for this block. Leave its destinations
+         * and counter unchanged if any lookup was empty. On this path
+         * the high byte is either zero or FF, one nibble per lane. */
+        __asm__ volatile(
+            "movi v3.16b,#0\n"
+            "1:\n"
+            "ld2 {v1.8b,v2.8b},[%[sc]],#16\n"
+            "ld1 {v0.16b},[%[sy]],#16\n"
+            "zip1 v2.16b,v2.16b,v2.16b\n"
+            "zip1 v1.16b,v1.16b,v1.16b\n"
+            "ushr v5.16b,v2.16b,#4\n"
+            "eor v1.16b,v1.16b,v5.16b\n"
+            "shl v4.16b,v2.16b,#4\n"
+            "eor v0.16b,v0.16b,v4.16b\n"
+            "st4 {v0.16b-v3.16b},[%[idx]]\n"
+            GATHER_16
+            "ld4 {v4.16b-v7.16b},[%[pix]]\n"
+            STORE_16_IF_HIT
+            GATHER_16_OPERANDS);
+        if (!missing) break;
+        do {
+            unsigned lane = (unsigned)__builtin_ctzll(missing) >> 2;
+            uint32_t key = index[lane];
+            uint32_t px = __atomic_load_n(table + key, __ATOMIC_RELAXED);
+            if (px == UINT32_MAX) {
+                unsigned cr = key >> 16;
+                unsigned cb = jpeg_cube_exact_slot((key >> 8) & 255u, cr);
+                JpegCubeChroma uv_off = jpeg_cube_chroma(cb, cr);
+                unsigned y = (key & 255u) ^ jpeg_cube_line_mask(cr);
+                px = jpeg_cube_sample(cube, y, uv_off);
+                __atomic_store_n(table + key, px, __ATOMIC_RELAXED);
+                ++misses;
+            }
+            pixels[lane] = px;
+            missing &= ~(UINT64_C(15) << (lane * 4));
+        } while (missing);
+        store_filled16(pixels, dy, dc);
+        dy += 16u;
+        dc += 16u;
+        --blocks;
+    }
+    width &= 15u;
+    if (width)
+        misses += jpeg_cube_sparse_row_scalar(cube, table, sy, sc, dy, dc, width);
+    return misses;
+}
+
+#if V71R7_LUT_PAGE_CODE
+static inline uint64_t page_cycles_now(void)
+{
+#if defined(__aarch64__) && !defined(V71R7_HOST_TEST)
+    uint64_t v;
+    __asm__ volatile("isb; mrs %0,cntvct_el0" : "=r"(v) :: "memory");
+    return v;
+#else
+    return 0u;
+#endif
+}
+
+#if defined(__ELF__) && !defined(V71R7_HOST_TEST)
+__attribute__((section(".core2_hd.lut_page_cache")))
+#endif
+uint32_t jpeg_cube_page_row_neon(const JpegCube *cube, JpegPageCache *cache,
+                                 const uint8_t *sy, const uint8_t *sc,
+                                 uint8_t *dy, uint8_t *dc, uint32_t width)
+{
+    if (!cube || !cache || !cache->dir || !cache->pages || !cache->slot_meta ||
+        !cache->next_slot || width < 2u)
+        return 0u;
+    uint64_t cycle0 = page_cycles_now();
+    uint32_t built = 0u;
+    uint32_t blocks = width >> 4;
+    uint32_t off = 0u;
+    _Alignas(64) uint32_t index[16], pixels[16];
+    _Alignas(16) uint16_t slots[8];
+    const uint32_t *pages = cache->pages;
+    const uint32_t *dir = cache->dir;
+    while (off < blocks) {
+        uint32_t n = blocks - off;
+        const uint8_t *s_y = sy + (off << 4), *s_c = sc + (off << 4);
+        uint8_t *d_y = dy + (off << 4), *d_c = dc + (off << 4);
+        __asm__ volatile(
+            "1:\n"
+            "ld2 {v1.8b,v2.8b},[%[sc]]\n"
+            "ld1 {v0.16b},[%[sy]]\n"
+            "dup v5.8b,v1.b[0]\n"
+            "dup v6.8b,v2.b[0]\n"
+            "eor v5.8b,v1.8b,v5.8b\n"
+            "eor v6.8b,v2.8b,v6.8b\n"
+            "orr v5.8b,v5.8b,v6.8b\n"
+            "umaxv b5,v5.8b\n"
+            "umov w14,v5.b[0]\n"
+            "cbnz w14,2f\n"
+            "umov w6,v1.b[0]\n"
+            "umov w7,v2.b[0]\n"
+            "orr w6,w6,w7,lsl #8\n"
+            "add x6,%[dir],w6,uxtw #2\n"
+            "ldar w6,[x6]\n"
+            "tst w6,#0xffff0000\n"
+            "b.ne 10f\n"
+            "tst w6,#0x8000\n"
+            "b.eq 10f\n"
+            "and w6,w6,#0x7fff\n"
+            "zip1 v2.16b,v2.16b,v2.16b\n"
+            "shl v3.16b,v2.16b,#4\n"
+            "eor v0.16b,v0.16b,v3.16b\n"
+            "dup v1.16b,w6\n"
+            "lsr w7,w6,#8\n"
+            "dup v2.16b,w7\n"
+            "movi v3.16b,#0\n"
+            "st4 {v0.16b-v3.16b},[%[idx]]\n"
+            "b 3f\n"
+            "2:\n"
+            "ldrh w6,[%[sc],#0]\n"
+            "ldrh w7,[%[sc],#2]\n"
+            "ldrh w8,[%[sc],#4]\n"
+            "ldrh w9,[%[sc],#6]\n"
+            "ldrh w10,[%[sc],#8]\n"
+            "ldrh w11,[%[sc],#10]\n"
+            "ldrh w12,[%[sc],#12]\n"
+            "ldrh w13,[%[sc],#14]\n"
+            "add x6,%[dir],w6,uxtw #2\n"
+            "add x7,%[dir],w7,uxtw #2\n"
+            "add x8,%[dir],w8,uxtw #2\n"
+            "add x9,%[dir],w9,uxtw #2\n"
+            "add x10,%[dir],w10,uxtw #2\n"
+            "add x11,%[dir],w11,uxtw #2\n"
+            "add x12,%[dir],w12,uxtw #2\n"
+            "add x13,%[dir],w13,uxtw #2\n"
+            "ldar w6,[x6]\n"
+            "ldar w7,[x7]\n"
+            "ldar w8,[x8]\n"
+            "ldar w9,[x9]\n"
+            "ldar w10,[x10]\n"
+            "ldar w11,[x11]\n"
+            "ldar w12,[x12]\n"
+            "ldar w13,[x13]\n"
+            "orr w14,w6,w7\n"
+            "orr w15,w8,w9\n"
+            "orr w16,w10,w11\n"
+            "orr w17,w12,w13\n"
+            "orr w14,w14,w15\n"
+            "orr w16,w16,w17\n"
+            "orr w14,w14,w16\n"
+            "tst w14,#0xffff0000\n"
+            "b.ne 10f\n"
+            "and w14,w6,w7\n"
+            "and w15,w8,w9\n"
+            "and w16,w10,w11\n"
+            "and w17,w12,w13\n"
+            "and w14,w14,w15\n"
+            "and w16,w16,w17\n"
+            "and w14,w14,w16\n"
+            "tst w14,#0x8000\n"
+            "b.eq 10f\n"
+            "and w6,w6,#0x7fff\n"
+            "and w7,w7,#0x7fff\n"
+            "and w8,w8,#0x7fff\n"
+            "and w9,w9,#0x7fff\n"
+            "and w10,w10,#0x7fff\n"
+            "and w11,w11,#0x7fff\n"
+            "and w12,w12,#0x7fff\n"
+            "and w13,w13,#0x7fff\n"
+            "orr w14,w6,w7,lsl #16\n"
+            "orr w15,w8,w9,lsl #16\n"
+            "orr w16,w10,w11,lsl #16\n"
+            "orr w17,w12,w13,lsl #16\n"
+            "stp w14,w15,[%[slots]]\n"
+            "stp w16,w17,[%[slots],#8]\n"
+            "zip1 v1.16b,v1.16b,v1.16b\n"
+            "zip1 v2.16b,v2.16b,v2.16b\n"
+            "shl v3.16b,v2.16b,#4\n"
+            "eor v0.16b,v0.16b,v3.16b\n"
+            "ld1 {v4.8h},[%[slots]]\n"
+            "zip1 v5.8h,v4.8h,v4.8h\n"
+            "zip2 v6.8h,v4.8h,v4.8h\n"
+            "uzp1 v1.16b,v5.16b,v6.16b\n"
+            "uzp2 v2.16b,v5.16b,v6.16b\n"
+            "movi v3.16b,#0\n"
+            "st4 {v0.16b-v3.16b},[%[idx]]\n"
+            "3:\n"
+            GATHER_16
+            "ld4 {v4.16b-v7.16b},[%[pix]]\n"
+            "trn1 v0.16b,v5.16b,v6.16b\n"
+            "trn2 v1.16b,v5.16b,v6.16b\n"
+            "st1 {v4.16b},[%[dy]]\n"
+            "urhadd v0.16b,v0.16b,v1.16b\n"
+            "st1 {v0.16b},[%[dc]]\n"
+            "add %[sy],%[sy],#16\n"
+            "add %[sc],%[sc],#16\n"
+            "add %[dy],%[dy],#16\n"
+            "add %[dc],%[dc],#16\n"
+            "subs %w[n],%w[n],#1\n"
+            "b.ne 1b\n"
+            "10:\n"
+            : [sy] "+&r"(s_y), [sc] "+&r"(s_c), [dy] "+&r"(d_y), [dc] "+&r"(d_c),
+              [n] "+&r"(n)
+            : [dir] "r"(dir), [t] "r"(pages), [idx] "r"(index),
+              [pix] "r"(pixels), [slots] "r"(slots)
+            : "cc","memory","x6","x7","x8","x9","x10","x11","x12","x13",
+              "x14","x15","x16","x17","x19","x20","x21","x22",
+              "v0","v1","v2","v3","v4","v5","v6","v7");
+        uint32_t done = (blocks - off) - n;
+        off += done;
+        if (n) {
+            __atomic_fetch_add(&cache->stats.slow_blocks, 1u, __ATOMIC_RELAXED);
+            built += jpeg_cube_page_row_scalar(cube, cache, sy + (off << 4), sc + (off << 4),
+                                               dy + (off << 4), dc + (off << 4), 16u);
+            ++off;
+        }
+    }
+    uint32_t used = blocks << 4;
+    if (used < width)
+        built += jpeg_cube_page_row_scalar(cube, cache, sy + used, sc + used,
+                                           dy + used, dc + used, width - used);
+    uint64_t cycle1 = page_cycles_now();
+    __atomic_fetch_add(&cache->stats.row_cycles, (uint32_t)(cycle1 - cycle0),
+                       __ATOMIC_RELAXED);
+    __atomic_fetch_add(&cache->stats.row_calls, 1u, __ATOMIC_RELAXED);
+    return built;
+}
+#endif /* V71R7_LUT_PAGE_CODE */
+#undef GATHER_16_OPERANDS
+#undef STORE_16_IF_HIT
+#undef GATHER_16
+
 #else /* Non-AArch64 fallback */
+
+void jpeg_cube_fill_lines_neon(uint32_t *first, uint32_t bytes, uint32_t value)
+{
+    for (uint32_t i = 0; i < bytes / 4u; ++i) first[i] = value;
+}
+
+uint32_t jpeg_cube_sparse_row_neon(const JpegCube *cube, uint32_t *table,
+                                   const uint8_t *sy, const uint8_t *sc,
+                                   uint8_t *dy, uint8_t *dc, uint32_t width)
+{
+    return jpeg_cube_sparse_row_scalar(cube, table, sy, sc, dy, dc, width);
+}
+
+void jpeg_cube_exact_row_neon(const uint32_t *table, const uint8_t *sy, const uint8_t *sc,
+                              uint8_t *dy, uint8_t *dc, uint32_t width)
+{
+    jpeg_cube_exact_row(table, sy, sc, dy, dc, width);
+}
+
+void jpeg_cube_curve_row_neon(const uint8_t exact[3][256], const uint8_t source[3],
+                              const uint8_t *sy, const uint8_t *sc,
+                              uint8_t *dy, uint8_t *dc, uint32_t width)
+{
+    jpeg_cube_curve_row(exact, source, sy, sc, dy, dc, width);
+}
 
 uint32_t jpeg_cube_cache_row_neon(const JpegCube *cube, uint32_t *cache,
                                   const uint8_t *sy, const uint8_t *sc,
@@ -105,6 +929,18 @@ uint32_t jpeg_cube_cache_row_neon(const JpegCube *cube, uint32_t *cache,
 {
     return jpeg_cube_cache_row_scalar(cube, cache, sy, sc, dy, dc, width);
 }
+
+#if V71R7_LUT_PAGE_CODE
+uint32_t jpeg_cube_page_row_neon(const JpegCube *cube, JpegPageCache *cache,
+                                 const uint8_t *sy, const uint8_t *sc,
+                                 uint8_t *dy, uint8_t *dc, uint32_t width)
+{
+    if (cache) {
+        __atomic_fetch_add(&cache->stats.row_calls, 1u, __ATOMIC_RELAXED);
+    }
+    return jpeg_cube_page_row_scalar(cube, cache, sy, sc, dy, dc, width);
+}
+#endif
 
 #endif /* __aarch64__ */
 

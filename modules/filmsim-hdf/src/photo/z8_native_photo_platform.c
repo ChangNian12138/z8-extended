@@ -339,6 +339,31 @@ static const uint8_t *map_source_cb(void *o, uint64_t dma, uint32_t bytes)
     return cpu + (dma - line_base);
 }
 
+/* Only called under the native reader's generation pin after source_span()
+ * has proved that the firmware owns the whole pair. The same stock cache
+ * alias must cover the two sides and the whole intervening sub-page. */
+__attribute__((section(".reserve_slot_a.lut_chroma"),noinline,minsize))
+const uint8_t *z8_fs_plat_map_owned_chroma(const struct z8_nfsp_plane *d,
+                                           uint64_t addr, uint32_t bytes)
+{
+    if (!z8_fs_owned_chroma_crossing(d, addr, bytes)) return 0;
+    const uint64_t lo = UINT64_C(0x8adf8da00), hi = UINT64_C(0x8adf8dc00);
+    uint8_t *left = cpu_alias(lo - 64u, 64u);
+    uint8_t *right = cpu_alias(hi, 64u);
+    if (!left || !right) return 0;
+    uint64_t delta = (uintptr_t)left - (lo - 64u);
+    if ((uintptr_t)right != hi + delta) return 0;
+    for (uint64_t a = lo; a < hi; a += 64u) {
+        if (FN(0x41186718, uint64_t (*)(uint64_t))(a) != a + delta) return 0;
+    }
+    if (FN(0x41186718, uint64_t (*)(uint64_t))(addr) != addr + delta ||
+        FN(0x41186718, uint64_t (*)(uint64_t))(addr + bytes - 1u) != addr + bytes - 1u + delta)
+        return 0;
+    uint8_t *cpu = (uint8_t *)(uintptr_t)(addr + delta);
+    FN(0x40d2b940, int (*)(void *, uint32_t))(cpu, bytes);
+    return cpu;
+}
+
 static void yield_cb(void *o)
 {
     (void)o;

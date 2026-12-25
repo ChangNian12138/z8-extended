@@ -151,6 +151,48 @@ void v71r7_lut_bind_xm6(struct z8_xm6_bridge *bridge, uint8_t xm6_mode)
     (void)bridge; (void)xm6_mode;
 }
 
+int v71r7_lut_exact_step(void) { return 0; }
+int v71r7_lut_exact_release(void) { return 1; }
+const struct V71r7StillTable *v71r7_lut_still_acquire(uint32_t generation)
+{
+    (void)generation;
+    return 0;
+}
+void v71r7_lut_still_release(const struct V71r7StillTable *table) { (void)table; }
+int v71r7_lut_review_nv16(uint32_t gen, uint8_t *y, uint8_t *uv,
+                          uint32_t width, uint32_t height, uint32_t pitch)
+{
+    (void)gen; (void)y; (void)uv; (void)width; (void)height; (void)pitch;
+    return 0;
+}
+int v71r7_lut_review_nv16_cached(uint32_t gen, uint8_t *y, uint8_t *uv,
+                                 uint32_t width, uint32_t height, uint32_t pitch,
+                                 uint32_t *cache, uint32_t *cache_gen)
+{
+    (void)gen; (void)y; (void)uv; (void)width; (void)height; (void)pitch;
+    (void)cache; (void)cache_gen;
+    return 0;
+}
+
+int v71r7_lut_still_inplace(const struct V71r7StillTable *table, uint8_t *y, uint8_t *uv,
+                            uint32_t width, uint32_t height, uint32_t ys, uint32_t uvs,
+                            uint32_t *completed)
+{
+    (void)completed;
+    (void)table; (void)y; (void)uv; (void)width; (void)height; (void)ys; (void)uvs;
+    return 0;
+}
+
+int v71r7_lut_grade_native_nv16(const V71r7Nv16Reader *reader, uint32_t generation,
+                               uint8_t *y, uint8_t *uv, uint32_t width, uint32_t height,
+                               uint32_t *cache, uint32_t *cache_gen,
+                               const struct V71r7StillTable *table)
+{
+    (void)reader; (void)generation; (void)y; (void)uv; (void)table;
+    (void)width; (void)height; (void)cache; (void)cache_gen;
+    return 0;
+}
+
 int v71r7_lut_apply_still_nv16(uint8_t *y, uint8_t *uv, uint32_t width, uint32_t height,
                                uint32_t y_stride, uint32_t uv_stride,
                                uint32_t *cache_words_4mib, uint32_t *cache_gen_inout)
@@ -346,4 +388,10 @@ int v71r7_lut_ipc_service_call(uint32_t op, const void *req, uint32_t req_bytes,
     }
     if (resp_bytes) *resp_bytes = 0u;
     return -1;
+}
+
+uint32_t v71r7_lut_page_publish(uint32_t shot_seq)
+{
+    (void)shot_seq;
+    return 0u;
 }

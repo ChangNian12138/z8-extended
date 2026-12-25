@@ -58,6 +58,11 @@ int z8_fs_stage_hdf_run(uint32_t hdf_level,
                         void *workspace, size_t workspace_bytes,
                         int (*cancelled)(void *), void *cancel_ctx);
 
+int z8_fs_stage_hdf_run_ex(uint32_t hdf_level, uint64_t shot_id, uint32_t count,
+                           uint32_t analysis_index, const z8_fs_stage_plane *planes,
+                           void *workspace, size_t workspace_bytes,
+                           int (*cancelled)(void *), void *cancel_ctx, int still_smp);
+
 /* Stage 2: Nikon Zf 18-level Silver-Halide Grain (z8_zf_grain) */
 int z8_fs_stage_grain_run(uint32_t zf_intensity,
                           uint32_t zf_size,
@@ -68,6 +73,12 @@ int z8_fs_stage_grain_run(uint32_t zf_intensity,
                           const z8_fs_stage_plane *planes,
                           void *workspace, size_t workspace_bytes,
                           int (*cancelled)(void *), void *cancel_ctx);
+
+int z8_fs_stage_grain_run_ex(uint32_t zf_intensity, uint32_t zf_size, uint32_t zf_blur_mode,
+                             const void *zf_maps, uint64_t shot_id, uint32_t count,
+                             const z8_fs_stage_plane *planes,
+                             void *workspace, size_t workspace_bytes,
+                             int (*cancelled)(void *), void *cancel_ctx, int still_smp);
 
 /* V71.7-r26 Live/Preview fast path: bake seamless twisted-torus int8_t Zf grain tile(s)
  * with unlocked Small/Medium/Large blur sizes ({3, 5, 9}) and L2-matched weights.

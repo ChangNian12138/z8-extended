@@ -30,12 +30,15 @@ void filmsim_runtime_on_card_change(void);
 void filmsim_play_pressed(void);
 uint32_t filmsim_play_sequence(void);
 uint32_t filmsim_runtime_pool_suspend(void);
+uint32_t filmsim_runtime_power_off_suspend(void);
 void     filmsim_runtime_pool_resume(void);
 
-/* C 4.67 True Asynchronous Background HDF/Grain coordination ('HDA1'):
- * - playback_enter(): O(1) non-blocking Playback priority handoff (0 ms HDF wait!).
- *   Pauses Layer 0 / Live without suspending or waiting on the independent Async HDF pool.
- * - playback_exit(): clears Playback priority so deferred HDF DCF .JPG commits drain cleanly.
+/* Playback and background photo coordination:
+ * - playback_enter(): wait boundedly for the last NFSP shot to finish and
+ *   retire before stock Playback carves its subpools. Keep allocator/free
+ *   calls out of the playback layout context; pause Layer 0 / Live
+ *   independently of the async HDF pool.
+ * - playback_exit(): retain a pending PLAY until entry or key timeout.
  * - async_hdf(): returns initialized Z8HdfAsyncEngine* when active, else NULL.
  * - async_is_busy(): 1 while async FIFO has in-flight XM6 or atomic commit work.
  * - notify_dcf_closed(): feeds closed DSC_xxxx.JPG events from src-fix37/runtime.c. */

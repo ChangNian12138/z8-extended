@@ -32,6 +32,15 @@ int z8_fs_stage_hdf_run(uint32_t hdf_level,
                         void *workspace, size_t workspace_bytes,
                         int (*cancelled)(void *), void *cancel_ctx)
 {
+    return z8_fs_stage_hdf_run_ex(hdf_level, shot_id, count, analysis_index, planes,
+                                  workspace, workspace_bytes, cancelled, cancel_ctx, 0);
+}
+
+int z8_fs_stage_hdf_run_ex(uint32_t hdf_level, uint64_t shot_id, uint32_t count,
+                           uint32_t analysis_index, const z8_fs_stage_plane *planes,
+                           void *workspace, size_t workspace_bytes,
+                           int (*cancelled)(void *), void *cancel_ctx, int still_smp)
+{
     uint32_t lvl = hdf_level & 0x0FU;
     uint32_t sty = (hdf_level >> 4U) & 0x0FU;
     if ((hdf_level & ~0xFFU) != 0U) {
@@ -110,6 +119,6 @@ int z8_fs_stage_hdf_run(uint32_t hdf_level,
         dp->shot_id = shot_id;
     }
 
-    int rc = z8_hdf_apply_styled(&job, sty, NULL, workspace, workspace_bytes);
+    int rc = z8_hdf_apply_styled_ex(&job, sty, NULL, workspace, workspace_bytes, still_smp);
     return map_hdf_rc(rc);
 }

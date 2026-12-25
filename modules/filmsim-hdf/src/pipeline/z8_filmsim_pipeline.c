@@ -219,6 +219,12 @@ static void i420_deinterleave_uv(const uint8_t *cbcr, uint32_t c_stride,
 int z8_filmsim_apply_group(const z8_filmsim_job *job,
                            void *workspace, size_t workspace_bytes)
 {
+    return z8_filmsim_apply_group_ex(job, workspace, workspace_bytes, 0);
+}
+
+int z8_filmsim_apply_group_ex(const z8_filmsim_job *job, void *workspace,
+                              size_t workspace_bytes, int still_smp)
+{
     if (job && job->stages_applied_out) {
         *job->stages_applied_out = 0U;
     }
@@ -367,13 +373,10 @@ int z8_filmsim_apply_group(const z8_filmsim_job *job,
             i420_interleaved = 1;
         }
 
-        int rc = z8_fs_stage_hdf_run(Z8_HDF_SPEC_PACK(job->cfg.hdf_level, job->cfg.hdf_style),
-                                     job->shot_id,
-                                     job->count,
-                                     job->analysis_index,
-                                     spl,
-                                     workspace, workspace_bytes,
-                                     job->cancelled, job->cancel_ctx);
+        int rc = z8_fs_stage_hdf_run_ex(Z8_HDF_SPEC_PACK(job->cfg.hdf_level, job->cfg.hdf_style),
+                                        job->shot_id, job->count, job->analysis_index,
+                                        spl, workspace, workspace_bytes,
+                                        job->cancelled, job->cancel_ctx, still_smp);
         if (rc == Z8_FS_INT_OK) {
             dirty = 1;
             stages |= Z8_FS_STAGE_HDF;
@@ -413,15 +416,11 @@ int z8_filmsim_apply_group(const z8_filmsim_job *job,
 
     /* --- Stage 2: Nikon Zf 18-level Silver-Halide Grain (z8_zf_grain) --- */
     if (run_grain) {
-        int rc = z8_fs_stage_grain_run(job->cfg.zf_intensity,
-                                       job->cfg.zf_size,
-                                       job->cfg.zf_blur_mode,
-                                       job->assets.zf_maps,
-                                       job->shot_id,
-                                       job->count,
-                                       spl,
-                                       workspace, workspace_bytes,
-                                       job->cancelled, job->cancel_ctx);
+        int rc = z8_fs_stage_grain_run_ex(job->cfg.zf_intensity, job->cfg.zf_size,
+                                          job->cfg.zf_blur_mode, job->assets.zf_maps,
+                                          job->shot_id, job->count, spl, workspace,
+                                          workspace_bytes, job->cancelled, job->cancel_ctx,
+                                          still_smp && want_hdf && !has_i420);
         if (rc == Z8_FS_INT_OK) {
             dirty = 1;
             stages |= Z8_FS_STAGE_GRAIN;

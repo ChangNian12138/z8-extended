@@ -105,6 +105,12 @@ int z8_hdf_apply_styled(const z8_hdf_job *job, uint32_t style,
                         const z8_hdf_optics *optics,
                         void *workspace, size_t workspace_bytes);
 
+/* Opt-in for large private NV16 still images. If a helper is quarantined
+ * (Z8_HDF_HUNG_SMP), the owner must retain image and workspace until drain. */
+int z8_hdf_apply_styled_ex(const z8_hdf_job *job, uint32_t style,
+                           const z8_hdf_optics *optics,
+                           void *workspace, size_t workspace_bytes, int still_smp);
+
 /* Live-specialized fast optical HDF for 1024x680 / 1024x682 NV12 frames
  * (LIVE_256_YC: 256x171/170 sigma-matched Q13 pyramid + Y + half-res Chroma).
  * OFF returns Z8_HDF_DISABLED without touching planes or workspace.

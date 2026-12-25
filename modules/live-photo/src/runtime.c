@@ -270,7 +270,6 @@ static __attribute__((section(".r463_ext.hdf"),noinline,minsize)) int live_real_
 #define filmsim_runtime_pool_resume()     ((void)0)
 #define filmsim_runtime_playback_enter()  ((void)0)
 #define filmsim_runtime_playback_exit()   ((void)0)
-#define filmsim_runtime_async_is_busy()   (0)
 #define filmsim_hda_path_pending(p)       (0)
 #define filmsim_async_notify_dcf_closed(p, s, e, g) ((void)(p), (void)(s), (void)(e), (void)(g))
 #else
@@ -733,7 +732,6 @@ void live_runtime_power_off_sync(void) {
      __atomic_load_n(LIVE_WLM_INFLIGHT,__ATOMIC_ACQUIRE)==0u &&
      __atomic_load_n(LIVE_PB_IO_INFLIGHT,__ATOMIC_ACQUIRE)==0u &&
      (!cs || !LOAD(&cs->mux_active)) &&
-     !filmsim_runtime_async_is_busy() &&
      !live_bg_copy_active())
    break;
   FN(0x40187b00,int32_t (*)(uint32_t))(1);

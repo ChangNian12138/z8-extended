@@ -647,6 +647,10 @@ int   v71r7_lut_stream_commit(void *stream_handle, const char *path, uint32_t ge
                               FxZ8LutProgress *prog_out);
 void  v71r7_lut_stream_abort(void *stream_handle);
 void v71r7_lut_clear_active(void);
+/* Each step builds a bounded slice of the optional exact still table.
+ * Returns 1 only for a complete table. Release returns 1 once unpinned. */
+int v71r7_lut_exact_step(void);
+int v71r7_lut_exact_release(void);
 int v71r7_lut_is_active(uint32_t *gen_out, int *is_1d_separable_out);
 int v71r7_lut_is_active_for(uint32_t stage_bit, uint32_t *gen_out, int *is_1d_separable_out);
 /* Apply active LUT Stage 0 to Still NV16 plane (XM6 Op12 if 1D separable, else SMP+NEON 3D) */

@@ -26,6 +26,11 @@
 #define Z8_NFSP_REVIEW_Y_ADDR_OFFSET       0x40u
 #define Z8_NFSP_REVIEW_UV_ADDR_OFFSET      0x60u
 #define Z8_NFSP_FLAG_REVIEW_PRIO           UINT8_C(0x80)
+#define Z8_NFSP_FLAG_LUT_WAITER            UINT8_C(0x40)
+#define Z8_NFSP_FLAG_AUTO_CPU_ONLY         UINT8_C(0x20)
+/* Bits 1..4 identify private planes submitted to the synchronous
+ * JPEG engine. Bit 0 is reserved for HIF. Cleared on every claim. */
+#define Z8_NFSP_FLAG_JPEG_PLANES           UINT8_C(0x1e)
 
 enum z8_nfsp_phase {
     Z8_NFSP_IDLE = 0,
@@ -38,7 +43,8 @@ enum z8_nfsp_phase {
     Z8_NFSP_QUARANTINE,
     Z8_NFSP_RETIRING,
     Z8_NFSP_CLAIM,
-    Z8_NFSP_PREPARE
+    Z8_NFSP_PREPARE,
+    Z8_NFSP_HANDOFF
 };
 
 enum z8_nfsp_reason {
@@ -143,6 +149,11 @@ enum z8_nfsp_engine_slot {
 int      z8_nfsp_job2_must_bypass(const Z8FilmSimConfig *cfg);
 
 void     z8_nfsp_init(struct z8_native_filmsim_photo *p, const struct z8_nfsp_ops *ops);
+/* Pass zero to reserve a retiring LUT arena and receive its generation.
+ * Pass that generation to withdraw, or to begin_waiting to consume it. */
+uint64_t z8_nfsp_lut_waiter(struct z8_native_filmsim_photo *p, uint64_t withdraw);
+int      z8_nfsp_begin_waiting(struct z8_native_filmsim_photo *p, uint64_t ctx,
+                               const Z8FilmSimConfig *cfg, uint32_t shot_seq, uint64_t ticket);
 int      z8_nfsp_begin(struct z8_native_filmsim_photo *p, uint64_t ctx,
                        const Z8FilmSimConfig *cfg, uint32_t shot_seq);
 void     z8_nfsp_wait_return(struct z8_native_filmsim_photo *p, uint64_t outer,
@@ -152,11 +163,45 @@ void     z8_nfsp_thumbnail_return(struct z8_native_filmsim_photo *p, uint64_t ou
 uint64_t z8_nfsp_context_generation(struct z8_native_filmsim_photo *p, uint64_t ctx);
 int      z8_nfsp_prepare_generation(struct z8_native_filmsim_photo *p, uint64_t ctx,
                                     uint64_t g, uint64_t start_us, uint64_t timeout_us);
+/* Synchronous processing of a private, already developed Quick Review copy.
+ * The stock display, JPEG input and RAW source are never passed here. */
+#define Z8_REVIEW_PLANE_BYTES (1664u * 1080u)
+#define Z8_REVIEW_IMAGE_BYTES (2u * Z8_REVIEW_PLANE_BYTES)
+#define Z8_REVIEW_WORK_BYTES  UINT32_C(0x80000)
+#define Z8_REVIEW_CACHE_BYTES UINT32_C(0x400000)
+#define Z8_REVIEW_BLOCK_BYTES (Z8_REVIEW_IMAGE_BYTES + Z8_REVIEW_WORK_BYTES + \
+                               Z8_REVIEW_CACHE_BYTES + 511u)
+int z8_nfsp_render_review(uint64_t shot_id, uint32_t gen, const Z8FilmSimConfig *cfg,
+                           const void *maps, uint8_t *buf, uint32_t capacity);
+
+struct z8_xm6_bridge;
+/* Only while a newer shot is READY. Pins an older, completely encoded
+ * private block. For a hardware job the caller must supply its live bridge
+ * after checking the mailbox is idle. Release once with z8_nfsp_review_end(). */
+struct z8_native_filmsim_photo *z8_nfsp_review_scratch(
+    struct z8_native_filmsim_photo *a, struct z8_native_filmsim_photo *b,
+    const struct z8_xm6_bridge *idle, struct z8_nfsp_allocation *out);
+
+/* Only when a newer RAW+JPEG resize is blocked on both slots. */
+int      z8_nfsp_retire_encoded(struct z8_native_filmsim_photo *p, uint32_t next_seq);
 void     z8_nfsp_worker(struct z8_native_filmsim_photo *p);
+/* Optional peer is the other persistent NFSP slot of the same CPU2 worker. */
+void     z8_nfsp_worker_pair(struct z8_native_filmsim_photo *p,
+                             const struct z8_native_filmsim_photo *peer);
 void     z8_nfsp_cancel(struct z8_native_filmsim_photo *p);
 void     z8_nfsp_cancel_pool(struct z8_native_filmsim_photo *p);
 void     z8_nfsp_reclaim_cancelled(struct z8_native_filmsim_photo *p, int can_free_quar);
 int      z8_nfsp_class24_busy(struct z8_native_filmsim_photo *p);
+/* OR the two slot results before deciding whether PB needs a drain. */
+enum z8_nfsp_playback_state {
+    Z8_NFSP_PB_DRAINED = 0,
+    Z8_NFSP_PB_WAIT = 1,
+    Z8_NFSP_PB_QUARANTINED = 2,
+    Z8_NFSP_PB_LUT_READY = 4,
+    Z8_NFSP_PB_IN_FLIGHT = 8
+};
+unsigned z8_nfsp_playback_state(struct z8_native_filmsim_photo *p);
+void     z8_nfsp_playback_reap_handoff(struct z8_native_filmsim_photo *p);
 void     z8_nfsp_cancel_generation(struct z8_native_filmsim_photo *p, uint64_t g);
 void     z8_nfsp_timeout_generation(struct z8_native_filmsim_photo *p, uint64_t g);
 int      z8_nfsp_yield_pending_hdf(struct z8_native_filmsim_photo *, uint64_t, uint32_t, int);

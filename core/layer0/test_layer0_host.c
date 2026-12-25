@@ -14,7 +14,7 @@
 #include "layer0_provider.h"
 
 /* Simulated 16 KiB DRAM Anchor + Flight Recorder region (0xA11640000..0xA11644000). */
-uint8_t v71r7_host_dram_region[0x4000];
+_Alignas(64) uint8_t v71r7_host_dram_region[0x4000];
 
 /* ============================================================================
  * Mock Infrastructure (Class 0x24, Display HW, Pool 0, Flight, LUT, WYSIWYG)
@@ -188,6 +188,7 @@ typedef struct {
     uint32_t hb_idle_mask;
     uint32_t live_power_off_calls;
     uint32_t fs_pool_suspend_calls;
+    uint32_t fs_power_off_suspend_calls;
     uint32_t fs_pool_suspend_rc;
     uint32_t power_order_log[8];
     uint32_t power_order_len;
@@ -326,7 +327,19 @@ uint32_t filmsim_runtime_pool_suspend(void)
     return g_env.fs_pool_suspend_rc;
 }
 
+uint32_t filmsim_runtime_power_off_suspend(void)
+{
+    ++g_env.fs_power_off_suspend_calls;
+    if (g_env.power_order_len < 8U) {
+        g_env.power_order_log[g_env.power_order_len++] = 2U;
+    }
+    return g_env.fs_pool_suspend_rc;
+}
+
 int v71r7_neon_sentinel_is_allowed(void) { return g_env.neon_allowed; }
+
+int v71r7_lut_exact_step(void) { return 0; }
+int v71r7_lut_exact_release(void) { return 1; }
 
 int v71r7_lut_is_active(uint32_t *gen_out, int *is_1d_separable_out)
 {
@@ -6624,7 +6637,7 @@ static void test_suite21_r17_tristate_pool_suspend_and_power_off_order(void)
     free(src2);
 
     /* --- 21d. POWER_OFF_SYNC (10, 3) exact call order:
-     *          live_runtime_power_off_sync -> filmsim_runtime_pool_suspend ->
+     *          live_runtime_power_off_sync -> filmsim_runtime_power_off_suspend ->
      *          v71r7_layer0_power_off_sync -> l0_stock_power_sync,
      *          widened 150 ms busy claim (50 ms > old 20 ms), and HB idle clear! --- */
     env_reset();
@@ -6644,7 +6657,8 @@ static void test_suite21_r17_tristate_pool_suspend_and_power_off_order(void)
     g_env.on_sleep = NULL;
 
     assert(g_env.live_power_off_calls == 1U);
-    assert(g_env.fs_pool_suspend_calls == 1U);
+    assert(g_env.fs_power_off_suspend_calls == 1U);
+    assert(g_env.fs_pool_suspend_calls == 0U);
     assert(g_env.stock_power_sync_calls == 1U);
     assert(g_env.stock_power_last_cmd == 10U && g_env.stock_power_last_payload == 3U);
     assert(g_env.power_order_len == 4U);
@@ -6661,7 +6675,8 @@ static void test_suite21_r17_tristate_pool_suspend_and_power_off_order(void)
     /* POWER_CANCEL_SYNC (11) MUST NOT call live/filmsim power-off hooks */
     v71r7_power_sync_hook_c(11U, 3U);
     assert(g_env.live_power_off_calls == 1U);
-    assert(g_env.fs_pool_suspend_calls == 1U);
+    assert(g_env.fs_power_off_suspend_calls == 1U);
+    assert(g_env.fs_pool_suspend_calls == 0U);
     assert(fx_z8_lut_io_epoch(v71r7_io_gate()) >= 2U);
 
     printf("  PASS (21a busy=1/500ms+flight, 21b transient=0, 21c quar=2, 21d POWER_OFF_SYNC order [1,2,3,4]+150ms+HB idle)\n");

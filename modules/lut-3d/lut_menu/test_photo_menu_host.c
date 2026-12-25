@@ -24,7 +24,7 @@
 /* ============================================================================
  * Host DRAM Backing & Mocked Bank 1 (lut_core / lut_preview) Symbols
  * ============================================================================ */
-uint8_t v71r7_host_dram_region[0x4000];
+_Alignas(64) uint8_t v71r7_host_dram_region[0x4000];
 
 typedef struct {
     int      flight_inits;

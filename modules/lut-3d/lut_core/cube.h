@@ -19,10 +19,17 @@ enum {
 };
 
 typedef struct {
+    uint8_t rgb[3][256];
+    uint8_t source[3];
+} JpegExact1D;
+
+typedef struct {
+    JpegExact1D exact_1d;
     uint32_t grid, count, flags;
     int32_t  low[3], high[3];
     uint16_t axis[3][256];
     uint16_t rgb[CUBE_MAX_GRID * CUBE_MAX_GRID * CUBE_MAX_GRID][3];
+    void    *alloc_base;
 } JpegCube;
 
 void jpeg_cube_init(JpegCube *cube);
@@ -34,6 +41,14 @@ int  jpeg_cube_finish(JpegCube *cube);
  * source[c] identifies the input axis driving output channel c.
  * Returns 1 if 1D channel-separable within +/-1 LSB across all 256 levels; 0 otherwise. */
 int  jpeg_cube_compile_curves(const JpegCube *cube, uint16_t curves[3][256], uint8_t source[3]);
+
+/* Compile a strictly channel-separable CUBE to exact 8-bit lookup tables.
+ * source[c] must be the valid input-axis permutation returned by
+ * jpeg_cube_compile_curves().  Returns 1 and fills exact[source[c]][0..255]
+ * so each input axis maps directly to its output channel.  No interpolation
+ * or +/-1 LSB approximation is used. */
+int  jpeg_cube_compile_exact_1d(const JpegCube *cube, uint8_t exact[3][256],
+                                const uint8_t source[3]);
 
 void jpeg_cube_rgb(const JpegCube *cube, uint8_t r, uint8_t g, uint8_t b, uint8_t out[3]);
 

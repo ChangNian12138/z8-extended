@@ -342,46 +342,71 @@ V71R7_BANK2_COLD int jpeg_cube_compile_curves(const JpegCube *cube, uint16_t cur
     return 1;
 }
 
+V71R7_BANK2_COLD int jpeg_cube_compile_exact_1d(const JpegCube *cube, uint8_t exact[3][256],
+                                                const uint8_t source[3])
+{
+    if (!cube || !exact || !source) {
+        return 0;
+    }
+    unsigned n = cube->grid;
+    if (n < 2u || n > CUBE_MAX_GRID || cube->count != n * n * n) {
+        return 0;
+    }
+    if (source[0] > 2u || source[1] > 2u || source[2] > 2u ||
+        source[0] == source[1] || source[0] == source[2] || source[1] == source[2]) {
+        return 0;
+    }
+    for (unsigned c = 0u; c < 3u; ++c) {
+        unsigned a = source[c];
+        for (unsigned v = 0u; v < 256u; ++v) {
+            uint8_t in[3] = { 0u, 0u, 0u };
+            uint8_t out[3];
+            in[a] = (uint8_t)v;
+            jpeg_cube_rgb(cube, in[0], in[1], in[2], out);
+            exact[a][v] = out[c];
+        }
+    }
+    return 1;
+}
+
+/* Each step fits in the low 16 bits (max 33*33). Sorting these keys keeps the
+ * fraction and the matching vertex step together. Equal fractions have zero
+ * intervening weight, so their order cannot affect the result. */
+static inline uint32_t cube_axis_key(uint32_t pos, uint32_t end, uint32_t step,
+                                     uint32_t *base)
+{
+    uint32_t lo = (pos - (pos == end)) >> 8;
+    *base += lo * step;
+    return ((pos - (lo << 8)) << 16) | step;
+}
+
+static inline void cube_order(uint32_t *a, uint32_t *b)
+{
+    uint32_t x = *a, y = *b;
+    *a = x > y ? x : y;
+    *b = x > y ? y : x;
+}
+
 void jpeg_cube_rgb(const JpegCube *cube, uint8_t r, uint8_t g, uint8_t b, uint8_t out[3])
 {
     unsigned n = cube->grid;
-    unsigned pos[3] = { cube->axis[0][r], cube->axis[1][g], cube->axis[2][b] };
-    unsigned stride[3] = { 1u, n, n * n };
-    unsigned frac[3];
-    unsigned base = 0u;
-    for (unsigned c = 0u; c < 3u; ++c) {
-        unsigned lo = pos[c] >> 8;
-        if (lo == n - 1u) {
-            --lo;
-            frac[c] = 256u;
-        } else {
-            frac[c] = pos[c] & 255u;
-        }
-        base += lo * stride[c];
-    }
-    /* Sort fractions to select the four tetrahedral vertices. */
-    unsigned a = 0u, d = 1u, e = 2u;
-    if (frac[a] < frac[d]) {
-        a = 1u;
-        d = 0u;
-    }
-    if (frac[d] < frac[e]) {
-        unsigned old = d;
-        d = e;
-        e = old;
-    }
-    if (frac[a] < frac[d]) {
-        unsigned old = a;
-        a = d;
-        d = old;
-    }
-    unsigned w0 = 256u - frac[a];
-    unsigned w1 = frac[a] - frac[d];
-    unsigned w2 = frac[d] - frac[e];
-    unsigned w3 = frac[e];
-    unsigned p1 = base + stride[a];
-    unsigned p2 = p1 + stride[d];
-    unsigned p3 = p2 + stride[e];
+    uint32_t base = 0u, end = (n - 1u) << 8;
+    uint32_t a = cube_axis_key(cube->axis[0][r], end, 1u, &base);
+    uint32_t d = cube_axis_key(cube->axis[1][g], end, n, &base);
+    uint32_t e = cube_axis_key(cube->axis[2][b], end, n * n, &base);
+    cube_order(&a, &d);
+    cube_order(&d, &e);
+    cube_order(&a, &d);
+    unsigned w0 = 256u - (a >> 16);
+    unsigned w1 = (a >> 16) - (d >> 16);
+    unsigned w2 = (d >> 16) - (e >> 16);
+    unsigned w3 = e >> 16;
+    unsigned p1 = base + (uint16_t)a;
+    unsigned p3 = base + 1u + n + n * n;
+    unsigned p2 = p3 - (uint16_t)e;
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#endif
     for (unsigned c = 0u; c < 3u; ++c) {
         unsigned value = w0 * cube->rgb[base][c] + w1 * cube->rgb[p1][c] +
                          w2 * cube->rgb[p2][c] + w3 * cube->rgb[p3][c];

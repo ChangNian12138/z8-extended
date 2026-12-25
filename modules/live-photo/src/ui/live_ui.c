@@ -839,7 +839,8 @@ void live_ui_evf_flush(struct live_runtime *r) {
 __attribute__((minsize))
 void live_ui_poll(void) {
     UiState *u=ui();if(!u)return;
-    if(atomic_load(&u->shutdown)){z8_nf_ptp_quiesce();filmsim_runtime_on_stop();hide(u);return;}
+    if(atomic_load(&u->shutdown)){z8_nf_ptp_quiesce();hide(u);filmsim_runtime_on_stop();return;}
+    if(atomic_load(&u->standby_pause)){hide(u);return;}
     z8_nf_ptp_poll();
     /* FilmSim MUST ALWAYS be polled unconditionally, independent of livephoto.wlm! */
     filmsim_runtime_ui_poll();
