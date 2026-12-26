@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "ui/z8_focus_subject.h"
+#include "ui/z8_focus_timeline.h"
 
 static z8_subject_db_t db, before;
 static ZfSubjectSelection s;
@@ -281,7 +282,51 @@ static void test_osd_eye(void) {
     assert(!zf_subject_capture_osd_eye(&db,384,256,155,other,&q));
 }
 
+static void test_timeline(void) {
+    ZfTimeline t={0};
+    ZfSubjectSample src={.frame_id=100,.generation_id=2,.selected_part_cat=Z8_CAT_ANIMAL_HEAD,
+        .source_width=384,.source_height=256,.target={.id=5,.eye_id=5,.eye_frame=100,
+            .head={4,5,60,60},.eye={22,23,10,10}}};
+    ZfSubjectSelection now={102,4,2,Z8_CAT_ANIMAL_HEAD,384,256,ZF_LOCKED,1}, draw;
+    ZfSubjectSample v;
+    assert(zf_timeline_publish(&t,8,71,&src));
+    src.frame_id=src.target.eye_frame=102;
+    src.target.eye.x=31;
+    assert(zf_timeline_publish(&t,8,72,&src));
+    src.target.eye.x=0;
+    assert(zf_timeline_resolve(&t,8,71,&now,2,&v,&draw));
+    assert(v.target.eye.x==22 && draw.frame_id==100 && v.frame_id==100 && v.target.state==ZF_LOCKED);
+    assert(zf_timeline_resolve(&t,8,72,&now,0,&v,&draw) && v.target.eye.x==31);
+    assert(!zf_timeline_resolve(&t,8,71,&now,1,&v,&draw) && !draw.valid && !v.target.id);
+    assert(!zf_timeline_resolve(&t,8,73,&now,4,&v,&draw));
+    assert(!zf_timeline_resolve(&t,9,72,&now,2,&v,&draw));
+    now.generation_id++;
+    assert(!zf_timeline_resolve(&t,8,72,&now,2,&v,&draw));
+    src.generation_id++;
+    assert(zf_timeline_publish(&t,8,73,&src) && t.used==1);
+    assert(!zf_timeline_resolve(&t,8,72,&now,2,&v,&draw));
+    assert(!zf_timeline_publish(&t,8,74,&src) && !t.used);
+    for (unsigned i=0;i<20;i++) {
+        src.frame_id=src.target.eye_frame=UINT32_MAX-6u+i;
+        assert(zf_timeline_publish(&t,8,100+i,&src));
+    }
+    assert(t.used==ZF_TIMELINE_DEPTH);
+    now.frame_id=src.frame_id;
+    assert(zf_timeline_resolve(&t,8,108,&now,11,&v,&draw));
+    assert(!zf_timeline_resolve(&t,8,107,&now,20,&v,&draw));
+    --src.frame_id;
+    --src.target.eye_frame;
+    assert(!zf_timeline_publish(&t,8,120,&src));
+    assert(!zf_timeline_publish(&t,8,0,NULL) && !t.used);
+    assert(zf_timeline_push(&t,8,121,55,&src));
+    assert(zf_timeline_push(&t,8,122,56,&src) && t.used==2);
+    now.frame_id=src.frame_id;
+    assert(zf_timeline_resolve(&t,8,121,&now,0,&v,&draw));
+    assert(!zf_timeline_push(&t,8,123,56,&src) && !t.used);
+}
+
 int main(void) {
+    test_timeline();
     test_osd_eye();
     test_handoff();
     test_selection();
