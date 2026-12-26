@@ -122,7 +122,24 @@ struct bird_work {                      /* the worker's own */
  * D800) holds the menu off-flag and the published cached pointer. */
 struct bird_seen { uint32_t number, picture; };          /* a picture by the count of the recognition and by that of the live view */
 enum { BIRD_SEEN = 16 };
+enum { BIRD_PERF_MAGIC = 0x50465242u };                  /* 'BRFP' */
+
+/* Spans of the counter: how many, the last, the largest and the sum, in ticks. */
+struct bird_count { uint32_t n, last, max; uint64_t sum; };
+
+/* How long the worker and the focus take, for the probe to read.  It is the first part of struct bird_memory, so that
+ * it lies where the published pointer points.  The probe makes microseconds of the ticks with `freq`. */
+struct bird_perf {
+    uint32_t magic, version;             /* +0x00, +0x04: BIRD_PERF_MAGIC, 1 */
+    uint32_t freq;                       /* +0x08: the counter, Hz */
+    uint32_t spare;                      /* +0x0C: 0 */
+    struct bird_count turn;              /* +0x10: a turn of the worker as a whole */
+    struct bird_count track;             /* +0x28: of it: the picture kept and the bird followed in it */
+    struct bird_count rules;             /* +0x40: of it: the rest, the rules of the two networks and the next look */
+    struct bird_count read;              /* +0x58: one reading of the phase cells with the order to the lens */
+};
 struct bird_memory {
+    struct bird_perf perf;
     struct bird_looks looks;
     struct bird_asked asked;
     struct bird_wanted wanted;
@@ -171,6 +188,8 @@ enum { BIRD_OWN_W = 576, BIRD_OWN_H = 384 };
 #define BIRD_HEAP_LEAST_BYTES ((uint32_t)BIRD_HEAP_STACK_OFF)
 #define BIRD_HEAP_TOTAL_BYTES ((uint32_t)(BIRD_HEAP_OLDER_OFF + BIRD_HEAP_PLANE_SIZE))
 
+_Static_assert(sizeof(struct bird_perf) == 112u, "bird_perf must be 112 B");
+_Static_assert(offsetof(struct bird_memory, perf) == 0u, "bird_perf must come first");
 _Static_assert(sizeof(struct bird_looks) % 4u == 0u, "bird_looks size");
 _Static_assert(sizeof(struct bird_asked) % 4u == 0u, "bird_asked size");
 _Static_assert(sizeof(struct bird_wanted) % 4u == 0u, "bird_wanted size");
