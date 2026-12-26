@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #ifndef Z8_FOCUS_SUBJECT_H
 #define Z8_FOCUS_SUBJECT_H
-#include "z8_output.h"
+#include "z8_focus.h"
 #include "z8_subject_select_abi.h"
 
 /* The host must confirm the displayed selection, CV image extent and focus

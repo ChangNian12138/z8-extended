@@ -1,14 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-#include "z8_focus.h"
+#include "z8_crosshair.h"
 
-const ZfPlugin zf_crosshair = {
-    .mode = ZF_ALL,
+const ZfCrosshair zf_crosshair_defaults = {
     .style = {.idle_rgb = 0xffff00u, .locked_rgb = 0x0000ffu,
               .border = 3, .stroke = 2, .animal_margin_pct = 0, .margin_16ths = 3,
               .cross_rgb = 0xffffffu}
 };
 
-_Static_assert(ZF_TARGETS <= 32 && ZF_TARGETS * 6 <= ZP_COMMANDS, "focus frame budget");
+_Static_assert(ZF_TARGETS * 6 <= ZP_COMMANDS, "focus frame budget");
 
 static int min_i(int x, int y) { return x < y ? x : y; }
 static int max_i(int x, int y) { return x > y ? x : y; }
@@ -40,25 +39,14 @@ static int axis(Axis *a, int pos, int length, int src, int origin, int extent,
     return 1;
 }
 
-static void cover(ZpRect *bounds, ZpRect b) {
-    if (!present(*bounds)) {
-        *bounds = b;
-        return;
-    }
-    int right = max_i(bounds->x + bounds->w, b.x + b.w);
-    int bottom = max_i(bounds->y + bounds->h, b.y + b.h);
-    int left = min_i(bounds->x, b.x);
-    int top = min_i(bounds->y, b.y);
-    *bounds = (ZpRect){(int16_t)left, (int16_t)top, (int16_t)(right-left), (int16_t)(bottom-top)};
-}
-
-static void strip(ZpFrame *f, int x, int y, int w, int h, uint32_t rgb) {
+static void strip(ZfCanvas *f, int x, int y, int w, int h, uint32_t rgb) {
     ZpRect box = {(int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h};
-    zp_draw(f, ZP_FILL, box, rgb, 0, 0, 0);
+    zf_fill(f, box, rgb);
 }
 
-static int draw_target(const ZfView *v, const ZfTarget *t, const ZfPlugin *p,
-                       ZpFrame *f, ZpRect *bounds) {
+static int draw_target(const ZfView *v, const ZfTarget *t, ZfCanvas *f,
+                       const void *context) {
+    const ZfCrosshair *p = context ? context : &zf_crosshair_defaults;
     if (t->species > ZF_ANIMAL || t->state > ZF_LOCKED) return 0;
     ZfStyle s = p->style;
     if (p->style_for && !p->style_for(v, t, &s, p->context)) return 0;
@@ -109,48 +97,10 @@ static int draw_target(const ZfView *v, const ZfTarget *t, const ZfPlugin *p,
         strip(f, x.start+border, cy-stroke/2, w-2*border, stroke, s.cross_rgb);
         strip(f, cx-stroke/2, y.start+border, stroke, h-2*border, s.cross_rgb);
     }
-    cover(bounds, (ZpRect){(int16_t)x.start, (int16_t)y.start, (int16_t)w, (int16_t)h});
     return 1;
 }
 
-int zf_render(ZfHistory *history, const ZfView *v, const ZfPlugin *p,
-              ZpFrame *out, ZfDamage *damage) {
-    if (!history || !out || !damage) return 0;
-    *damage = (ZfDamage){.clear=history->bounds, .generation=history->generation,
-                         .output=history->output, .width=history->width, .height=history->height};
-    *history = (ZfHistory){0};
-    out->used = out->targets = out->failed = 0;
-    out->generation = out->revision = 0;
-    out->width = out->height = 0;
-    if (!v || v->bypass || !p || p->mode == ZF_NATIVE || p->mode > ZF_ALL ||
-        !v->generation || v->output > ZF_EVF || !v->source_width || !v->source_height ||
-        v->width > 4096 || v->height > 4096 || !present(v->viewport) ||
-        v->viewport.x < 0 || v->viewport.y < 0 ||
-        v->viewport.x + v->viewport.w > v->width || v->viewport.y + v->viewport.h > v->height ||
-        !v->targets || !v->count || v->count > ZF_TARGETS) return 0;
-    for (unsigned i = 0; i < v->count; ++i) {
-        if (!v->targets[i].id) return 0;
-        for (unsigned j = 0; j < i; ++j)
-            if (v->targets[i].id == v->targets[j].id) return 0;
-    }
-    out->generation = v->generation;
-    out->revision = v->frame_id;
-    out->width = v->width;
-    out->height = v->height;
-    ZpRect bounds = {0};
-    /* Paint the selected subject last so overlapping boxes keep its color. */
-    for (int selected = p->mode == ZF_SELECTED; selected <= 1; ++selected) {
-        for (unsigned i = 0; i < v->count; ++i) {
-            const ZfTarget *t = v->targets+i;
-            if ((t->id == v->selected_id) != selected) continue;
-            if (draw_target(v, t, p, out, &bounds)) damage->handled |= UINT32_C(1) << i;
-        }
-    }
-    if (out->failed || !out->used) {
-        damage->handled = 0;
-        out->used = 0;
-        return 0;
-    }
-    *history = (ZfHistory){bounds, v->output, v->width, v->height, v->generation};
-    return 1;
-}
+const ZfPlugin zf_crosshair = {
+    .mode = ZF_ALL,
+    .draw = draw_target
+};

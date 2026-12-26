@@ -71,15 +71,3 @@ int zp_output_live(ZpOutput *o, uint32_t epoch, unsigned target, unsigned aspect
     *o = (ZpOutput){epoch, target, w, evf ? 960 : 682, {0, y, w, h}};
     return 1;
 }
-
-int zp_output_focus(const ZpOutput *o, ZfView *v) {
-    if (!v) return 0;
-    v->generation = 0;
-    if (!zp_output_valid(o)) return 0;
-    v->generation = o->epoch;
-    v->output = o->target;
-    v->width = o->width;
-    v->height = o->height;
-    v->viewport = o->viewport;
-    return 1;
-}

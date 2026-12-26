@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #ifndef Z8_FOCUS_SCENE_H
 #define Z8_FOCUS_SCENE_H
-#include "z8_output.h"
+#include "z8_focus.h"
 #include "z8_display_scene.h"
 
 /* Build in inactive storage. The global layer must support FX_SCENE_CAP_KEEP

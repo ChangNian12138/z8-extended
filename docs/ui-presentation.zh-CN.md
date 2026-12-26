@@ -2,7 +2,7 @@
 
 [总体设计](ui-design.zh-CN.md) · [菜单表](ui-framework.zh-CN.md) · [插件接口](../core/ui/z8_present.h)
 
-[背屏与 EVF](ui-output.zh-CN.md) · [取景对焦框](ui-focus.zh-CN.md)
+[插件接入范围](ui-plugins.zh-CN.md) · [背屏与 EVF](ui-output.zh-CN.md) · [取景对焦框](ui-focus.zh-CN.md)
 
 当前代码供主机测试和静态链接实验使用。默认固件仍走原菜单，没有安装入口、卡上插件加载器或常驻的第二套绘制循环。C 回调按受信代码处理，命令和坐标检查不能隔离任意 C 代码。
 

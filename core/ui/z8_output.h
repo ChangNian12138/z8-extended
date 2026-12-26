@@ -2,13 +2,12 @@
 #ifndef Z8_OUTPUT_H
 #define Z8_OUTPUT_H
 #include "z8_present.h"
-#include "z8_focus.h"
 
-enum { ZP_LCD = ZF_LCD, ZP_EVF = ZF_EVF };
+enum { ZP_LCD, ZP_EVF };
 enum { ZP_PHOTO, ZP_WIDE };
 
 /* The host supplies a fresh, nonzero epoch when the owner, target, geometry
- * or mode changes. It is independent of the page and AF frame counters. */
+ * or mode changes. It is independent of the page and image frame counters. */
 typedef struct {
     uint32_t epoch;
     uint16_t target, width, height;
@@ -28,7 +27,6 @@ ZpReply zp_output_input(const ZpOutput *, uint32_t event_epoch, ZpSession *,
                         const ZpView *, const ZpFrame *, ZpEvent);
 
 /* Known Layer 0 image areas only. A different crop/zoom path should supply
- * the observed viewport directly to zp_output_focus. */
+ * the observed viewport in ZpOutput. */
 int zp_output_live(ZpOutput *, uint32_t epoch, unsigned target, unsigned aspect);
-int zp_output_focus(const ZpOutput *, ZfView *);
 #endif

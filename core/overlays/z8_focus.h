@@ -2,9 +2,9 @@
  * Read-only subject overlays. The host owns tracking, focus and display lifetime. */
 #ifndef Z8_FOCUS_H
 #define Z8_FOCUS_H
-#include "z8_present.h"
+#include "z8_output.h"
 
-enum { ZF_LCD, ZF_EVF };
+enum { ZF_LCD = ZP_LCD, ZF_EVF = ZP_EVF };
 enum { ZF_HUMAN, ZF_ANIMAL };
 enum { ZF_IDLE, ZF_LOCKED };
 enum { ZF_NATIVE, ZF_SELECTED, ZF_ALL };
@@ -29,22 +29,22 @@ typedef struct {
     uint8_t bypass;
 } ZfView;
 
-typedef struct {
-    uint32_t idle_rgb, locked_rgb;
-    uint8_t border, stroke;         /* output pixels, stroke zero disables the cross */
-    uint8_t animal_margin_pct;      /* percent of normal padding on paired animal eyes */
-    uint8_t margin_16ths;           /* per side, double above the face, none for bodies */
-    uint32_t cross_rgb;             /* independent of the outline focus state */
-} ZfStyle;
+/* Optional subject overlay. The regular output and menu code do not use
+ * this interface. Attach the current output before each render. */
+int zp_output_focus(const ZpOutput *, ZfView *);
+
+/* The canvas is valid only in the draw callback. Coordinates are physical
+ * output pixels. Invalid fills or command overflow reject the entire batch. */
+typedef struct ZfCanvas ZfCanvas;
+int zf_fill(ZfCanvas *, ZpRect, uint32_t rgb);
 
 typedef struct {
     uint8_t mode;
-    ZfStyle style;
-    /* Optional per-ID override. Return 0 to keep the native target. */
-    int (*style_for)(const ZfView *, const ZfTarget *, ZfStyle *, const void *context);
+    /* Draw one subject. Return zero to discard this subject's commands and
+     * leave its original presentation enabled. Empty output also declines. */
+    int (*draw)(const ZfView *, const ZfTarget *, ZfCanvas *, const void *context);
     const void *context;
 } ZfPlugin;
-extern const ZfPlugin zf_crosshair;
 
 typedef struct {
     ZpRect bounds;

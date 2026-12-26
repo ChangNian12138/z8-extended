@@ -15,8 +15,10 @@ SNAPSHOT="$ROOT/tests/ui/menu_snapshot.txt"
 FLAGS=(
   -std=c11 -D_POSIX_C_SOURCE=200809L -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
   -fno-omit-frame-pointer -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter
-  -DV71R7_HOST_TEST=1 -DZ8_MENU_SIM -DZ8_BIRD_AF
 )
+# Output routing and custom overlays must link without the camera AF module.
+UI_FLAGS=("${FLAGS[@]}" "-I$ROOT/core/ui")
+FLAGS+=(-DV71R7_HOST_TEST=1 -DZ8_MENU_SIM -DZ8_BIRD_AF)
 # Mach-O has other section names.
 [[ "$(uname -s)" == "Darwin" ]] && FLAGS+=("-Dsection(x)=unused")
 for dir in tests/ui core/ui core/include core/display/include core/layer0 core/runtime/ext_menu \
@@ -47,17 +49,28 @@ case "${1:-}" in
       "$ROOT/core/ui/z8_present_menu.c" "$ROOT/core/ui/z8_present_scene.c" \
       "$ROOT/core/display/scene.c" "$ROOT/core/display/memory.c" -o "$OUT/test_present"
     "$OUT/test_present"
-    for test in focus output focus_subject; do
-      extra=("$ROOT/core/ui/z8_focus.c")
-      if [[ "$test" == output ]]; then
-        extra+=("$ROOT/core/ui/z8_focus_scene.c" "$ROOT/core/display/scene.c" "$ROOT/core/display/memory.c")
-      fi
-      if [[ "$test" == focus_subject ]]; then extra+=("$ROOT/modules/ai-af/ui/z8_focus_subject.c"); fi
-      "${CC:-clang}" "${FLAGS[@]}" "$ROOT/tests/ui/test_$test.c" \
-        "$ROOT/core/ui/z8_present.c" "$ROOT/core/ui/z8_output.c" \
-        "${extra[@]}" -o "$OUT/test_$test"
-      "$OUT/test_$test"
-    done
+    ui=("$ROOT/core/ui/z8_present.c" "$ROOT/core/ui/z8_output.c")
+    "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_extensions.c" "$ROOT/core/ui/z8_present.c" \
+      "-I$ROOT/plugins/extensions" "$ROOT/plugins/extensions/z8_extensions.c" \
+      "$ROOT/core/ui/z8_present_scene.c" "-I$ROOT/core/display/include" \
+      "$ROOT/core/display/scene.c" "$ROOT/core/display/memory.c" -o "$OUT/test_extensions"
+    "$OUT/test_extensions"
+    overlay=("-I$ROOT/core/overlays" "$ROOT/core/overlays/z8_focus.c")
+    crosshair=("-I$ROOT/plugins/crosshair" "$ROOT/plugins/crosshair/z8_crosshair.c")
+    "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_output.c" "${ui[@]}" -o "$OUT/test_output"
+    "$OUT/test_output"
+    "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_focus_plugin.c" \
+      "${ui[@]}" "${overlay[@]}" -o "$OUT/test_focus_plugin"
+    "$OUT/test_focus_plugin"
+    "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_focus.c" \
+      "${ui[@]}" "${overlay[@]}" "${crosshair[@]}" "$ROOT/core/overlays/z8_focus_scene.c" \
+      "-I$ROOT/core/display/include" "$ROOT/core/display/scene.c" "$ROOT/core/display/memory.c" \
+      -o "$OUT/test_focus"
+    "$OUT/test_focus"
+    "${CC:-clang}" "${FLAGS[@]}" "$ROOT/tests/ui/test_focus_subject.c" \
+      "${ui[@]}" "${overlay[@]}" "${crosshair[@]}" "$ROOT/modules/ai-af/ui/z8_focus_subject.c" \
+      -o "$OUT/test_focus_subject"
+    "$OUT/test_focus_subject"
     "$OUT/menu_sim" fuzz 60 > /dev/null
     "$OUT/menu_sim" snapshot > "$OUT/now.txt"
     if ! diff -u "$SNAPSHOT" "$OUT/now.txt"; then

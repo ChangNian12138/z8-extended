@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include "z8_crosshair.h"
 #include "ui/z8_focus_subject.h"
 #include "ui/z8_focus_timeline.h"
 

@@ -3,7 +3,8 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "z8_focus.h"
+#include "z8_crosshair.h"
+#include "z8_focus_scene.h"
 
 static ZfView make_view(const ZfTarget *t, uint16_t n) {
     return (ZfView){.generation=2, .frame_id=19, .selected_id=7, .output=ZF_LCD,
@@ -64,8 +65,10 @@ static void test_strips(void) {
 }
 
 static void test_matrix(void) {
+    ZfCrosshair config=zf_crosshair_defaults;
+    config.style.animal_margin_pct=100;
     ZfPlugin wide=zf_crosshair;
-    wide.style.animal_margin_pct=100;
+    wide.context=&config;
     unsigned shrunk=0,unchanged=0;
     for (int species=0;species<4;species++) for (int part=0;part<5;part++)
     for (int output=0;output<3;output++) for (int movie=0;movie<2;movie++)
@@ -126,7 +129,9 @@ static void test_ids(void) {
     ZfView v=make_view(t,ZF_TARGETS);
     ZfHistory h={0};
     ZfDamage d;
+    ZfCrosshair config=zf_crosshair_defaults;
     ZfPlugin p=zf_crosshair;
+    p.context=&config;
     ZpFrame f;
     t[6].state=ZF_LOCKED;
     assert(zf_render(&h,&v,&p,&f,&d));
@@ -134,15 +139,15 @@ static void test_ids(void) {
     assert(f.commands[0].rgb==0xffff00 && f.commands[f.used-3].rgb==0x0000ff);
     assert(f.commands[f.used-1].rgb==0xffffff);
     p.mode=ZF_SELECTED;
-    p.style.locked_rgb=0xd1d2d3;
+    config.style.locked_rgb=0xd1d2d3;
     assert(zf_render(&h,&v,&p,&f,&d) && d.handled==(1u<<6) && f.used==6);
     assert(f.commands[3].rgb==0xd1d2d3 && f.commands[4].rgb==0xffffff);
-    p.style.cross_rgb=0x426f17;
+    config.style.cross_rgb=0x426f17;
     ZpRect last=h.bounds;
     ZfTarget copy=t[6];t[6]=t[9];t[9]=copy;
     assert(zf_render(&h,&v,&p,&f,&d) && d.handled==(1u<<9) && same_box(last,h.bounds));
     assert(f.commands[3].rgb==0xd1d2d3 && f.commands[4].rgb==0x426f17);
-    p.mode=ZF_ALL;p.style_for=select_style;p.context=&v.selected_id;
+    p.mode=ZF_ALL;config.style_for=select_style;config.context=&v.selected_id;
     assert(zf_render(&h,&v,&p,&f,&d) && d.handled==(1u<<9) && f.used==4);
     assert(f.commands[0].rgb==0x112233 && f.commands[0].box.h==5);
     v.selected_id=2;
@@ -210,13 +215,51 @@ static void test_crop_and_lifetime(void) {
     v.source_width=v.source_height=1;
     v.width=v.height=4096;
     v.viewport=(ZpRect){0,0,4096,4096};
+    ZfCrosshair config=zf_crosshair_defaults;
+    config.style.margin_16ths=16;
     ZfPlugin max_padding=zf_crosshair;
-    max_padding.style.margin_16ths=16;
+    max_padding.context=&config;
     assert(zf_render(&h,&v,&max_padding,&f,&d) && same_box(h.bounds,v.viewport));
     check_frame(&f,&v);
 }
 
+static void live(void) {
+    const ZpRect areas[] = {{0,0,1024,682}, {0,54,1280,852}, {0,54,1024,576}, {0,120,1280,720}};
+    const ZfTarget t = {.id=3, .species=ZF_ANIMAL, .head={60,30,80,60}, .eye={98,58,4,4}};
+    ZfView v = {.source_width=200,.source_height=120,.targets=&t,.count=1,.selected_id=3};
+    ZfHistory hist = {0};
+    ZfDamage d;
+    ZpFrame f;
+    ZpOutput o;
+    for (unsigned i=0; i<4; ++i) {
+        assert(zp_output_live(&o, i+1, i%2, i/2) && zp_output_focus(&o, &v));
+        ZpRect r = areas[i];
+        assert(v.viewport.x == r.x && v.viewport.y == r.y && v.viewport.w == r.w && v.viewport.h == r.h);
+        assert(zf_render(&hist, &v, &zf_crosshair, &f, &d) && f.used == 6);
+        assert(f.commands[4].box.y + f.commands[4].box.h/2 == r.y + r.h/2);
+        FxSceneCommand commands[7];
+        FxScene scene = {.commands=commands, .capacity=7};
+        assert(zf_scene(&o, &v, &f, r, &scene) && scene.count == 7);
+        assert(commands[0].kind == FX_SCENE_CLEAR && commands[0].x == FX_SCENE_KEEP);
+        assert(commands[5].kind == FX_SCENE_RECT && commands[5].y == f.commands[4].box.y-r.y);
+        assert(zf_scene(&o, &v, &f, (ZpRect){0,0,o.width,o.height}, &scene));
+        assert(commands[5].y == f.commands[4].box.y);
+        ++v.frame_id;
+        assert(!zf_scene(&o, &v, &f, r, &scene) && !scene.count);
+        --v.frame_id;
+        scene.capacity = 6;
+        assert(!zf_scene(&o, &v, &f, r, &scene) && !scene.count);
+        scene.capacity = 7;
+        f.commands[0].box.y = -1;
+        assert(!zf_scene(&o, &v, &f, r, &scene) && !scene.count);
+        if (i) assert(d.generation == i && d.output == (i-1)%2 && d.clear.w > 0);
+    }
+    assert(!zp_output_live(&o,5,2,ZP_PHOTO) && !zp_output_focus(&o,&v));
+    assert(!zf_render(&hist, &v, &zf_crosshair, &f, &d) && d.generation == 4 && d.clear.w);
+}
+
 int main(void) {
+    live();
     test_strips();
     test_matrix();
     test_ids();
