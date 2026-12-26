@@ -110,7 +110,8 @@ enum ExtViewId {
     VIEW_AF_MORE     = 11u,
     VIEW_PHOTO_SOURCE = 12u,
     VIEW_C64_DEL     = 13u,
-    VIEW_LIVE_FORMAT = 14u
+    VIEW_LIVE_FORMAT = 14u,
+    VIEW_VIDEO_DUAL  = 15u
 };
 
 /* ============================================================================
@@ -167,7 +168,17 @@ static const ExtLabel4 k_r_portrait  = LABEL4("Portrait Video", "竖屏录像", 
 static const ExtLabel4 k_r_sq        = LABEL4("Slow & Quick (S&Q)", "慢与快动作 (S&Q)", "慢與快動作 (S&Q)", "スロー&クイック (S&Q)");
 static const ExtLabel4 k_r_face      = LABEL4("Face Priority & Reg", "人脸优先与注册", "人臉優先與註冊", "顔優先・登録");
 static const ExtLabel4 k_r_afopt     = LABEL4("AF Strategy", "对焦策略", "對焦策略", "AF 方式");
+static const ExtLabel4 k_r_vdc       = LABEL4("Video Dual-Card", "视频双卡录制", "影片雙卡錄製", "動画ダブルスロット記録");
 static const ExtLabel4 k_r_diag      = LABEL4("Diagnostics & Reset", "诊断与恢复默认", "系統與恢復預設", "情報と初期化");
+
+/* Video Dual-Card sub-view */
+static const ExtLabel4 k_vdc_raw_proxy = LABEL4("RAW Proxy", "RAW 代理存储", "RAW 代理儲存", "RAW プロキシ記録");
+static const ExtLabel4 k_vdc_std_video = LABEL4("Standard Video", "常规视频存储", "一般影片儲存", "通常動画記録");
+static const ExtLabel4 k_vdc_primary   = LABEL4("Primary", "主卡", "主卡", "主カード");
+static const ExtLabel4 k_vdc_secondary = LABEL4("Secondary", "副卡", "副卡", "副カード");
+static const ExtLabel4 k_vdc_both      = LABEL4("Both", "双卡", "雙卡", "両カード");
+static const ExtLabel4 k_vdc_off       = LABEL4("Off", "不写", "不寫", "記録しない");
+static const ExtLabel4 k_vdc_custom    = LABEL4("Custom", "自定义", "自訂", "カスタム");
 
 /* Safe bypass rows */
 static const ExtLabel4 k_bp_dormant  = LABEL4("Extensions dormant (0 B)", "扩展已休眠 (0 占用)", "擴展已休眠 (0 佔用)", "全拡張は停止中 (0 B)");
@@ -415,7 +426,7 @@ static uint32_t c64_del_layout(uint32_t total, uint32_t page,
 static uint32_t view_row_count(uint32_t view, const ExtSnapshot *s) {
     if (s->safe_bypass && view == VIEW_ROOT) return 4u;
     switch (view) {
-    case VIEW_ROOT:        return 10u;
+    case VIEW_ROOT:        return 11u;
     case VIEW_LIVE:        return 8u;
     case VIEW_LIVE_FORMAT: return 4u;
     case VIEW_FILMSIM:     return 13u;
@@ -433,6 +444,7 @@ static uint32_t view_row_count(uint32_t view, const ExtSnapshot *s) {
     case VIEW_PHOTO_SOURCE: return 3u;
     case VIEW_AF_OPT:      return sizeof(af_main_rows);
     case VIEW_AF_MORE:     return sizeof(af_more_rows);
+    case VIEW_VIDEO_DUAL:  return 3u;
     case VIEW_DIAG:        return 6u;
     default:               return 1u;
     }
@@ -913,7 +925,9 @@ static void format_row(const ExtUiCtx *u, const ExtSnapshot *s, uint32_t row, ui
         } else if (row == 7u) {
             wb_kv_lbl(b, &k_r_afopt, s->af_master_on ?
                       &k_af_strategy[s->af_b1_feat_mask >> Z8_AF_STRATEGY_SHIFT] : &k_off, lang);
-        } else if (row == 8u) wb_cat_w(b, pick4(&k_r_diag, lang));
+        } else if (row == 8u) {
+            wb_kv_lbl(b, &k_r_vdc, (s->vdc_raw_proxy != 0u || s->vdc_std_video != 0u) ? &k_vdc_custom : &k_vdc_primary, lang);
+        } else if (row == 9u) wb_cat_w(b, pick4(&k_r_diag, lang));
         else wb_cat_w(b, pick4(&k_back, lang));
         break;
 
@@ -1295,6 +1309,18 @@ static void format_row(const ExtUiCtx *u, const ExtSnapshot *s, uint32_t row, ui
         }
         break;
 
+    case VIEW_VIDEO_DUAL:
+        if (row == 0u) wb_cat_w(b, pick4(&k_back_up, lang));
+        else if (row == 1u) {
+            const ExtLabel4 *vl = (s->vdc_raw_proxy == 1u) ? &k_vdc_secondary :
+                                  (s->vdc_raw_proxy == 2u) ? &k_vdc_both :
+                                  (s->vdc_raw_proxy == 3u) ? &k_vdc_off : &k_vdc_primary;
+            wb_kv_lbl(b, &k_vdc_raw_proxy, vl, lang);
+        } else {
+            wb_kv_lbl(b, &k_vdc_std_video, s->vdc_std_video ? &k_vdc_both : &k_vdc_primary, lang);
+        }
+        break;
+
     case VIEW_DIAG:
         if (row == 0u) wb_cat_w(b, pick4(&k_back_up, lang));
         else if (row == 1u) wb_kv_a(b, &k_dg_fw, "C 4.71r2 AI+S&Q EL1", lang);
@@ -1627,7 +1653,7 @@ int ext_menu_activate(void *action_arg) {
     }
 
     if (u->view == VIEW_ROOT) {
-        if (row <= 3u || row == 5u || row == 6u || row == 7u || row == 8u) {
+        if (row <= 3u || row == 5u || row == 6u || row == 7u || row == 8u || row == 9u) {
             u->root_row = (uint16_t)ld_u16(u->page + 0x32u);
             u->root_scroll = (uint16_t)ld_u16(u->page + 0x58u);
             u->root_focus = row;
@@ -1638,7 +1664,8 @@ int ext_menu_activate(void *action_arg) {
                       (row == 3u) ? VIEW_C64 :
                       (row == 5u) ? VIEW_SQ :
                       (row == 6u) ? VIEW_FACEPRIO :
-                      (row == 7u) ? VIEW_AF_OPT : VIEW_DIAG;
+                      (row == 7u) ? VIEW_AF_OPT :
+                      (row == 8u) ? VIEW_VIDEO_DUAL : VIEW_DIAG;
             u->reset_armed = 0u;
             u->reset_done = 0u;
             u->face_del_armed = 0u;
@@ -1647,7 +1674,7 @@ int ext_menu_activate(void *action_arg) {
         } else if (row == 4u) {
             ext_cfg_apply_portrait(s.portrait_on ? 0u : 1u);
             render_view(u, u->page, first_post_entry, 0);
-        } else if (row == 9u) {
+        } else if (row == 10u) {
             a->target = EXT_PARENT_PAGE;
         }
         return 0;
@@ -1979,6 +2006,14 @@ int ext_menu_activate(void *action_arg) {
         } else if (row == 12u) {
             uint32_t next = (s.af_c2_hd_mode + 1u) % Z8_AF_C2_COUNT;
             ext_cfg_apply_af_c2(next == Z8_AF_C2_RETIRED ? Z8_AF_C2_PEOPLE : next);
+        }
+        break;
+
+    case VIEW_VIDEO_DUAL:
+        if (row == 1u) {
+            ext_cfg_set_vdc((uint8_t)((s.vdc_raw_proxy + 1u) % 4u), s.vdc_std_video);
+        } else if (row == 2u) {
+            ext_cfg_set_vdc(s.vdc_raw_proxy, (uint8_t)((s.vdc_std_video + 1u) % 2u));
         }
         break;
 

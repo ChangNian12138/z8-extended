@@ -13,7 +13,7 @@ int main(void) {
     unsigned char used[H_COUNT] = {0};
     for (unsigned safe = 0; safe <= 2; ++safe) {
         snap.safe_bypass = !!safe;
-        for (unsigned view = 0; view <= VIEW_LIVE_FORMAT; ++view) {
+        for (unsigned view = 0; view <= VIEW_VIDEO_DUAL; ++view) {
             for (unsigned n = 0; n <= Z8_ENROLL_MAX_UI_PERSONS; ++n) {
                 snap.fp_person_count = n;
                 snap.c64_used_slots = n;
@@ -33,6 +33,33 @@ int main(void) {
     assert(help_for_row(VIEW_AF_OPT, 4, 0, 0) == &help_labels[H_scene]);
     assert(help_for_row(VIEW_AF_OPT, 5, 0, 0) == &help_labels[H_style]);
     assert(help_for_row(VIEW_AF_MORE, 1, 0, 0) == &help_labels[H_lock]);
+    snap.safe_bypass = 0;
+    assert(view_row_count(VIEW_ROOT, &snap) == 11u);
+    assert(view_row_count(VIEW_VIDEO_DUAL, &snap) == 3u);
+    snap.safe_bypass = 1;
+    assert(view_row_count(VIEW_ROOT, &snap) == 4u);
+    snap.safe_bypass = 0;
+    assert(help_for_row(VIEW_ROOT, 8, 0, 0) == &help_labels[H_vdc]);
+    assert(help_for_row(VIEW_ROOT, 9, 0, 0) == &help_labels[H_diag]);
+    assert(help_for_row(VIEW_ROOT, 10, 0, 0) == &help_labels[H_back]);
+    assert(help_for_row(VIEW_VIDEO_DUAL, 0, 0, 0) == &help_labels[H_back]);
+    assert(help_for_row(VIEW_VIDEO_DUAL, 1, 0, 0) == &help_labels[H_vdc_raw]);
+    assert(help_for_row(VIEW_VIDEO_DUAL, 2, 0, 0) == &help_labels[H_vdc_std]);
+    {
+        const unsigned vdc_helps[] = {H_vdc, H_vdc_raw, H_vdc_std};
+        for (unsigned i = 0; i < 3; ++i) {
+            for (unsigned l = 0; l < 4; ++l) {
+                const uint16_t *s = pick4(&help_labels[vdc_helps[i]], langs[l]);
+                unsigned len = 0, lines = 1;
+                while (s[len]) {
+                    if (s[len] == (uint16_t)'\n') ++lines;
+                    ++len;
+                }
+                assert(len > 0 && len <= 256);
+                assert(lines <= 6);
+            }
+        }
+    }
     for (unsigned l = 0; l < 4; ++l) {
         for (unsigned id = 0x1f54; id <= 0x1f5a; ++id) {
             const uint16_t *text;
