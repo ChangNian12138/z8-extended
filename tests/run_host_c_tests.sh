@@ -711,4 +711,32 @@ echo "Host ASan+UBSan: modules/bird-af rules, math, focus, motion & fail-closed 
   -o "$TMPDIR_TESTS/test_bird_af_host"
 "$TMPDIR_TESTS/test_bird_af_host"
 
-echo "ALL 23 HOST C11 ASAN+UBSAN+TSAN TESTS (BASE + LAYER0 + BIRD-AF + J10 + SERIES 41 TRACKS 1..5 + K1 MENU + K8 B1/L4 + C64 DEL/HIDE20 + XM6 C2 RUNTIME) PASSED!"
+echo "Host ASan+UBSan: modules/video-dual-card policy, DCF mirror engine & ExtVideoDualCfg persistence (test_video_dual_host.c)"
+"$CC" "${ASAN_FLAGS[@]}" ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"} \
+  -DV71R7_HOST_TEST=1 -DLIVE_HOST_TEST=1 \
+  -I"$ROOT/core/include" \
+  -I"$ROOT/core/display/include" \
+  -I"$ROOT/core/layer0" \
+  -I"$ROOT/core/runtime/ext_menu" \
+  -I"$ROOT/modules/c64-slots/src" \
+  -I"$ROOT/modules/sq-video/src" \
+  -I"$ROOT/modules/filmsim-hdf/src/include" \
+  -I"$ROOT/modules/live-photo/src/ui" \
+  -I"$ROOT/modules/live-photo/src/capture" \
+  -I"$ROOT/modules/live-photo/src/codec" \
+  -I"$ROOT/modules/ai-af" \
+  -I"$ROOT/modules/ai-af/include" \
+  -I"$ROOT/modules/ai-af/m1" \
+  -I"$ROOT/modules/face-priority" \
+  -I"$ROOT/modules/face-priority/include" \
+  -I"$ROOT/modules/face-priority/reid_engine" \
+  -I"$ROOT/modules/face-priority/ui" \
+  -I"$ROOT/modules/video-dual-card" \
+  "$ROOT/tests/test_video_dual_host.c" \
+  "$ROOT/modules/video-dual-card/vdc_policy.c" \
+  "$ROOT/modules/video-dual-card/vdc_engine.c" \
+  "$ROOT/core/runtime/ext_menu/ext_cfg.c" \
+  -o "$TMPDIR_TESTS/test_video_dual_host"
+"$TMPDIR_TESTS/test_video_dual_host"
+
+echo "ALL 24 HOST C11 ASAN+UBSAN+TSAN TESTS (BASE + LAYER0 + BIRD-AF + VIDEO-DUAL-CARD + J10 + SERIES 41 TRACKS 1..5 + K1 MENU + K8 B1/L4 + C64 DEL/HIDE20 + XM6 C2 RUNTIME) PASSED!"

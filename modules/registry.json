@@ -24,9 +24,9 @@
       { "name": "cardslot",    "lo": "0x401FE300", "hi": "0x401FEF00" },
       { "name": "font_zh",     "lo": "0x401FEF00", "hi": "0x401FFF80" },
       { "name": "cjk_ext_1",   "lo": "0x408C6000", "hi": "0x4093E000" },
-      { "name": "cjk_ext_2",   "lo": "0x40B8A000", "hi": "0x40BFB000" },
+      { "name": "cjk_ext_2",   "lo": "0x40B8A000", "hi": "0x40BF6000" },
       { "name": "reserve_font_a", "lo": "0x4094B000", "hi": "0x40951000" },
-      { "name": "reserve_font_b", "lo": "0x40BFB000", "hi": "0x40C00000" },
+      { "name": "reserve_font_b", "lo": "0x40BF6000", "hi": "0x40BFB000" },
       { "name": "reserve_lang_a", "lo": "0x40ACFB00", "hi": "0x40AD2E00" },
       { "name": "reserve_lang_b", "lo": "0x40AD9400", "hi": "0x40ADD000" },
       { "name": "reserve_lang_c", "lo": "0x40AEF900", "hi": "0x40AF2C00" },
@@ -179,6 +179,19 @@
         { "name": "r463_ext",     "lo": "0x40B5F000", "hi": "0x40B62000" }
       ],
       "summary": "Dual-model FACENP v3 + A1A P0 Re-ID state machine (sliding window, hysteresis, crossing recovery, P0A0 telemetry), native Photo f2 Custom Controls binding (short-press toggle / long-press 2x4 avatar grid), strict single-face center-box shoot enrollment with fast 1620x1080 zero-playback confirm, Plane 3 sky-blue VIP focus box, 5-point LAND5 alignment, voice/chime cues, and Sample Inspector Wall. Retires and zeroes .enroll_ux (0x40A06000..0x40A10000) to avoid the Legacy Movie Hook scratch alias."
+    },
+    "video-dual-card": {
+      "name": "Dual-Card Video Recording (Synchronous DCF Mirror & RAW Proxy Routing)",
+      "path": "modules/video-dual-card",
+      "license": "GPL-3.0-only",
+      "optional": true,
+      "default_enabled": true,
+      "stub_source": "modules/video-dual-card/stub/vdc_stub.c",
+      "depends": ["core"],
+      "banks": [
+        { "name": "video_dual", "lo": "0x40BFB000", "hi": "0x40C00000" }
+      ],
+      "summary": "Pure-EL1 dual-card video recording using native dual-slot DCF registration (0x40866800) and unified MovieFileOps synchronous mirroring (0x40728294) across all 6 video formats (N-RAW/ProRes RAW proxy routing + H.264/H.265/ProRes 422 dual-card backup) with FAT32 4 GiB clean stop and Setup Menu Page 0x5D5 configuration."
     }
   },
   "compat_adapters": {
@@ -222,12 +235,12 @@
   },
   "profiles": {
     "full": {
-      "description": "All native z8-extended photography modules (Live Photo + FilmSim/HDF + 3D LUT + C64 + Portrait + Native S&Q + Bird AF + AI AF Policy/B1/CVT1/FaceNP + VIP Face Priority Re-ID; zero USB diagnostic hooks by default — opt in via --enable usb-diag)",
-      "modules": ["live-photo", "filmsim-hdf", "lut-3d", "c64-slots", "portrait-video", "sq-video", "bird-af", "ai-af", "face-priority"]
+      "description": "All native z8-extended photography modules (Live Photo + FilmSim/HDF + 3D LUT + C64 + Portrait + Native S&Q + Bird AF + AI AF Policy/B1/CVT1/FaceNP + VIP Face Priority Re-ID + Video Dual-Card; zero USB diagnostic hooks by default — opt in via --enable usb-diag)",
+      "modules": ["live-photo", "filmsim-hdf", "lut-3d", "c64-slots", "portrait-video", "sq-video", "bird-af", "ai-af", "face-priority", "video-dual-card"]
     },
     "core-no-lut": {
-      "description": "High-framerate 60 fps profile without 3D LUT (keeps Live Photo + FilmSim/3-Style HDF + Zf Grain + C64 + Portrait + Native S&Q + Bird AF + AI AF + VIP Face Priority; links zero-overhead LUT & USB diag stubs and frees 128 KiB ROM)",
-      "modules": ["live-photo", "filmsim-hdf", "c64-slots", "portrait-video", "sq-video", "bird-af", "ai-af", "face-priority"]
+      "description": "High-framerate 60 fps profile without 3D LUT (keeps Live Photo + FilmSim/3-Style HDF + Zf Grain + C64 + Portrait + Native S&Q + Bird AF + AI AF + VIP Face Priority + Video Dual-Card; links zero-overhead LUT & USB diag stubs and frees 128 KiB ROM)",
+      "modules": ["live-photo", "filmsim-hdf", "c64-slots", "portrait-video", "sq-video", "bird-af", "ai-af", "face-priority", "video-dual-card"]
     },
     "bird-only": {
       "description": "Focused 60 fps Bird AF profile (enables bird-af + required shared EL1 runtime deps while disabling optional lut-3d and usb-diag; links zero-overhead LUT & USB diag stubs. Phase 1 retains shared face-priority/ai-af runtime hooks for l0_tap & AF telemetry; Phase 2 lifts those 4 shared hooks into core/ai-af to allow --disable face-priority)",

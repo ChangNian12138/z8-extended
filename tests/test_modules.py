@@ -84,7 +84,9 @@ class ModuleRegistryTests(unittest.TestCase):
         self.assertEqual((by_name['ext_menu'].lo, by_name['ext_menu'].hi), (0x401B0000, 0x401E1000))
         self.assertEqual((by_name['auto_hd_aux'].lo, by_name['auto_hd_aux'].hi), (0x401E1000, 0x401E2000))
         self.assertEqual((by_name['cjk_ext_1'].lo, by_name['cjk_ext_1'].hi), (0x408C6000, 0x4093E000))
-        self.assertEqual((by_name['cjk_ext_2'].lo, by_name['cjk_ext_2'].hi), (0x40B8A000, 0x40BFB000))
+        self.assertEqual((by_name['cjk_ext_2'].lo, by_name['cjk_ext_2'].hi), (0x40B8A000, 0x40BF6000))
+        self.assertEqual((by_name['reserve_font_b'].lo, by_name['reserve_font_b'].hi), (0x40BF6000, 0x40BFB000))
+        self.assertEqual((by_name['video_dual'].lo, by_name['video_dual'].hi), (0x40BFB000, 0x40C00000))
 
     def test_ai_af_and_face_priority_registered(self):
         reg = load_registry()
@@ -154,9 +156,11 @@ class ModuleRegistryTests(unittest.TestCase):
         self.assertFalse(plan['lut_3d_enabled'])
         self.assertFalse(plan['usb_diag_enabled'])
         self.assertTrue(plan_nfp['bird_af_enabled'])
+        self.assertFalse(plan['video_dual_enabled'])
         self.assertIn('bird-af', plan['enabled_modules'])
         self.assertIn('lut-3d', plan['disabled_modules'])
         self.assertIn('usb-diag', plan['disabled_modules'])
+        self.assertIn('video-dual-card', plan['disabled_modules'])
         self.assertEqual(check_paths_for_plan(plan), [])
         self.assertEqual(check_paths_for_plan(plan_nfp), [])
 
@@ -167,6 +171,7 @@ class ModuleRegistryTests(unittest.TestCase):
             ['--profile', 'bird-only'],
             ['--profile', 'full', '--disable', 'lut-3d'],
             ['--profile', 'full', '--disable', 'bird-af'],
+            ['--profile', 'full', '--disable', 'video-dual-card'],
             ['--profile', 'full', '--enable', 'usb-diag'],
         ):
             res = subprocess.run(

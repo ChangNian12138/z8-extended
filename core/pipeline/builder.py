@@ -242,6 +242,29 @@ def _verify_bird_layout(bounds: dict[str, tuple[int, int]], linked: bytes | byte
             raise ValueError(f'{name} call site modified after linking')
 
 
+VDC_UNITS = ('vdc_policy.c', 'vdc_engine.c', 'vdc_hooks.S')
+VDC_BANKS = ('video_dual',)
+VDC_HOOKS = (
+    (0x40728304, 'd1e51594', 'z8_vdc_hook_reg_ops',  True),
+    (0x4071f7d8, 'ba250094', 'z8_vdc_hook_prepare',  True),
+    (0x4072986c, 'ffc301d1', 'z8_vdc_hook_finalize', False),
+)
+
+
+def _verify_vdc_layout(bounds: dict[str, tuple[int, int]], linked: bytes | bytearray, final: bytes) -> None:
+    """Later overlays must preserve the video_dual bank and stock movie hook sites."""
+    if 'video_dual' not in bounds:
+        return
+    for name in VDC_BANKS:
+        lo, hi = bounds[name]
+        if final[lo - BASE:hi - BASE] != linked[lo - BASE:hi - BASE]:
+            raise ValueError(f'{name} bank modified after linking')
+    for va, _, name, _ in VDC_HOOKS:
+        off = va - BASE
+        if final[off:off + 4] != linked[off:off + 4]:
+            raise ValueError(f'{name} call site modified after linking')
+
+
 def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> list[Path]:
     """Return build inputs including an optional user-supplied font."""
     r = REPO_ROOT
@@ -250,6 +273,7 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
         r / 'core/package/z8_package.py',
         r / 'core/pipeline/share_tables.py',
         r / 'core/include/z8_nf_shared.h',
+        r / 'core/include/z8_video_dual.h',
         r / 'core/include/z8_af_photo_layout.h',
         r / 'core/include/z8_p0_dcf_cap.h',
         r / 'core/include/z8_ai_ui_abi.h',
@@ -448,6 +472,15 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
     else:
         req += [
             r / 'modules/bird-af/stub/bird_af_stub.c',
+        ]
+    if plan.get('video_dual_enabled'):
+        req += [
+            r / 'modules/video-dual-card' / name
+            for name in ('vdc_policy.h', 'vdc_engine.h', *VDC_UNITS)
+        ]
+    else:
+        req += [
+            r / 'modules/video-dual-card/stub/vdc_stub.c',
         ]
     if plan['compat_nfp_enabled']:
         req += [
@@ -1247,6 +1280,7 @@ SECTIONS {
         sq_tables,
         fp_src / 'integration/z8_xm6_c2_probe.c',
         *([] if plan.get('bird_af_enabled') else [REPO_ROOT / 'modules/bird-af/stub/bird_af_stub.c']),
+        *([] if plan.get('video_dual_enabled') else [REPO_ROOT / 'modules/video-dual-card/stub/vdc_stub.c']),
     ]
     for src_p in ext_c_srcs:
         o = obj / f'v71nf_ext_{src_p.name}.o'
@@ -1402,6 +1436,25 @@ SECTIONS {
             '-c', str(REPO_ROOT / 'modules/bird-af' / name), '-o', str(o),
         ], o)
 
+    # Video Dual-Card: pure scalar EL1 (-mgeneral-regs-only, -mstrict-align, zero writable globals).
+    vdc_objs: list[Path] = []
+    vdc_dir = REPO_ROOT / 'modules/video-dual-card'
+    vdc_cflags = [
+        '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-Oz', '-std=c11',
+        '-ffreestanding', '-fno-builtin', '-fno-pic', '-fno-stack-protector',
+        '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
+        '-mgeneral-regs-only', '-mstrict-align', '-moutline', '-mno-outline-atomics',
+        '-ffunction-sections', '-fdata-sections', '-Wall', '-Wextra', '-Werror',
+        '-I', str(inc_dir), '-I', str(vdc_dir),
+    ]
+    for name in VDC_UNITS if plan.get('video_dual_enabled') else ():
+        o = obj / f'v71nf_vdc_{Path(name).name}.o'
+        vdc_objs.append(o)
+        if name.endswith('.S'):
+            cc_pool.add([live_clang, '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-c', str(vdc_dir / name), '-o', str(o)], o)
+        else:
+            cc_pool.add([live_clang, *vdc_cflags, '-c', str(vdc_dir / name), '-o', str(o)], o)
+
     fp_neon_common = [f for f in fp_common if f != '-moutline'] + ['-mno-outline']
     bodynp_objs: list[Path] = []
     for src_p, flags_u in [
@@ -1492,7 +1545,7 @@ SECTIONS {
         '*filmsim_*.o *v71r7_b1_*.o *v71r7_b2_*.o *v71nf_ext_*.o '
         '*v71nf_fpf2_*.o *v71nf_reid_*.o *v71nf_uxgrid_*.o *v71nf_p0ux_*.o '
         '*v71nf_aicore_*.o *v71nf_aiext_*.o *v71nf_r10_*.o *v71nf_r10m_*.o '
-        '*v71nf_enrux_*.o *v71nf_fv_*.o *v71nf_c2hd_*.o *v71nf_bnp_*.o *v71nf_bird_*.o *v71nf_fc2z_*.o'
+        '*v71nf_enrux_*.o *v71nf_fv_*.o *v71nf_c2hd_*.o *v71nf_bnp_*.o *v71nf_bird_*.o *v71nf_vdc_*.o *v71nf_fc2z_*.o'
     )
     filmsim_inc_body = (filmsim_dir / 'filmsim_section.ld.inc').read_text(encoding='utf-8')
     filmsim_inc_body = filmsim_inc_body.replace(
@@ -1539,6 +1592,18 @@ SECTIONS {
   }
   ASSERT(. <= 0x40948000, "bird_af bank 0x4093E000..0x40948000 exhausted")
 """
+    video_dual_section = ''
+    if plan.get('video_dual_enabled'):
+        if any(stage0_bytes[0x40BFB000 - BASE:0x40C00000 - BASE]):
+            raise ValueError('video_dual bank 0x40BFB000..0x40C00000 occupied before linking')
+        video_dual_section = """
+  .video_dual 0x40bfb000 : {
+    *v71nf_vdc_*.o(.video_dual .video_dual.text* .text*)
+    . = ALIGN(16);
+    *v71nf_vdc_*.o(.video_dual.rodata* .rodata*)
+  }
+  ASSERT(. <= 0x40c00000, "video_dual bank 0x40BFB000..0x40C00000 exhausted")
+"""
 
     ld1_body = f"""
 ENTRY(live_ui_system_dispatch)
@@ -1568,6 +1633,7 @@ SECTIONS {{
     *v71r7_b1_layer0_provider.c.o(.reserve_slot_a.l0_pvtr .reserve_slot_c.l0_pvtr .reserve_slot_c.l0_cold .reserve_slot_d.l0_pvtr)
     *filmsim_02-z8_hdf_kernels.c.o(.rodata.hdf_srgb_lin_lo .rodata.hdf_srgb_lin_hi)
     *v71nf_ext_ext_menu_ui.c.o(.menu_help.index)
+    *v71nf_ext_ext_cfg.c.o(.text.ext_cfg_snapshot .text.ext_cfg_set_vdc .text.ext_vdc_cfg_finalize .text.ext_vdc_cfg_valid)
     *(.reserve_font_a .reserve_font_a.*)
   }}
   ASSERT(SIZEOF(.reserve_font_a) <= 0x6000, "reserve_font_a overflow")
@@ -1967,12 +2033,13 @@ SECTIONS {{
   ASSERT(. <= 0x40b70000, "fp_f2_menu bank 0x40B6B000..0x40B70000 exhausted")
 
 
-  .reserve_font_b 0x40bfb000 : {{
+  .reserve_font_b 0x40bf6000 : {{
     *v71nf_c2hd_z8_c2_hd.c.o(.reserve_font_b*)
     *v71nf_ext_ext_menu_ui.c.o(.menu_help.en)
     *(.reserve_font_b .reserve_font_b.*)
   }}
   ASSERT(SIZEOF(.reserve_font_b) <= 0x5000, "reserve_font_b overflow")
+{video_dual_section}
 
   .data : {{ *(.data*) }}
   .bss  : {{ *(.bss*) *(COMMON) }}
@@ -1995,7 +2062,7 @@ SECTIONS {{
         live_objs + filmsim_objs + b1_objs + b2_objs + ext_objs
         + fpf2_objs + reid_p0_objs + aicore_objs + aiext_objs
         + r10_objs + r10m_objs + enrux_objs + fv_objs + core2_hd_objs
-        + bodynp_objs + face_c2_zoom_objs + uxgrid_objs + p0ux_objs + bird_objs
+        + bodynp_objs + face_c2_zoom_objs + uxgrid_objs + p0ux_objs + bird_objs + vdc_objs
     )
     exports_s1 = {
         # Live v37 + compose + review + duplex shutter + hangfix ROM hooks
@@ -2060,6 +2127,8 @@ SECTIONS {{
         exports_s1.update({'z8_nf_ptp_lookup', 'z8_nf_ptp_session', 'z8_nf_ptp_operations'})
     if plan.get('bird_af_enabled'):
         exports_s1.update({'z8_bird_hits', 'z8_bird_window', 'z8_bird_lens'})
+    if plan.get('video_dual_enabled'):
+        exports_s1.update({'z8_vdc_hook_reg_ops', 'z8_vdc_hook_prepare', 'z8_vdc_hook_finalize'})
     defined_g = {
         r.split()[-1]
         for r in subprocess.check_output(['llvm-nm', '--defined-only', '-g', *map(str, all_s1_objs)], text=True).splitlines()
@@ -2137,6 +2206,8 @@ SECTIONS {{
     }
     if plan.get('bird_af_enabled'):
         bounds.update({b['name']: (int(b['lo'], 16), int(b['hi'], 16)) for b in plan['banks'] if b['owner'] == 'module:bird-af'})
+    if plan.get('video_dual_enabled'):
+        bounds.update({b['name']: (int(b['lo'], 16), int(b['hi'], 16)) for b in plan['banks'] if b['owner'] == 'module:video-dual-card'})
     symbols: dict[str, int] = {}
     regions: dict[str, list] = {k: [] for k in bounds}
     for name, h in zip(sec_names, hdrs):
@@ -2414,6 +2485,7 @@ SECTIONS {
         (0x40FF033C, '327d8052', 'z8_cv_thresh_s1_trampoline', True),
         (0x40FF1194, '1f2d0094', 'z8_cv_thresh_s2_trampoline', True),
         *(BIRD_AF_HOOKS if plan.get('bird_af_enabled') else ()),
+        *(VDC_HOOKS if plan.get('video_dual_enabled') else ()),
     ]:
         if sname != 'live_writer_wrap':
             assert s1_img[at - BASE:at - BASE + 4].hex() == exp_hex, (hex(at), sname)
@@ -2535,6 +2607,8 @@ SECTIONS {
         spaf_banks = [('spaf_core', spaf_mod.BANK_LO, spaf_mod.BANK_HI)]
         if 'bird_af' in bounds:
             spaf_banks.extend((name, *bounds[name]) for name in BIRD_AF_BANKS)
+        if 'video_dual' in bounds:
+            spaf_banks.extend((name, *bounds[name]) for name in VDC_BANKS)
         alias_audit_spaf = scan_physical_aliases_dual(bytes(img_s), spaf_banks)
         assert alias_audit_spaf['total_hits'] == 0, (
             f"SPAF physical-alias collision: {alias_audit_spaf['literal_hits'][:5]} "
@@ -2548,6 +2622,7 @@ SECTIONS {
     if any(main_bytes[guard_lo - BASE:guard_hi - BASE]):
         raise ValueError('NFP Log recording workspace must be zero in final MAIN')
     _verify_bird_layout(bounds, s1_img, main_bytes)
+    _verify_vdc_layout(bounds, s1_img, main_bytes)
     gen_sq.verify_video_parent(main_bytes, stage0_bytes, plan['compat_nfp_enabled'])
     core2_meta = core2.verify(main_bytes, plan['xm6_dsp_enabled'])
     start = CS_PATHS - BASE

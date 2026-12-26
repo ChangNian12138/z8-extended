@@ -147,6 +147,7 @@ def build_plan(
     disabled = [m for m in registry['modules'] if m not in enabled]
     lut_3d_enabled = 'lut-3d' in enabled
     bird_af_enabled = 'bird-af' in enabled
+    video_dual_enabled = 'video-dual-card' in enabled
     spans = collect_banks(registry, enabled, include_nfp=with_nfp, include_spaf=with_spaf)
     overlaps = audit_bank_overlaps(spans)
     if overlaps:
@@ -171,6 +172,7 @@ def build_plan(
         'lut_3d_enabled': lut_3d_enabled,
         'usb_diag_enabled': 'usb-diag' in enabled,
         'bird_af_enabled': bird_af_enabled,
+        'video_dual_enabled': video_dual_enabled,
         'compat_nfp_enabled': with_nfp,
         'compat_spaf_enabled': with_spaf,
         'xm6_dsp_enabled': not no_xm6,
