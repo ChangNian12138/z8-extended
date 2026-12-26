@@ -5,7 +5,7 @@
 ```text
 z8-extended/
 ├── core/               # Pure-EL1 runtime base, Layer 0 preview, display binding, CJK font, standalone .bin codec
-├── modules/            # Self-contained feature modules (with optional compile-time stubbing for lut-3d, bird-af & usb-diag)
+├── modules/            # Self-contained feature modules (with optional compile-time stubbing for lut-3d, bird-af, video-dual-card & usb-diag)
 └── compat/nfp/         # External non-fork compatibility adapter & packager for upstream XinmiaoZhao/NikonFirmwarePatch v0.5.2
 ```
 
@@ -15,7 +15,7 @@ Every module and optional external compatibility layer owns strictly non-overlap
 
 In `C 4.71` (`04.71.p3`), **`+118.75 KiB`** of additional zero-collision ROM capacity is unlocked across **9 `reserve_*` banks** while strictly guarding the NFP Log recording workspace:
 
-- **CJK Font Tail Trim (`reserve_font_a/b`, 44.0 KiB)**: Reclaims unused trailing padding from `cjk_ext_1` (`0x4094B000..0x40951000`, `24.0 KiB`) and `cjk_ext_2` (`0x40BFB000..0x40C00000`, `20.0 KiB`).
+- **CJK Font Tail Trim (`reserve_font_a/b`, 44.0 KiB + `video_dual`, 20.0 KiB)**: Reclaims unused trailing padding from `cjk_ext_1` (`0x4094B000..0x40951000`, `24.0 KiB`) and `cjk_ext_2` (`reserve_font_b` at `0x40BF6000..0x40BFB000`, `20.0 KiB`, plus optional `video_dual` at `0x40BFB000..0x40C00000`, `20.0 KiB`).
 - **6 Duplicate Language Table Sharing (`share_tables.py` → `reserve_lang_a/b/c`)**: Deduplicates 6 byte-identical stock language tables (`DUP = 25, 28, 29, 30, 31, 35`) by redirecting their table/data descriptors to language `0` after verifying exact content parity across both stock and NFP builds, reclaiming `reserve_lang_a` (`0x40ACFB00..0x40AD2E00`, `12.75 KiB`), `reserve_lang_b` (`0x40AD9400..0x40ADD000`, `15.0 KiB` inside the `0x40AD9400..0x40AE6000` shared span), and `reserve_lang_c` (`0x40AEF900..0x40AF2C00`, `12.75 KiB`).
 - **C64 Slot Padding Reclamation (`reserve_slot_a/b/c/d`, 24.0 KiB)**: Reclaims unused inter-table padding within `0x40B50000..0x40B6B000` into four 4 KiB-aligned caves (`reserve_slot_a` `12.0 KiB`, `reserve_slot_b/c/d` `4.0 KiB` each) while keeping all C64 slot segments strictly contiguous to their live tables.
 - **NFP Log Recording Workspace Zero-Guard (`0x40B0E000..0x40B10000`)**: `.auto_hd_aux` is relocated out of `0x40B0F000..0x40B10000` into **`0x401E1000..0x401E2000`** (shrinking `.ext_menu` to `0x401B0000..0x401E1000`), leaving `0x40B0E000..0x40B10000` **100% zero-guarded** and verified zero before and after linking for NFP's Log recording workspace.
@@ -88,8 +88,9 @@ In `C 4.71` (`04.71.p3`), **`+118.75 KiB`** of additional zero-collision ROM cap
 | `0x40B63000..0x40B64000` | 4.0 KiB | `core` (`reserve_slot_d`) | Reserved zero-collision expansion slot |
 | `0x40B64000..0x40B6B000` | 28.0 KiB | `modules/c64-slots` (`c64_moved_hi_d`) | Moved C64 slot tables & hooks (upper segment 2) |
 | `0x40B6B000..0x40B70000` | 20.0 KiB | `modules/face-priority` (`fp_f2_menu`) | Native Photo `f2` Custom Controls (Page `0x1D1` Grid + Page `0x221` Picker Row 119; relocated out of NFP `precapture` cave) |
-| `0x40B8A000..0x40BFB000` | 452.0 KiB | `core/font-cjk` | `cjk_ext_2.hif` (trimmed 20.0 KiB tail padding) |
-| `0x40BFB000..0x40C00000` | 20.0 KiB | `core` (`reserve_font_b`) | English `?` help strings (91 items) & HD crop helpers |
+| `0x40B8A000..0x40BF6000` | 432.0 KiB | `core/font-cjk` | `cjk_ext_2.hif` (trimmed 40.0 KiB tail padding; 100% GB2312 L1 retained) |
+| `0x40BF6000..0x40BFB000` | 20.0 KiB | `core` (`reserve_font_b`) | English `?` help strings & HD crop helpers |
+| `0x40BFB000..0x40C00000` | 20.0 KiB | `modules/video-dual-card` (`video_dual`) | Optional dual-card video DCF mirror & RAW proxy routing (0 B when disabled) |
 
 ## Dual-Mode ROM Physical-Alias Collision Gate (`ALIAS_DELTA = 0x9CF600000`)
 

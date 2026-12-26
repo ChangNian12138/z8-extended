@@ -22,7 +22,11 @@ static const ExtLabel4 help_labels[H_COUNT] __attribute__((section(".menu_help.i
 
 static const ExtLabel4 *help_for_row(uint32_t view, uint32_t row, uint32_t safe, uint32_t empty) {
     static const uint8_t ids[][EXT_CHILD_ROWS] __attribute__((section(".menu_help.index"))) = {
+#if Z8_VIDEO_DUAL
         [VIEW_ROOT] = {H_live,H_film,H_lut,H_slots,H_vertical,H_sq,H_face,H_af,H_vdc,H_diag,H_back},
+#else
+        [VIEW_ROOT] = {H_live,H_film,H_lut,H_slots,H_vertical,H_sq,H_face,H_af,H_diag,H_back},
+#endif
         [VIEW_LIVE] = {H_back,H_live,H_lp_fmt,H_mute,H_key,H_store,H_log,H_lstat},
         [VIEW_FILMSIM] = {H_back,H_grain,H_strength,H_size,H_sharp,H_hdf,H_mist,H_scope,H_raw,H_flive,H_preview,H_engine,H_test},
         [VIEW_LUT] = {H_back,H_master,H_lp,H_jpeg,H_clip,H_clear,H_pool,H_path},

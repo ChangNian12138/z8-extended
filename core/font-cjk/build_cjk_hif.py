@@ -32,7 +32,7 @@ FONT_PTR_TABLE = 0x42DEC310
 FONT_SIZE_TABLE = 0x42DEC3D0
 
 MAX_BLOB_1 = 0x4093E000 - 0x408C6000  # 491,520 B (480 KiB; 0x4093E000..0x4094B000 reserved for bird_af + spaf_core)
-MAX_BLOB_2 = 0x40BF6000 - 0x40B8A000  # 442,368 B (432 KiB; 0x40BF6000..0x40C00000 reserved for reserve_font_b + video_dual)
+MAX_BLOB_2 = 0x40BFB000 - 0x40B8A000  # 462,848 B pre-compaction budget; compact() shrinks to <= limit2 (0x40BF6000 - 0x40B8A000 = 442,368 B)
 
 # Glyph record flags (matching Nikon stock CJK fonts)
 HAS_OUTLINE = 0x0002
@@ -58,7 +58,7 @@ EXTRA_PRIORITY_HAN = (
     "還原統計總數餘量暫停繼續播放補償曝光對焦銳利柔和顆粒光暈暗角偏色"
     "飽和對比清晰流暢穩定專業個性層級範圍輕重細粗密疏淺深懷舊華麗極致"
     "膠卷膠片正片負片沖掃紀實風景建築街頭劇場螢幕電影復古黑白單色鮮豔"
-    "標準純淨濃淡暖冷褪色反差高光陰影階調"
+    "標準純淨濃淡暖冷褪色反差高光陰影階調局匹"
     # Photography / Film Simulation / Camera Brands / Color Terms (including GB2312 L2)
     "徕禄铬晕褪琥珀绯黛釉朦胧霓翡翠玛瑙珊瑚琉璃橄榄柠檬薰檀"
     "绮绚璀璨熠炫曜曦晖岚岑峻峦汐澄澈澜漪漾瀚淼沐沛沁淳熙炽煜焰煦煊"

@@ -34,17 +34,29 @@ int main(void) {
     assert(help_for_row(VIEW_AF_OPT, 5, 0, 0) == &help_labels[H_style]);
     assert(help_for_row(VIEW_AF_MORE, 1, 0, 0) == &help_labels[H_lock]);
     snap.safe_bypass = 0;
+#if Z8_VIDEO_DUAL
     assert(view_row_count(VIEW_ROOT, &snap) == 11u);
     assert(view_row_count(VIEW_VIDEO_DUAL, &snap) == 3u);
+#else
+    assert(view_row_count(VIEW_ROOT, &snap) == 10u);
+#endif
     snap.safe_bypass = 1;
     assert(view_row_count(VIEW_ROOT, &snap) == 4u);
     snap.safe_bypass = 0;
+#if Z8_VIDEO_DUAL
     assert(help_for_row(VIEW_ROOT, 8, 0, 0) == &help_labels[H_vdc]);
     assert(help_for_row(VIEW_ROOT, 9, 0, 0) == &help_labels[H_diag]);
     assert(help_for_row(VIEW_ROOT, 10, 0, 0) == &help_labels[H_back]);
     assert(help_for_row(VIEW_VIDEO_DUAL, 0, 0, 0) == &help_labels[H_back]);
     assert(help_for_row(VIEW_VIDEO_DUAL, 1, 0, 0) == &help_labels[H_vdc_raw]);
     assert(help_for_row(VIEW_VIDEO_DUAL, 2, 0, 0) == &help_labels[H_vdc_std]);
+#else
+    assert(help_for_row(VIEW_ROOT, 8, 0, 0) == &help_labels[H_diag]);
+    assert(help_for_row(VIEW_ROOT, 9, 0, 0) == &help_labels[H_back]);
+    for (unsigned r = 0; r < view_row_count(VIEW_ROOT, &snap); ++r) {
+        assert(help_for_row(VIEW_ROOT, r, 0, 0) != &help_labels[H_vdc]);
+    }
+#endif
     {
         const unsigned vdc_helps[] = {H_vdc, H_vdc_raw, H_vdc_std};
         for (unsigned i = 0; i < 3; ++i) {
@@ -69,8 +81,15 @@ int main(void) {
             for (unsigned j = 0; j < H_COUNT; ++j)
                 if (pick4(&help_labels[j], langs[l]) == text) used[j] = 1;
         }
-        for (unsigned j = 0; j < H_COUNT; ++j)
+        for (unsigned j = 0; j < H_COUNT; ++j) {
+#if !Z8_VIDEO_DUAL
+            if (j == H_vdc) {
+                assert(!used[j] && *pick4(&help_labels[j], langs[l]));
+                continue;
+            }
+#endif
             assert(used[j] && *pick4(&help_labels[j], langs[l]));
+        }
     }
     /* Gray: the scene with linking on; scene, style, stability and the eye row for birds */
     for (unsigned birds = 0; birds < 2; ++birds) {

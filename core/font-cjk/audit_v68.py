@@ -132,7 +132,7 @@ def main():
         assert new[0xEB29FC:0xEB2A08] == struct.pack(
             '<III', 0x52800008 | (lo << 5), 0x72A00008 | (hi << 5), 0x52800009 | (tail << 5))
         assert c1_va == 0x408C6000 and c1_va + len(cjk1) <= 0x40951000
-        assert c2_va == 0x40B8A000 and c2_va + len(cjk2) <= 0x40C00000
+        assert c2_va == 0x40B8A000 and c2_va + len(cjk2) <= 0x40BF6000
         assert syms['v68_set_primary_font'] == ov_va
         assert decode_b(0x40880D74, u32(new, 0x40880D74)) == ov_va
         assert u32(old, 0x40880D74) == 0xaa0003e8
@@ -170,6 +170,8 @@ def main():
         ('filmsim_bank',        0x409B0000, 0x409D8000),
         ('v71r7_lut_core_bank', 0x409DB000, 0x409EC000),
         ('nfp_strings_bank',    0x40A50000, 0x40AF3470),
+        ('reserve_font_b',      0x40BF6000, 0x40BFB000),
+        ('video_dual_bank',     0x40BFB000, 0x40C00000),
     ]
     for pname, ps, pe in preserved:
         assert old[ps - BASE:pe - BASE] == new[ps - BASE:pe - BASE], f"Preserved bank {pname} modified!"

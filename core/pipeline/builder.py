@@ -1286,7 +1286,8 @@ SECTIONS {
         o = obj / f'v71nf_ext_{src_p.name}.o'
         ext_objs.append(o)
         bird = ['-DZ8_BIRD_AF'] if src_p.name == 'ext_menu_ui.c' and plan.get('bird_af_enabled') else []          # the row of modules/bird-af
-        cc_pool.add([live_clang, *ext_flags, *bird, '-c', str(src_p), '-o', str(o)], o)
+        vdc = [f'-DZ8_VIDEO_DUAL={1 if plan.get("video_dual_enabled") else 0}'] if src_p.name == 'ext_menu_ui.c' else []
+        cc_pool.add([live_clang, *ext_flags, *bird, *vdc, '-c', str(src_p), '-o', str(o)], o)
     ext_asm_srcs = [sq_src_dir / 'sq_hooks.S']
     if plan.get('usb_diag_enabled'):
         ext_asm_srcs.insert(0, ptp_src_dir / 'z8_nf_ptp_trampoline.S')

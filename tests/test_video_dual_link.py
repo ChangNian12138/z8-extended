@@ -2,6 +2,7 @@
 """Registry, ROM bank disjointness, hook preimage, and layout guard tests for video-dual-card."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import sys
@@ -87,6 +88,20 @@ class VideoDualLinkTests(unittest.TestCase):
         self.assertEqual(by_name['cjk_ext_2'], ('core', 0x40B8A000, 0x40BF6000))
         self.assertEqual(by_name['reserve_font_b'], ('core', 0x40BF6000, 0x40BFB000))
         self.assertEqual(by_name['video_dual'], ('module:video-dual-card', 0x40BFB000, 0x40C00000))
+
+    def test_cjk2_budget_and_patch_v68_ceiling(self) -> None:
+        def load_py(name: str, rel: str):
+            spec = importlib.util.spec_from_file_location(name, REPO_ROOT / rel)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+
+        patch_v68 = load_py('z8ext_patch_v68_test', 'core/font-cjk/patch_v68.py')
+        build_hif = load_py('z8ext_build_cjk_hif_test', 'core/font-cjk/build_cjk_hif.py')
+        self.assertEqual(patch_v68.CJK2_MAX, 0x40BF6000 - 0x40B8A000)
+        self.assertEqual(build_hif.MAX_BLOB_2, 0x40BFB000 - 0x40B8A000)
+        self.assertIn('局', build_hif.EXTRA_PRIORITY_HAN)
+        self.assertIn('匹', build_hif.EXTRA_PRIORITY_HAN)
 
     def test_vdc_hooks_constants_and_preimages(self) -> None:
         self.assertTrue(hasattr(builder, 'VDC_HOOKS'), 'builder.VDC_HOOKS missing')
