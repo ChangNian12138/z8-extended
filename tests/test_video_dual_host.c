@@ -18,6 +18,7 @@
 
 #include "z8_video_dual.h"
 #include "vdc_policy.h"
+#include "vdc_engine.h"
 
 /* Host backing global required by z8_video_dual.h under V71R7_HOST_TEST */
 Z8VideoDualState z8_vdc_host_state;
@@ -247,7 +248,1102 @@ static void test_4gb_threshold_and_chunking(void) {
     assert(z8_vdc_proxy_chunk_len(600u * 1024u) == 262144u);
 }
 
+
+/* =========================================================================
+ * Task 2: Deterministic Mock Z8VdcOps Harness & Engine Lifecycle Tests
+ * ========================================================================= */
+
+#define MOCK_BUF_CAP (1024u * 1024u)
+#define MOCK_LOG_CAP 256u
+
+enum MockEvent {
+    EV_STOCK_PREPARE = 1,
+    EV_STOCK_FINALIZE,
+    EV_STOCK_OPEN,
+    EV_STOCK_CLOSE,
+    EV_STOCK_READ,
+    EV_STOCK_WRITE,
+    EV_STOCK_SEEK,
+    EV_STOCK_FLUSH,
+    EV_DCF_ALLOC,
+    EV_DCF_OPEN,
+    EV_DCF_CLOSE,
+    EV_DCF_READ,
+    EV_DCF_WRITE,
+    EV_DCF_SEEK,
+    EV_DCF_FLUSH,
+    EV_DCF_CHECK_SIZE,
+    EV_DCF_COMMIT,
+    EV_DCF_DELETE_CANCEL,
+    EV_DCF_RELEASE_HANDLE,
+    EV_PLAYBACK_DB_REG,
+    EV_TRIGGER_NORMAL_STOP
+};
+
+typedef struct {
+    uint32_t rec_mode;
+    int      next_stock_open_fd;
+    int      raw_mode_fds; /* 1 -> return 100 on 1st stock_open, 101 on 2nd */
+    int      stock_open_calls;
+    int      stock_close_calls;
+    int      stock_read_calls;
+    int      stock_write_calls;
+    int      stock_seek_calls;
+    int      stock_flush_calls;
+    int      stock_prepare_calls;
+    int      stock_finalize_calls;
+
+    int      dcf_alloc_calls;
+    int      dcf_open_calls;
+    int      dcf_close_calls;
+    int      dcf_read_calls;
+    int      dcf_write_calls;
+    int      dcf_seek_calls;
+    int      dcf_flush_calls;
+    int      dcf_check_size_calls;
+    int      dcf_commit_calls;
+    int      dcf_delete_cancel_calls;
+    int      dcf_release_handle_calls;
+    int      playback_db_reg_calls;
+    int      normal_stop_calls;
+
+    /* Fault injection */
+    int      fail_dcf_alloc;
+    int      fail_dcf_open;
+    int      fail_dcf_write_on_call;    /* 1-based call index to fail with error */
+    int      partial_dcf_write_on_call; /* 1-based call index to short-write */
+    uint32_t partial_dcf_write_bytes;
+    int      fail_dcf_seek_on_call;     /* 1-based call index to fail */
+
+    /* Recorded parameters */
+    uint32_t last_alloc_pri_slot;
+    uint32_t last_alloc_sec_slot;
+    uint32_t last_alloc_mode;
+    uint32_t assigned_sec_dcf_id;
+    uint32_t deleted_dcf_id;
+    uint32_t registered_dcf_id;
+    uint64_t committed_size_res;
+    int      sec_handle_sentinel;
+
+    /* Recorded slice sizes for dcf_write */
+    uint32_t dcf_write_lens[32];
+    uint32_t dcf_write_lens_count;
+
+    /* Event sequence log */
+    uint32_t log[MOCK_LOG_CAP];
+    uint32_t log_count;
+
+    /* Primary & secondary simulated file streams (buffer + virtual offset for 4 GB tests) */
+    uint8_t  pri_buf[MOCK_BUF_CAP];
+    uint64_t pri_pos;
+    uint64_t pri_max;
+
+    uint8_t  pri_proxy_buf[MOCK_BUF_CAP];
+    uint64_t pri_proxy_pos;
+    uint64_t pri_proxy_max;
+
+    uint8_t  sec_buf[MOCK_BUF_CAP];
+    uint64_t sec_pos;
+    uint64_t sec_max;
+} MockHal;
+
+static MockHal g_mock;
+
+static void mock_log(uint32_t ev) {
+    if (g_mock.log_count < MOCK_LOG_CAP) {
+        g_mock.log[g_mock.log_count++] = ev;
+    }
+}
+
+static void mock_reset(void) {
+    memset(&g_mock, 0, sizeof(g_mock));
+    g_mock.assigned_sec_dcf_id = UINT32_C(0x20001);
+    g_mock.sec_handle_sentinel = 0x5EC1;
+}
+
+static int mock_stock_prepare(void *prep_arg) {
+    (void)prep_arg;
+    g_mock.stock_prepare_calls++;
+    mock_log(EV_STOCK_PREPARE);
+    return 1;
+}
+
+static void mock_stock_finalize(void) {
+    g_mock.stock_finalize_calls++;
+    mock_log(EV_STOCK_FINALIZE);
+}
+
+static int mock_stock_open(const char *path, uint32_t mode) {
+    (void)path;
+    (void)mode;
+    g_mock.stock_open_calls++;
+    mock_log(EV_STOCK_OPEN);
+    if (g_mock.raw_mode_fds) {
+        return (g_mock.stock_open_calls == 1) ? 100 : 101;
+    }
+    return g_mock.next_stock_open_fd;
+}
+
+static int mock_stock_close(int fd) {
+    (void)fd;
+    g_mock.stock_close_calls++;
+    mock_log(EV_STOCK_CLOSE);
+    return 0;
+}
+
+static int mock_stock_read(int fd, void *buf, uint32_t len, uint32_t *out_n) {
+    g_mock.stock_read_calls++;
+    mock_log(EV_STOCK_READ);
+    uint8_t *src = (fd == 101) ? g_mock.pri_proxy_buf : g_mock.pri_buf;
+    uint64_t *pos = (fd == 101) ? &g_mock.pri_proxy_pos : &g_mock.pri_pos;
+    uint64_t maxp = (fd == 101) ? g_mock.pri_proxy_max : g_mock.pri_max;
+    uint32_t avail = (*pos < maxp) ? (uint32_t)(maxp - *pos) : 0u;
+    uint32_t n = (len < avail) ? len : avail;
+    if (*pos + n <= MOCK_BUF_CAP && n > 0u) {
+        memcpy(buf, src + *pos, n);
+    }
+    *pos += n;
+    if (out_n) *out_n = n;
+    return 0;
+}
+
+static int mock_stock_write(int fd, const void *buf, uint32_t len, uint32_t *out_n) {
+    g_mock.stock_write_calls++;
+    mock_log(EV_STOCK_WRITE);
+    uint8_t *dst = (fd == 101) ? g_mock.pri_proxy_buf : g_mock.pri_buf;
+    uint64_t *pos = (fd == 101) ? &g_mock.pri_proxy_pos : &g_mock.pri_pos;
+    uint64_t *maxp = (fd == 101) ? &g_mock.pri_proxy_max : &g_mock.pri_max;
+    if (*pos + len <= MOCK_BUF_CAP && len > 0u) {
+        memcpy(dst + *pos, buf, len);
+    }
+    *pos += len;
+    if (*pos > *maxp) *maxp = *pos;
+    if (out_n) *out_n = len;
+    return 0;
+}
+
+static int mock_stock_seek(int fd, int64_t off, uint32_t whence) {
+    g_mock.stock_seek_calls++;
+    mock_log(EV_STOCK_SEEK);
+    uint64_t *pos = (fd == 101) ? &g_mock.pri_proxy_pos : &g_mock.pri_pos;
+    uint64_t maxp = (fd == 101) ? g_mock.pri_proxy_max : g_mock.pri_max;
+    int64_t target = 0;
+    if (whence == 0u)      target = off;
+    else if (whence == 1u) target = (int64_t)(*pos) + off;
+    else if (whence == 2u) target = (int64_t)maxp + off;
+    else return -1;
+    if (target < 0) return -1;
+    *pos = (uint64_t)target;
+    return 0;
+}
+
+static int mock_stock_flush(int fd) {
+    (void)fd;
+    g_mock.stock_flush_calls++;
+    mock_log(EV_STOCK_FLUSH);
+    return 0;
+}
+
+static uint32_t mock_read_rec_mode(void) {
+    return g_mock.rec_mode;
+}
+
+static int mock_dcf_dual_allocate(uint32_t primary_slot,
+                                  uint32_t secondary_slot,
+                                  uint32_t mode,
+                                  uint32_t movie_file_type,
+                                  void *prep_arg,
+                                  uint32_t *out_secondary_id,
+                                  void **out_secondary_handle) {
+    (void)movie_file_type;
+    (void)prep_arg;
+    g_mock.dcf_alloc_calls++;
+    mock_log(EV_DCF_ALLOC);
+    g_mock.last_alloc_pri_slot = primary_slot;
+    g_mock.last_alloc_sec_slot = secondary_slot;
+    g_mock.last_alloc_mode = mode;
+    if (g_mock.fail_dcf_alloc) {
+        return -1;
+    }
+    *out_secondary_id = g_mock.assigned_sec_dcf_id;
+    *out_secondary_handle = &g_mock.sec_handle_sentinel;
+    return 0;
+}
+
+static int mock_dcf_open(void **handle_slot, uint32_t flags) {
+    (void)flags;
+    g_mock.dcf_open_calls++;
+    mock_log(EV_DCF_OPEN);
+    assert(handle_slot != NULL && *handle_slot == &g_mock.sec_handle_sentinel);
+    if (g_mock.fail_dcf_open) {
+        return -1;
+    }
+    return (int)Z8_VDC_DCF_OK;
+}
+
+static int mock_dcf_close(void *handle) {
+    g_mock.dcf_close_calls++;
+    mock_log(EV_DCF_CLOSE);
+    assert(handle == &g_mock.sec_handle_sentinel);
+    return (int)Z8_VDC_DCF_OK;
+}
+
+static int mock_dcf_read(void *handle, void *buf, uint32_t len, uint32_t *out_n) {
+    g_mock.dcf_read_calls++;
+    mock_log(EV_DCF_READ);
+    assert(handle == &g_mock.sec_handle_sentinel);
+    uint32_t avail = (g_mock.sec_pos < g_mock.sec_max) ? (uint32_t)(g_mock.sec_max - g_mock.sec_pos) : 0u;
+    uint32_t n = (len < avail) ? len : avail;
+    if (g_mock.sec_pos + n <= MOCK_BUF_CAP && n > 0u) {
+        memcpy(buf, g_mock.sec_buf + g_mock.sec_pos, n);
+    }
+    g_mock.sec_pos += n;
+    if (out_n) *out_n = n;
+    return (int)Z8_VDC_DCF_OK;
+}
+
+static int mock_dcf_write(void *handle, const void *buf, uint32_t len, uint32_t *out_n) {
+    g_mock.dcf_write_calls++;
+    mock_log(EV_DCF_WRITE);
+    assert(handle == &g_mock.sec_handle_sentinel);
+    if (g_mock.dcf_write_lens_count < 32u) {
+        g_mock.dcf_write_lens[g_mock.dcf_write_lens_count++] = len;
+    }
+    if (g_mock.fail_dcf_write_on_call > 0 &&
+        g_mock.dcf_write_calls == g_mock.fail_dcf_write_on_call) {
+        if (out_n) *out_n = 0u;
+        return 0x043200FF; /* non-DCF_OK error */
+    }
+    if (g_mock.partial_dcf_write_on_call > 0 &&
+        g_mock.dcf_write_calls == g_mock.partial_dcf_write_on_call) {
+        uint32_t w = (g_mock.partial_dcf_write_bytes < len) ? g_mock.partial_dcf_write_bytes : 0u;
+        if (g_mock.sec_pos + w <= MOCK_BUF_CAP && w > 0u) {
+            memcpy(g_mock.sec_buf + g_mock.sec_pos, buf, w);
+        }
+        g_mock.sec_pos += w;
+        if (g_mock.sec_pos > g_mock.sec_max) g_mock.sec_max = g_mock.sec_pos;
+        if (out_n) *out_n = w;
+        return (int)Z8_VDC_DCF_OK;
+    }
+    if (g_mock.sec_pos + len <= MOCK_BUF_CAP && len > 0u) {
+        memcpy(g_mock.sec_buf + g_mock.sec_pos, buf, len);
+    }
+    g_mock.sec_pos += len;
+    if (g_mock.sec_pos > g_mock.sec_max) g_mock.sec_max = g_mock.sec_pos;
+    if (out_n) *out_n = len;
+    return (int)Z8_VDC_DCF_OK;
+}
+
+static int mock_dcf_seek(void *handle, int64_t off, uint32_t whence, int64_t *out_pos) {
+    g_mock.dcf_seek_calls++;
+    mock_log(EV_DCF_SEEK);
+    assert(handle == &g_mock.sec_handle_sentinel);
+    if (g_mock.fail_dcf_seek_on_call > 0 &&
+        g_mock.dcf_seek_calls == g_mock.fail_dcf_seek_on_call) {
+        return -1;
+    }
+    int64_t target = 0;
+    if (whence == 0u)      target = off;
+    else if (whence == 1u) target = (int64_t)g_mock.sec_pos + off;
+    else if (whence == 2u) target = (int64_t)g_mock.sec_max + off;
+    else return -1;
+    if (target < 0) return -1;
+    g_mock.sec_pos = (uint64_t)target;
+    if (out_pos) *out_pos = target;
+    return 0;
+}
+
+static int mock_dcf_flush(void *handle) {
+    g_mock.dcf_flush_calls++;
+    mock_log(EV_DCF_FLUSH);
+    assert(handle == &g_mock.sec_handle_sentinel);
+    return (int)Z8_VDC_DCF_OK;
+}
+
+static uint64_t mock_dcf_check_size(void *handle) {
+    g_mock.dcf_check_size_calls++;
+    mock_log(EV_DCF_CHECK_SIZE);
+    assert(handle == &g_mock.sec_handle_sentinel);
+    return g_mock.sec_max;
+}
+
+static int mock_dcf_commit(uint64_t size_res) {
+    g_mock.dcf_commit_calls++;
+    mock_log(EV_DCF_COMMIT);
+    g_mock.committed_size_res = size_res;
+    return 0;
+}
+
+static void mock_dcf_delete_cancel(uint32_t dcf_id) {
+    g_mock.dcf_delete_cancel_calls++;
+    mock_log(EV_DCF_DELETE_CANCEL);
+    g_mock.deleted_dcf_id = dcf_id;
+}
+
+static void mock_dcf_release_handle(void *handle) {
+    g_mock.dcf_release_handle_calls++;
+    mock_log(EV_DCF_RELEASE_HANDLE);
+    assert(handle == &g_mock.sec_handle_sentinel);
+}
+
+static int mock_playback_db_register(uint32_t dcf_id, const void *date_time_6b) {
+    (void)date_time_6b;
+    g_mock.playback_db_reg_calls++;
+    mock_log(EV_PLAYBACK_DB_REG);
+    g_mock.registered_dcf_id = dcf_id;
+    return 0;
+}
+
+static void mock_trigger_normal_stop(void) {
+    g_mock.normal_stop_calls++;
+    mock_log(EV_TRIGGER_NORMAL_STOP);
+}
+
+static const Z8VdcOps g_mock_ops = {
+    .stock_prepare        = mock_stock_prepare,
+    .stock_finalize       = mock_stock_finalize,
+    .stock_open           = mock_stock_open,
+    .stock_close          = mock_stock_close,
+    .stock_read           = mock_stock_read,
+    .stock_write          = mock_stock_write,
+    .stock_seek           = mock_stock_seek,
+    .stock_flush          = mock_stock_flush,
+    .read_rec_mode        = mock_read_rec_mode,
+    .dcf_dual_allocate    = mock_dcf_dual_allocate,
+    .dcf_open             = mock_dcf_open,
+    .dcf_close            = mock_dcf_close,
+    .dcf_read             = mock_dcf_read,
+    .dcf_write            = mock_dcf_write,
+    .dcf_seek             = mock_dcf_seek,
+    .dcf_flush            = mock_dcf_flush,
+    .dcf_check_size       = mock_dcf_check_size,
+    .dcf_commit           = mock_dcf_commit,
+    .dcf_delete_cancel    = mock_dcf_delete_cancel,
+    .dcf_release_handle   = mock_dcf_release_handle,
+    .playback_db_register = mock_playback_db_register,
+    .trigger_normal_stop  = mock_trigger_normal_stop
+};
+
+static int find_event_index(uint32_t ev) {
+    for (uint32_t i = 0; i < g_mock.log_count; ++i) {
+        if (g_mock.log[i] == ev) return (int)i;
+    }
+    return -1;
+}
+
+static void fill_pattern(uint8_t *buf, uint32_t len, uint8_t seed) {
+    for (uint32_t i = 0; i < len; ++i) {
+        buf[i] = (uint8_t)((seed + (i * 31u) + (i >> 8)) & 0xFFu);
+    }
+}
+
+static void test_engine_m0_passthrough(void) {
+    mock_reset();
+    Z8VideoDualState st;
+    memset(&st, 0, sizeof(st));
+    st.magic = Z8_VDC_MAGIC;
+    st.version = Z8_VDC_VERSION;
+    st.raw_proxy_mode = Z8_VDC_PROXY_PRIMARY;
+    st.std_video_mode = Z8_VDC_STD_PRIMARY;
+
+    Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, 1u, Z8_VDC_CARD_READY, 1u);
+    uint32_t file_count = 1u;
+    assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 3u, &ci, &file_count) == 1);
+    assert(st.session.active == 0u);
+    assert(g_mock.stock_prepare_calls == 1);
+    assert(g_mock.dcf_alloc_calls == 0);
+
+    int fd = z8_vdc_open_impl(&st, &g_mock_ops, "DSC_0001.MOV", 1u);
+    assert(fd == 0);
+
+    uint8_t payload[64];
+    fill_pattern(payload, sizeof(payload), 0x11u);
+    uint32_t out_n = 0u;
+    assert(z8_vdc_write_impl(&st, &g_mock_ops, fd, payload, sizeof(payload), &out_n) == 0);
+    assert(out_n == sizeof(payload));
+    assert(z8_vdc_seek_impl(&st, &g_mock_ops, fd, 0, 0u) == 0);
+
+    uint8_t rbuf[64];
+    assert(z8_vdc_read_impl(&st, &g_mock_ops, fd, rbuf, sizeof(rbuf), &out_n) == 0);
+    assert(out_n == sizeof(payload));
+    assert(memcmp(rbuf, payload, sizeof(payload)) == 0);
+
+    assert(z8_vdc_flush_impl(&st, &g_mock_ops, fd) == 0);
+    assert(z8_vdc_close_impl(&st, &g_mock_ops, fd) == 0);
+
+    uint8_t dt[6] = { 26, 12, 26, 12, 0, 0 };
+    z8_vdc_finalize_impl(&st, &g_mock_ops, dt);
+
+    assert(g_mock.stock_open_calls == 1);
+    assert(g_mock.stock_write_calls == 1);
+    assert(g_mock.stock_seek_calls == 1);
+    assert(g_mock.stock_read_calls == 1);
+    assert(g_mock.stock_flush_calls == 1);
+    assert(g_mock.stock_close_calls == 1);
+    assert(g_mock.stock_finalize_calls == 1);
+    assert(g_mock.dcf_open_calls == 0);
+    assert(g_mock.dcf_write_calls == 0);
+    assert(g_mock.playback_db_reg_calls == 0);
+}
+
+static void test_engine_m1_std_both_happy_path(void) {
+    mock_reset();
+    Z8VideoDualState st;
+    memset(&st, 0, sizeof(st));
+    st.magic = Z8_VDC_MAGIC;
+    st.version = Z8_VDC_VERSION;
+    st.std_video_mode = Z8_VDC_STD_BOTH;
+
+    Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, 1u, Z8_VDC_CARD_READY, 1u);
+    uint32_t file_count = 1u;
+    assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 3u, &ci, &file_count) == 1);
+    assert(st.session.active == 1u);
+    assert(st.session.mode == Z8_VDC_M1_STD_BOTH);
+    assert(g_mock.dcf_alloc_calls == 1);
+    assert(g_mock.stock_prepare_calls == 0);
+
+    int fd = z8_vdc_open_impl(&st, &g_mock_ops, "DSC_0002.MOV", 1u);
+    assert(fd == 0);
+    assert(g_mock.stock_open_calls == 1);
+    assert(g_mock.dcf_open_calls == 1);
+
+    uint8_t header[128], body[256], patch[16], tail[64];
+    fill_pattern(header, sizeof(header), 0x20u);
+    fill_pattern(body, sizeof(body), 0x40u);
+    fill_pattern(patch, sizeof(patch), 0xA5u);
+    fill_pattern(tail, sizeof(tail), 0x77u);
+
+    uint32_t out_n = 0u;
+    assert(z8_vdc_write_impl(&st, &g_mock_ops, fd, header, sizeof(header), &out_n) == 0);
+    assert(out_n == sizeof(header));
+    assert(z8_vdc_write_impl(&st, &g_mock_ops, fd, body, sizeof(body), &out_n) == 0);
+    assert(out_n == sizeof(body));
+
+    /* Test SEEK_SET, SEEK_CUR, SEEK_END */
+    assert(z8_vdc_seek_impl(&st, &g_mock_ops, fd, 16, 0u) == 0);
+    assert(st.session.sec_cur_pos == 16u);
+    assert(z8_vdc_write_impl(&st, &g_mock_ops, fd, patch, sizeof(patch), &out_n) == 0);
+    assert(z8_vdc_seek_impl(&st, &g_mock_ops, fd, -16, 1u) == 0);
+    assert(st.session.sec_cur_pos == 16u);
+
+    /* Read comes from primary only (no double-read) */
+    uint8_t rbuf[16];
+    assert(z8_vdc_read_impl(&st, &g_mock_ops, fd, rbuf, sizeof(rbuf), &out_n) == 0);
+    assert(out_n == sizeof(rbuf));
+    assert(memcmp(rbuf, patch, sizeof(rbuf)) == 0);
+    assert(g_mock.dcf_read_calls == 0);
+
+    assert(z8_vdc_seek_impl(&st, &g_mock_ops, fd, 0, 2u) == 0);
+    assert(st.session.sec_cur_pos == sizeof(header) + sizeof(body));
+    assert(z8_vdc_write_impl(&st, &g_mock_ops, fd, tail, sizeof(tail), &out_n) == 0);
+
+    assert(z8_vdc_flush_impl(&st, &g_mock_ops, fd) == 0);
+    assert(z8_vdc_close_impl(&st, &g_mock_ops, fd) == 0);
+
+    uint64_t expected_len = sizeof(header) + sizeof(body) + sizeof(tail);
+    assert(g_mock.pri_max == expected_len);
+    assert(g_mock.sec_max == expected_len);
+    assert(memcmp(g_mock.pri_buf, g_mock.sec_buf, (size_t)expected_len) == 0);
+
+    uint8_t dt[6] = { 26, 12, 26, 12, 1, 2 };
+    z8_vdc_finalize_impl(&st, &g_mock_ops, dt);
+
+    assert(g_mock.dcf_check_size_calls == 1);
+    assert(g_mock.dcf_commit_calls == 1);
+    assert(g_mock.committed_size_res == expected_len);
+    assert(g_mock.dcf_release_handle_calls == 1);
+    assert(g_mock.playback_db_reg_calls == 1);
+    assert(g_mock.registered_dcf_id == g_mock.assigned_sec_dcf_id);
+    assert(g_mock.stock_finalize_calls == 1);
+    assert(find_event_index(EV_PLAYBACK_DB_REG) >= 0);
+    assert(find_event_index(EV_STOCK_FINALIZE) >= 0);
+    assert(find_event_index(EV_PLAYBACK_DB_REG) < find_event_index(EV_STOCK_FINALIZE));
+    assert(st.diag_sessions_ok == 1u);
+    assert(st.session.active == 0u);
+}
+
+static void test_engine_m2_proxy_secondary_only(void) {
+    mock_reset();
+    g_mock.raw_mode_fds = 1;
+    Z8VideoDualState st;
+    memset(&st, 0, sizeof(st));
+    st.magic = Z8_VDC_MAGIC;
+    st.version = Z8_VDC_VERSION;
+    st.raw_proxy_mode = Z8_VDC_PROXY_SECONDARY;
+
+    Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, 1u, Z8_VDC_CARD_READY, 1u);
+    uint32_t file_count = 1u;
+    assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 6u, &ci, &file_count) == 1);
+    assert(st.session.mode == Z8_VDC_M2_PROXY_SUB_ONLY);
+
+    /* Open Main RAW (fd = 100) then Proxy (fd = 101) */
+    int fd_raw = z8_vdc_open_impl(&st, &g_mock_ops, "DSC_0003.NEV", 1u);
+    assert(fd_raw == 100);
+    assert(g_mock.stock_open_calls == 1);
+    assert(g_mock.dcf_open_calls == 0);
+
+    int fd_proxy = z8_vdc_open_impl(&st, &g_mock_ops, "DSC_0003.MP4", 1u);
+    assert(fd_proxy == 101);
+    assert(g_mock.stock_open_calls == 1); /* Proxy NOT opened on primary */
+    assert(g_mock.dcf_open_calls == 1);
+
+    /* Write RAW to fd = 100 -> primary only */
+    static uint8_t raw_data[4096];
+    static uint8_t proxy_data[600u * 1024u];
+    fill_pattern(raw_data, sizeof(raw_data), 0x33u);
+    fill_pattern(proxy_data, sizeof(proxy_data), 0x88u);
+
+    uint32_t out_n = 0u;
+    assert(z8_vdc_write_impl(&st, &g_mock_ops, fd_raw, raw_data, sizeof(raw_data), &out_n) == 0);
+    assert(out_n == sizeof(raw_data));
+    assert(g_mock.stock_write_calls == 1);
+    assert(g_mock.dcf_write_calls == 0);
+
+    /* Write 600 KiB proxy to fd = 101 -> secondary only, 256+256+88 KiB slices */
+    assert(z8_vdc_write_impl(&st, &g_mock_ops, fd_proxy, proxy_data, sizeof(proxy_data), &out_n) == 0);
+    assert(out_n == sizeof(proxy_data));
+    assert(g_mock.stock_write_calls == 1); /* Still 1: no primary proxy writes */
+    assert(g_mock.dcf_write_calls == 3);
+    assert(g_mock.dcf_write_lens[0] == 262144u);
+    assert(g_mock.dcf_write_lens[1] == 262144u);
+    assert(g_mock.dcf_write_lens[2] == 600u * 1024u - 524288u);
+
+    /* Seek and read on fd = 101 hit secondary DCF only */
+    assert(z8_vdc_seek_impl(&st, &g_mock_ops, fd_proxy, 0, 0u) == 0);
+    assert(g_mock.stock_seek_calls == 0);
+    assert(g_mock.dcf_seek_calls == 1);
+
+    uint8_t check[32];
+    assert(z8_vdc_read_impl(&st, &g_mock_ops, fd_proxy, check, sizeof(check), &out_n) == 0);
+    assert(out_n == sizeof(check));
+    assert(memcmp(check, proxy_data, sizeof(check)) == 0);
+    assert(g_mock.stock_read_calls == 0);
+    assert(g_mock.dcf_read_calls == 1);
+
+    assert(z8_vdc_flush_impl(&st, &g_mock_ops, fd_raw) == 0);
+    assert(z8_vdc_flush_impl(&st, &g_mock_ops, fd_proxy) == 0);
+    assert(z8_vdc_close_impl(&st, &g_mock_ops, fd_raw) == 0);
+    assert(z8_vdc_close_impl(&st, &g_mock_ops, fd_proxy) == 0);
+    assert(g_mock.stock_flush_calls == 1);
+    assert(g_mock.dcf_flush_calls == 1);
+    assert(g_mock.stock_close_calls == 1);
+    assert(g_mock.dcf_close_calls == 1);
+
+    assert(memcmp(g_mock.pri_buf, raw_data, sizeof(raw_data)) == 0);
+    assert(memcmp(g_mock.sec_buf, proxy_data, sizeof(proxy_data)) == 0);
+
+    uint8_t dt[6] = { 26, 12, 26, 12, 2, 0 };
+    z8_vdc_finalize_impl(&st, &g_mock_ops, dt);
+    assert(g_mock.playback_db_reg_calls == 1);
+    assert(find_event_index(EV_PLAYBACK_DB_REG) < find_event_index(EV_STOCK_FINALIZE));
+}
+
+static void test_engine_m3_proxy_both_chunking_and_slice_error(void) {
+    static uint8_t big_proxy[600u * 1024u];
+    uint8_t small_proxy[17];
+    fill_pattern(big_proxy, sizeof(big_proxy), 0x51u);
+    fill_pattern(small_proxy, sizeof(small_proxy), 0xC3u);
+
+    /* Subtest A: Happy chunking (600 KiB -> 256+256+88 KiB, plus 17 B) */
+    {
+        mock_reset();
+        g_mock.raw_mode_fds = 1;
+        Z8VideoDualState st;
+        memset(&st, 0, sizeof(st));
+        st.magic = Z8_VDC_MAGIC;
+        st.version = Z8_VDC_VERSION;
+        st.raw_proxy_mode = Z8_VDC_PROXY_BOTH;
+
+        Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, 1u, Z8_VDC_CARD_READY, 1u);
+        uint32_t fc = 1u;
+        assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 6u, &ci, &fc) == 1);
+        assert(st.session.mode == Z8_VDC_M3_PROXY_BOTH);
+
+        int fd_raw = z8_vdc_open_impl(&st, &g_mock_ops, "DSC_0004.NEV", 1u);
+        int fd_proxy = z8_vdc_open_impl(&st, &g_mock_ops, "DSC_0004.MP4", 1u);
+        assert(fd_raw == 100 && fd_proxy == 101);
+        assert(g_mock.stock_open_calls == 2);
+        assert(g_mock.dcf_open_calls == 1);
+
+        uint32_t out_n = 0u;
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd_proxy, big_proxy, sizeof(big_proxy), &out_n) == 0);
+        assert(out_n == sizeof(big_proxy));
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd_proxy, small_proxy, sizeof(small_proxy), &out_n) == 0);
+        assert(out_n == sizeof(small_proxy));
+
+        assert(g_mock.dcf_write_calls == 4);
+        assert(g_mock.dcf_write_lens[0] == 262144u);
+        assert(g_mock.dcf_write_lens[1] == 262144u);
+        assert(g_mock.dcf_write_lens[2] == 600u * 1024u - 524288u);
+        assert(g_mock.dcf_write_lens[3] == 17u);
+
+        uint64_t total = sizeof(big_proxy) + sizeof(small_proxy);
+        assert(g_mock.pri_proxy_max == total);
+        assert(g_mock.sec_max == total);
+        assert(memcmp(g_mock.pri_proxy_buf, g_mock.sec_buf, (size_t)total) == 0);
+
+        assert(z8_vdc_close_impl(&st, &g_mock_ops, fd_raw) == 0);
+        assert(z8_vdc_close_impl(&st, &g_mock_ops, fd_proxy) == 0);
+        z8_vdc_finalize_impl(&st, &g_mock_ops, NULL);
+        assert(g_mock.playback_db_reg_calls == 1);
+    }
+
+    /* Subtest B: Error on slice 2 aborts slice 3 immediately */
+    {
+        mock_reset();
+        g_mock.raw_mode_fds = 1;
+        g_mock.fail_dcf_write_on_call = 2;
+        Z8VideoDualState st;
+        memset(&st, 0, sizeof(st));
+        st.magic = Z8_VDC_MAGIC;
+        st.version = Z8_VDC_VERSION;
+        st.raw_proxy_mode = Z8_VDC_PROXY_BOTH;
+
+        Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, 1u, Z8_VDC_CARD_READY, 1u);
+        uint32_t fc = 1u;
+        assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 6u, &ci, &fc) == 1);
+        assert(z8_vdc_open_impl(&st, &g_mock_ops, "R.NEV", 1u) == 100);
+        assert(z8_vdc_open_impl(&st, &g_mock_ops, "P.MP4", 1u) == 101);
+
+        uint32_t out_n = 0u;
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, 101, big_proxy, sizeof(big_proxy), &out_n) == -1);
+        assert(g_mock.dcf_write_calls == 2); /* Slice 3 NOT attempted */
+        assert(st.session.secondary_failed == 1u);
+    }
+
+    /* Subtest C: Partial write (out_n < slice) on slice 2 aborts slice 3 immediately */
+    {
+        mock_reset();
+        g_mock.raw_mode_fds = 1;
+        g_mock.partial_dcf_write_on_call = 2;
+        g_mock.partial_dcf_write_bytes = 4096u;
+        Z8VideoDualState st;
+        memset(&st, 0, sizeof(st));
+        st.magic = Z8_VDC_MAGIC;
+        st.version = Z8_VDC_VERSION;
+        st.raw_proxy_mode = Z8_VDC_PROXY_BOTH;
+
+        Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, 1u, Z8_VDC_CARD_READY, 1u);
+        uint32_t fc = 1u;
+        assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 6u, &ci, &fc) == 1);
+        assert(z8_vdc_open_impl(&st, &g_mock_ops, "R.NEV", 1u) == 100);
+        assert(z8_vdc_open_impl(&st, &g_mock_ops, "P.MP4", 1u) == 101);
+
+        uint32_t out_n = 0u;
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, 101, big_proxy, sizeof(big_proxy), &out_n) == -1);
+        assert(g_mock.dcf_write_calls == 2); /* Slice 3 NOT attempted */
+        assert(st.session.secondary_failed == 1u);
+        assert(st.session.sec_bytes_written == 262144u + 4096u);
+    }
+}
+
+static void test_engine_m4_proxy_off_null_sink(void) {
+    mock_reset();
+    g_mock.raw_mode_fds = 1;
+    Z8VideoDualState st;
+    memset(&st, 0, sizeof(st));
+    st.magic = Z8_VDC_MAGIC;
+    st.version = Z8_VDC_VERSION;
+    st.raw_proxy_mode = Z8_VDC_PROXY_OFF;
+
+    Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, 1u, Z8_VDC_CARD_ABSENT, 0u);
+    uint32_t fc = 1u;
+    assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 5u, &ci, &fc) == 1);
+    assert(st.session.mode == Z8_VDC_M4_PROXY_OFF);
+    assert(st.session.virtual_null_fd == 1u);
+    assert(g_mock.stock_prepare_calls == 1);
+    assert(g_mock.dcf_alloc_calls == 0);
+
+    int fd_raw = z8_vdc_open_impl(&st, &g_mock_ops, "DSC_0005.MOV", 1u);
+    assert(fd_raw == 100);
+    assert(g_mock.stock_open_calls == 1);
+
+    int fd_proxy = z8_vdc_open_impl(&st, &g_mock_ops, "DSC_0005.MP4", 1u);
+    assert(fd_proxy == 101);
+    assert(g_mock.stock_open_calls == 1); /* No stock call for proxy */
+    assert(g_mock.dcf_open_calls == 0);
+
+    uint8_t raw_buf[128], proxy_buf[256], rbuf[32];
+    fill_pattern(raw_buf, sizeof(raw_buf), 0x19u);
+    fill_pattern(proxy_buf, sizeof(proxy_buf), 0x72u);
+
+    uint32_t out_n = 0u;
+    /* Main RAW writes to primary normally */
+    assert(z8_vdc_write_impl(&st, &g_mock_ops, fd_raw, raw_buf, sizeof(raw_buf), &out_n) == 0);
+    assert(out_n == sizeof(raw_buf));
+    assert(g_mock.stock_write_calls == 1);
+
+    /* Proxy null sink: write, seek, read, flush, close succeed with 0 stock/DCF calls */
+    assert(z8_vdc_write_impl(&st, &g_mock_ops, fd_proxy, proxy_buf, sizeof(proxy_buf), &out_n) == 0);
+    assert(out_n == sizeof(proxy_buf));
+    assert(z8_vdc_seek_impl(&st, &g_mock_ops, fd_proxy, 0, 0u) == 0);
+    out_n = 99u;
+    assert(z8_vdc_read_impl(&st, &g_mock_ops, fd_proxy, rbuf, sizeof(rbuf), &out_n) == 0);
+    assert(out_n == 0u);
+    assert(z8_vdc_flush_impl(&st, &g_mock_ops, fd_proxy) == 0);
+    assert(z8_vdc_close_impl(&st, &g_mock_ops, fd_proxy) == 0);
+
+    assert(g_mock.stock_write_calls == 1);
+    assert(g_mock.stock_seek_calls == 0);
+    assert(g_mock.stock_read_calls == 0);
+    assert(g_mock.stock_flush_calls == 0);
+    assert(g_mock.stock_close_calls == 0);
+    assert(g_mock.dcf_write_calls == 0);
+    assert(g_mock.dcf_close_calls == 0);
+
+    assert(z8_vdc_flush_impl(&st, &g_mock_ops, fd_raw) == 0);
+    assert(z8_vdc_close_impl(&st, &g_mock_ops, fd_raw) == 0);
+    assert(memcmp(g_mock.pri_buf, raw_buf, sizeof(raw_buf)) == 0);
+
+    z8_vdc_finalize_impl(&st, &g_mock_ops, NULL);
+    assert(g_mock.stock_finalize_calls == 1);
+    assert(g_mock.playback_db_reg_calls == 0);
+    assert(g_mock.dcf_delete_cancel_calls == 0);
+}
+
+static void test_engine_write_error_and_partial_cleanup(void) {
+    uint8_t blk[128];
+    fill_pattern(blk, sizeof(blk), 0x61u);
+
+    /* Case 1: Secondary write error mid-recording */
+    {
+        mock_reset();
+        g_mock.fail_dcf_write_on_call = 2;
+        Z8VideoDualState st;
+        memset(&st, 0, sizeof(st));
+        st.magic = Z8_VDC_MAGIC;
+        st.version = Z8_VDC_VERSION;
+        st.std_video_mode = Z8_VDC_STD_BOTH;
+        Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, 1u, Z8_VDC_CARD_READY, 1u);
+        uint32_t fc = 1u;
+        assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 3u, &ci, &fc) == 1);
+        int fd = z8_vdc_open_impl(&st, &g_mock_ops, "M1.MOV", 1u);
+        assert(fd == 0);
+
+        uint32_t out_n = 0u;
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd, blk, sizeof(blk), &out_n) == 0);
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd, blk, sizeof(blk), &out_n) == -1);
+        assert(st.session.secondary_failed == 1u);
+
+        /* vdc_close still flushes and closes healthy primary */
+        assert(z8_vdc_close_impl(&st, &g_mock_ops, fd) == -1);
+        assert(g_mock.stock_flush_calls == 1);
+        assert(g_mock.stock_close_calls == 1);
+        assert(g_mock.dcf_close_calls == 1);
+
+        z8_vdc_finalize_impl(&st, &g_mock_ops, NULL);
+        assert(g_mock.dcf_release_handle_calls == 1);
+        assert(g_mock.dcf_commit_calls == 0);
+        assert(g_mock.playback_db_reg_calls == 0);
+        assert(g_mock.dcf_delete_cancel_calls == 0);
+        assert(g_mock.stock_finalize_calls == 1);
+    }
+
+    /* Case 2: Secondary partial write (written < len) mid-recording */
+    {
+        mock_reset();
+        g_mock.partial_dcf_write_on_call = 2;
+        g_mock.partial_dcf_write_bytes = 32u;
+        Z8VideoDualState st;
+        memset(&st, 0, sizeof(st));
+        st.magic = Z8_VDC_MAGIC;
+        st.version = Z8_VDC_VERSION;
+        st.std_video_mode = Z8_VDC_STD_BOTH;
+        Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, 1u, Z8_VDC_CARD_READY, 1u);
+        uint32_t fc = 1u;
+        assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 3u, &ci, &fc) == 1);
+        int fd = z8_vdc_open_impl(&st, &g_mock_ops, "M1.MOV", 1u);
+        uint32_t out_n = 0u;
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd, blk, sizeof(blk), &out_n) == 0);
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd, blk, sizeof(blk), &out_n) == -1);
+        assert(st.session.secondary_failed == 1u);
+        assert(z8_vdc_close_impl(&st, &g_mock_ops, fd) == -1);
+        assert(g_mock.stock_flush_calls == 1);
+        assert(g_mock.stock_close_calls == 1);
+        z8_vdc_finalize_impl(&st, &g_mock_ops, NULL);
+        assert(g_mock.dcf_release_handle_calls == 1);
+        assert(g_mock.playback_db_reg_calls == 0);
+        assert(g_mock.stock_finalize_calls == 1);
+    }
+
+    /* Case 3: Secondary seek failure mid-recording */
+    {
+        mock_reset();
+        g_mock.fail_dcf_seek_on_call = 1;
+        Z8VideoDualState st;
+        memset(&st, 0, sizeof(st));
+        st.magic = Z8_VDC_MAGIC;
+        st.version = Z8_VDC_VERSION;
+        st.std_video_mode = Z8_VDC_STD_BOTH;
+        Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, 1u, Z8_VDC_CARD_READY, 1u);
+        uint32_t fc = 1u;
+        assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 3u, &ci, &fc) == 1);
+        int fd = z8_vdc_open_impl(&st, &g_mock_ops, "M1.MOV", 1u);
+        uint32_t out_n = 0u;
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd, blk, sizeof(blk), &out_n) == 0);
+        assert(z8_vdc_seek_impl(&st, &g_mock_ops, fd, 0, 0u) == -1);
+        assert(st.session.secondary_failed == 1u);
+        assert(z8_vdc_close_impl(&st, &g_mock_ops, fd) == -1);
+        assert(g_mock.stock_flush_calls == 1);
+        assert(g_mock.stock_close_calls == 1);
+        z8_vdc_finalize_impl(&st, &g_mock_ops, NULL);
+        assert(g_mock.dcf_release_handle_calls == 1);
+        assert(g_mock.playback_db_reg_calls == 0);
+        assert(g_mock.stock_finalize_calls == 1);
+    }
+
+    /* Case 4: Secondary fails at open -> closes primary, finalize calls dcf_delete_cancel */
+    {
+        mock_reset();
+        g_mock.fail_dcf_open = 1;
+        Z8VideoDualState st;
+        memset(&st, 0, sizeof(st));
+        st.magic = Z8_VDC_MAGIC;
+        st.version = Z8_VDC_VERSION;
+        st.std_video_mode = Z8_VDC_STD_BOTH;
+        Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, 1u, Z8_VDC_CARD_READY, 1u);
+        uint32_t fc = 1u;
+        assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 3u, &ci, &fc) == 1);
+        assert(z8_vdc_open_impl(&st, &g_mock_ops, "M1.MOV", 1u) == -1);
+        assert(g_mock.stock_close_calls == 1);
+        assert(st.session.secondary_failed == 1u);
+
+        z8_vdc_finalize_impl(&st, &g_mock_ops, NULL);
+        assert(g_mock.dcf_delete_cancel_calls == 1);
+        assert(g_mock.deleted_dcf_id == g_mock.assigned_sec_dcf_id);
+        assert(g_mock.playback_db_reg_calls == 0);
+        assert(g_mock.stock_finalize_calls == 1);
+    }
+
+    /* Case 5: Secondary opened & closed with 0 bytes written -> finalize calls dcf_delete_cancel */
+    {
+        mock_reset();
+        Z8VideoDualState st;
+        memset(&st, 0, sizeof(st));
+        st.magic = Z8_VDC_MAGIC;
+        st.version = Z8_VDC_VERSION;
+        st.std_video_mode = Z8_VDC_STD_BOTH;
+        Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, 1u, Z8_VDC_CARD_READY, 1u);
+        uint32_t fc = 1u;
+        assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 3u, &ci, &fc) == 1);
+        int fd = z8_vdc_open_impl(&st, &g_mock_ops, "M1.MOV", 1u);
+        assert(fd == 0);
+        assert(z8_vdc_close_impl(&st, &g_mock_ops, fd) == 0);
+
+        z8_vdc_finalize_impl(&st, &g_mock_ops, NULL);
+        assert(g_mock.dcf_delete_cancel_calls == 1);
+        assert(g_mock.deleted_dcf_id == g_mock.assigned_sec_dcf_id);
+        assert(g_mock.playback_db_reg_calls == 0);
+        assert(g_mock.stock_finalize_calls == 1);
+    }
+}
+
+static void test_engine_fat32_4gb_stop_both_orientations(void) {
+    struct {
+        uint32_t pri_exfat;
+        uint32_t sec_exfat;
+    } orientations[] = {
+        { 1u, 0u }, /* primary exFAT, secondary FAT32 */
+        { 0u, 1u }  /* primary FAT32, secondary exFAT (Review Focus #1) */
+    };
+
+    static uint8_t chunk[4096];
+    fill_pattern(chunk, sizeof(chunk), 0x42u);
+
+    for (size_t i = 0; i < 2u; ++i) {
+        mock_reset();
+        Z8VideoDualState st;
+        memset(&st, 0, sizeof(st));
+        st.magic = Z8_VDC_MAGIC;
+        st.version = Z8_VDC_VERSION;
+        st.std_video_mode = Z8_VDC_STD_BOTH;
+
+        Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, orientations[i].pri_exfat,
+                                      Z8_VDC_CARD_READY, orientations[i].sec_exfat);
+        uint32_t file_count = 8u;
+        assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 3u, &ci, &file_count) == 1);
+        assert(file_count == 1u); /* Stock 8-segment split suppressed */
+        assert(st.session.need_4gb_stop == 1u);
+        assert(st.session.suppress_split == 1u);
+
+        int fd = z8_vdc_open_impl(&st, &g_mock_ops, "FAT32.MOV", 1u);
+        assert(fd == 0);
+
+        /* Seek to 0xFEFFF000 (4096 B below 4 GB safe limit) */
+        assert(z8_vdc_seek_impl(&st, &g_mock_ops, fd, (int64_t)UINT64_C(0xFEFFF000), 0u) == 0);
+
+        /* Write 4095 B -> reaches 0xFEFFFFFF -> still below threshold */
+        uint32_t out_n = 0u;
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd, chunk, 4095u, &out_n) == 0);
+        assert(out_n == 4095u);
+        assert(st.session.sec_max_pos == UINT64_C(0xFEFFFFFF));
+        assert(g_mock.normal_stop_calls == 0);
+
+        /* Write 1 B -> hits 0xFF000000 -> triggers normal stop ONCE, returns 0 */
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd, chunk, 1u, &out_n) == 0);
+        assert(out_n == 1u);
+        assert(st.session.sec_max_pos == Z8_VDC_4GB_SAFE_LIMIT);
+        assert(st.session.stop_4gb_triggered == 1u);
+        assert(g_mock.normal_stop_calls == 1);
+        assert(st.diag_4gb_stops == 1u);
+
+        /* Additional write past 0xFF000000 does not re-trigger */
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd, chunk, 4096u, &out_n) == 0);
+        assert(g_mock.normal_stop_calls == 1);
+
+        /* Seek back to 0 to write moov atom -> succeeds and does not re-trigger */
+        assert(z8_vdc_seek_impl(&st, &g_mock_ops, fd, 0, 0u) == 0);
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd, chunk, 512u, &out_n) == 0);
+        assert(g_mock.normal_stop_calls == 1);
+
+        assert(z8_vdc_flush_impl(&st, &g_mock_ops, fd) == 0);
+        assert(z8_vdc_close_impl(&st, &g_mock_ops, fd) == 0);
+        z8_vdc_finalize_impl(&st, &g_mock_ops, NULL);
+        assert(g_mock.playback_db_reg_calls == 1);
+        assert(find_event_index(EV_PLAYBACK_DB_REG) < find_event_index(EV_STOCK_FINALIZE));
+    }
+}
+
+static void test_engine_timelapse_and_stale_state_reset(void) {
+    /* Review Focus #2: Time-lapse forces M0 even with locked FAT32 secondary */
+    {
+        mock_reset();
+        g_mock.rec_mode = 1u;
+        Z8VideoDualState st;
+        memset(&st, 0, sizeof(st));
+        st.magic = Z8_VDC_MAGIC;
+        st.version = Z8_VDC_VERSION;
+        st.std_video_mode = Z8_VDC_STD_BOTH;
+
+        Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, 1u, 2u /* locked */, 0u);
+        uint32_t fc = 8u;
+        assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 3u, &ci, &fc) == 1);
+        assert(st.session.active == 0u);
+        assert(st.session.mode == Z8_VDC_M0_PASSTHROUGH);
+        assert(fc == 8u); /* Untouched */
+        assert(g_mock.stock_prepare_calls == 1);
+        assert(g_mock.dcf_alloc_calls == 0);
+        assert(st.diag_blocked_starts == 0u);
+    }
+
+    /* Normal recording with locked secondary blocks start */
+    {
+        mock_reset();
+        g_mock.rec_mode = 0u;
+        Z8VideoDualState st;
+        memset(&st, 0, sizeof(st));
+        st.magic = Z8_VDC_MAGIC;
+        st.version = Z8_VDC_VERSION;
+        st.std_video_mode = Z8_VDC_STD_BOTH;
+
+        Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, 1u, 2u /* locked */, 1u);
+        uint32_t fc = 1u;
+        assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 3u, &ci, &fc) == 0);
+        assert(st.diag_blocked_starts == 1u);
+        assert(g_mock.stock_prepare_calls == 0);
+        assert(g_mock.dcf_alloc_calls == 0);
+    }
+
+    /* Review Focus #5: Stale state reset after failed/4GB clip & uninitialized magic */
+    {
+        mock_reset();
+        Z8VideoDualState st;
+        memset(&st, 0, sizeof(st));
+        /* Simulate uninitialized DRAM magic + dirty stale session fields */
+        st.magic = 0u;
+        st.raw_proxy_mode = Z8_VDC_PROXY_BOTH;
+        st.std_video_mode = Z8_VDC_STD_BOTH;
+        st.diag_sessions_ok = 7u;
+        st.diag_secondary_errors = 3u;
+        st.diag_4gb_stops = 2u;
+        st.session.active = 1u;
+        st.session.secondary_failed = 1u;
+        st.session.primary_failed = 1u;
+        st.session.stop_4gb_triggered = 1u;
+        st.session.sec_open = 1u;
+        st.session.sec_closed = 1u;
+        st.session.virtual_null_fd = 1u;
+        st.session.sec_cur_pos = UINT64_C(0xFF100000);
+        st.session.sec_max_pos = UINT64_C(0xFF100000);
+        st.session.sec_bytes_written = 12345u;
+        st.session.sec_dcf_handle = (uintptr_t)0xDEADBEEFu;
+
+        Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, 1u, Z8_VDC_CARD_READY, 1u);
+        uint32_t fc = 1u;
+        assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 3u, &ci, &fc) == 1);
+
+        /* Magic initialized, config & diag counters preserved, all stale session fields cleared */
+        assert(st.magic == Z8_VDC_MAGIC);
+        assert(st.version == Z8_VDC_VERSION);
+        assert(st.raw_proxy_mode == Z8_VDC_PROXY_BOTH);
+        assert(st.std_video_mode == Z8_VDC_STD_BOTH);
+        assert(st.diag_sessions_ok == 7u);
+        assert(st.diag_secondary_errors == 3u);
+        assert(st.diag_4gb_stops == 2u);
+        assert(st.session.secondary_failed == 0u);
+        assert(st.session.primary_failed == 0u);
+        assert(st.session.stop_4gb_triggered == 0u);
+        assert(st.session.sec_open == 0u);
+        assert(st.session.sec_closed == 0u);
+        assert(st.session.virtual_null_fd == 0u);
+        assert(st.session.sec_cur_pos == 0u);
+        assert(st.session.sec_max_pos == 0u);
+        assert(st.session.sec_bytes_written == 0u);
+
+        /* New clip records cleanly end-to-end */
+        int fd = z8_vdc_open_impl(&st, &g_mock_ops, "FRESH.MOV", 1u);
+        assert(fd == 0);
+        uint8_t data[32];
+        fill_pattern(data, sizeof(data), 0x99u);
+        uint32_t out_n = 0u;
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd, data, sizeof(data), &out_n) == 0);
+        assert(z8_vdc_flush_impl(&st, &g_mock_ops, fd) == 0);
+        assert(z8_vdc_close_impl(&st, &g_mock_ops, fd) == 0);
+        z8_vdc_finalize_impl(&st, &g_mock_ops, NULL);
+        assert(st.diag_sessions_ok == 8u);
+    }
+
+    /* Back-to-back: real 4 GB-stopped clip followed immediately by a fresh clip */
+    {
+        mock_reset();
+        Z8VideoDualState st;
+        memset(&st, 0, sizeof(st));
+        st.magic = Z8_VDC_MAGIC;
+        st.version = Z8_VDC_VERSION;
+        st.std_video_mode = Z8_VDC_STD_BOTH;
+
+        Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, 1u, Z8_VDC_CARD_READY, 0u);
+        uint32_t fc = 8u;
+        assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 3u, &ci, &fc) == 1);
+        int fd = z8_vdc_open_impl(&st, &g_mock_ops, "CLIP1.MOV", 1u);
+        assert(z8_vdc_seek_impl(&st, &g_mock_ops, fd, (int64_t)Z8_VDC_4GB_SAFE_LIMIT, 0u) == 0);
+        uint8_t b[16];
+        fill_pattern(b, sizeof(b), 0xAAu);
+        uint32_t out_n = 0u;
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd, b, sizeof(b), &out_n) == 0);
+        assert(st.session.stop_4gb_triggered == 1u);
+        assert(st.diag_4gb_stops == 1u);
+        assert(z8_vdc_close_impl(&st, &g_mock_ops, fd) == 0);
+        z8_vdc_finalize_impl(&st, &g_mock_ops, NULL);
+
+        /* Start clip 2 on same state: 4 GB trigger must be fresh and diag_4gb_stops preserved */
+        mock_reset();
+        fc = 8u;
+        assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 3u, &ci, &fc) == 1);
+        assert(st.session.stop_4gb_triggered == 0u);
+        assert(st.diag_4gb_stops == 1u);
+        assert(st.diag_sessions_ok == 1u);
+        fd = z8_vdc_open_impl(&st, &g_mock_ops, "CLIP2.MOV", 1u);
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd, b, sizeof(b), &out_n) == 0);
+        assert(g_mock.normal_stop_calls == 0);
+        assert(z8_vdc_close_impl(&st, &g_mock_ops, fd) == 0);
+        z8_vdc_finalize_impl(&st, &g_mock_ops, NULL);
+        assert(st.diag_sessions_ok == 2u);
+    }
+}
+
 int main(void) {
+    /* Task 1: Policy & ABI tests */
     test_abi_and_accessor();
     test_filetype_classification();
     test_timelapse_bypass();
@@ -256,6 +1352,17 @@ int main(void) {
     test_secondary_inserted_unusable_blocks();
     test_fat32_4gb_flag_either_card();
     test_4gb_threshold_and_chunking();
-    printf("PASS: test_video_dual_host (Task 1 policy & ABI)\n");
+
+    /* Task 2: Dual-Card DCF Lifecycle & MovieFileOps Engine tests */
+    test_engine_m0_passthrough();
+    test_engine_m1_std_both_happy_path();
+    test_engine_m2_proxy_secondary_only();
+    test_engine_m3_proxy_both_chunking_and_slice_error();
+    test_engine_m4_proxy_off_null_sink();
+    test_engine_write_error_and_partial_cleanup();
+    test_engine_fat32_4gb_stop_both_orientations();
+    test_engine_timelapse_and_stale_state_reset();
+
+    printf("PASS: test_video_dual_host (Task 1 policy & ABI + Task 2 mirror engine)\n");
     return 0;
 }
