@@ -27,6 +27,7 @@
  *   0xA1171D200..0xA1171D2FF : Z8AiResGuardState (256 B, 'RG45' zero-LL/SC resource guard)
  *   0xA1171D300..0xA1171D33F : Z8AiLoaderStageMeta (64 B, pending loader slot shadow metadata)
  *   0xA1171D340..0xA1171D37F : Z8C2VideoState (64 B, 'C2V1' Video Core 2 unlock telemetry & debounce)
+ *   0xA1171D400..0xA1171D5FF : Z8VideoDualState (512 B, 'VDC1' Video Dual-Card recording state)
  *   0xA1171D800..0xA1171DBFF : Z8CvThreshState (1,024 B, 'CVT1' ARM CV threshold & admission hook)
  *   0xA1171DC00..0xA1171E3FF : C2T timing (2,048 B)
  *   0xA1171E400..0xA1171E7FF : M1 ARM (1,024 B)
@@ -79,7 +80,10 @@
 #define Z8_NF_AI_RES_GUARD_VA      UINT64_C(0xA1171D200) /* 256 B (-> D2FF, 'RG45')        */
 #define Z8_NF_AI_LDR_STAGE_META_VA UINT64_C(0xA1171D300) /* 64 B  (-> D33F, shadow meta)   */
 #define Z8_NF_C2_VIDEO_STATE_VA    UINT64_C(0xA1171D340) /* 64 B  (-> D37F, 'C2V1' C2 vid) */
+#define Z8_NF_VIDEO_DUAL_STATE_VA  UINT64_C(0xA1171D400) /* 512 B (-> D5FF, 'VDC1' dual vid) */
 #define Z8_NF_CV_THRESH_STATE_VA   UINT64_C(0xA1171D800) /* 1,024 B (-> DBFF)              */
+_Static_assert(Z8_NF_C2_VIDEO_STATE_VA + 64u <= Z8_NF_VIDEO_DUAL_STATE_VA, "C2V1 overlaps VDC1");
+_Static_assert(Z8_NF_VIDEO_DUAL_STATE_VA + 512u <= Z8_NF_CV_THRESH_STATE_VA, "VDC1 overlaps CVT1");
 #define Z8_NF_HDF_ASYNC_TELEM_VA   UINT64_C(0xA1171F400) /* 256 B (-> F4FF), 'HDA1' RO     */
 #define Z8_NF_HIF_TAP_VA           UINT64_C(0xA1171F500) /* 256 B (-> F5FF), 'HIF1' RO     */
 /* 0xA1171F600..0xA1171FCFF: P0UX (F600), P0RD (F700), P0GD (F900), P0A0 (FA00), P0DC (FC00) */
