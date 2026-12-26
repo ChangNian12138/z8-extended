@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #ifndef Z8_FOCUS_SUBJECT_H
 #define Z8_FOCUS_SUBJECT_H
-#include "z8_focus.h"
+#include "z8_output.h"
 #include "z8_subject_select_abi.h"
 
 /* The host must confirm the displayed selection, CV image extent and focus
@@ -19,4 +19,23 @@ typedef struct {
  * and the host must leave the original subject drawing enabled. */
 int zf_subject_primary(const z8_subject_db_t *db, const ZfSubjectSelection *selection,
                        ZfTarget *out);
+
+/* Value copy for the handoff from the CV commit to the GUI. The host owns
+ * synchronization. No pointer into a CV bank survives the capture. */
+typedef struct {
+    ZfTarget target;
+    uint32_t frame_id;
+    int32_t generation_id, selected_part_cat;
+    uint16_t source_width, source_height;
+} ZfSubjectSample;
+
+int zf_subject_capture(const z8_subject_db_t *db, uint16_t width, uint16_t height,
+                       ZfSubjectSample *sample);
+
+/* The current GUI owner must independently confirm the selection and focus
+ * state. On mismatch, emit removal damage only. Stage history until the
+ * native transparent layer accepts the batch. */
+int zf_subject_render(const ZfSubjectSample *sample, const ZfSubjectSelection *owner,
+                      const ZpOutput *output, const ZfPlugin *plugin,
+                      ZfHistory *history, ZpFrame *frame, ZfDamage *damage);
 #endif

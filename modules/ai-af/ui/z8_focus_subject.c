@@ -55,20 +55,11 @@ static const z8_subject_part_t *part(const z8_subject_db_t *db,
     return p;
 }
 
-int zf_subject_primary(const z8_subject_db_t *db, const ZfSubjectSelection *s,
-                       ZfTarget *out) {
-    if (!out) return 0;
-    *out = (ZfTarget){0};
-    if (!db || !s || s->valid != 1 || s->state > ZF_LOCKED ||
-        s->group_id < 0 || s->generation_id < 0 || db->frame_id != s->frame_id ||
-        !s->source_width || !s->source_height ||
-        s->source_width > INT16_MAX || s->source_height > INT16_MAX) return 0;
-
-    const z8_subject_group_t *g = primary(db, s);
-    if (!g) return 0;
+static int extract(const z8_subject_db_t *db, const z8_subject_group_t *g,
+                   const ZfSubjectSelection *s, ZfTarget *out) {
     /* Group zero is valid. The overlay reserves zero for "no selection". */
     ZfTarget t = {.id=(uint32_t)g->group_id + 1u, .state=s->state, .species=ZF_HUMAN};
-    int cat = g->selected_part_cat;
+    int cat = s->selected_part_cat;
     int outer = cat;
     switch (cat) {
     case Z8_CAT_FACE_IND: case Z8_CAT_HEAD_IND: case Z8_CAT_BODY_IND: break;
@@ -101,4 +92,62 @@ int zf_subject_primary(const z8_subject_db_t *db, const ZfSubjectSelection *s,
     }
     *out = t;
     return 1;
+}
+
+int zf_subject_primary(const z8_subject_db_t *db, const ZfSubjectSelection *s,
+                       ZfTarget *out) {
+    if (!out) return 0;
+    *out = (ZfTarget){0};
+    if (!db || !s || s->valid != 1 || s->state > ZF_LOCKED ||
+        s->group_id < 0 || s->generation_id < 0 || db->frame_id != s->frame_id ||
+        !s->source_width || !s->source_height ||
+        s->source_width > INT16_MAX || s->source_height > INT16_MAX) return 0;
+    const z8_subject_group_t *g = primary(db, s);
+    return g && extract(db, g, s, out);
+}
+
+int zf_subject_capture(const z8_subject_db_t *db, uint16_t width, uint16_t height,
+                       ZfSubjectSample *sample) {
+    if (!sample) return 0;
+    *sample = (ZfSubjectSample){0};
+    if (!db) return 0;
+    for (unsigned i = 0; i < Z8_MAX_GROUPS; ++i) {
+        const z8_subject_group_t *g = &db->groups[i];
+        if (g->state != Z8_SUBJ_STATE_ACTIVE || g->selection_rank != Z8_RANK_PRIMARY)
+            continue;
+        ZfSubjectSelection s = {.valid=1, .frame_id=db->frame_id, .group_id=g->group_id,
+            .generation_id=g->generation_id, .selected_part_cat=g->selected_part_cat,
+            .source_width=width, .source_height=height};
+        if (!zf_subject_primary(db, &s, &sample->target)) return 0;
+        sample->frame_id = s.frame_id;
+        sample->generation_id = s.generation_id;
+        sample->selected_part_cat = s.selected_part_cat;
+        sample->source_width = width;
+        sample->source_height = height;
+        return 1;
+    }
+    return 0;
+}
+
+int zf_subject_render(const ZfSubjectSample *q, const ZfSubjectSelection *s,
+                      const ZpOutput *output, const ZfPlugin *plugin,
+                      ZfHistory *history, ZpFrame *frame, ZfDamage *damage) {
+    ZfView view = {0};
+    ZfTarget target;
+    if (q && s && s->valid == 1 && s->state <= ZF_LOCKED && s->group_id >= 0 &&
+        s->generation_id >= 0 && q->target.id == (uint32_t)s->group_id + 1u &&
+        q->generation_id == s->generation_id && q->frame_id == s->frame_id &&
+        q->selected_part_cat == s->selected_part_cat &&
+        q->source_width == s->source_width && q->source_height == s->source_height &&
+        zp_output_focus(output, &view)) {
+        target = q->target;
+        target.state = s->state;
+        view.frame_id = q->frame_id;
+        view.selected_id = target.id;
+        view.source_width = q->source_width;
+        view.source_height = q->source_height;
+        view.targets = &target;
+        view.count = 1;
+    }
+    return zf_render(history, &view, plugin, frame, damage);
 }

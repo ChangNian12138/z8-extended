@@ -169,7 +169,57 @@ static void test_rejections(void) {
 #undef REJECT
 }
 
+static void test_handoff(void) {
+    sample(Z8_CAT_ANIMAL_REYE,Z8_CAT_ANIMAL_HEAD);
+    ZfSubjectSample q;
+    assert(zf_subject_capture(&db,384,256,&q));
+    /* The producer can reuse its bank before the GUI draws. */
+    memset(&db,0,sizeof(db));
+    ZfHistory h={0};
+    ZpFrame f;
+    ZfDamage d;
+    for (unsigned target=ZF_LCD; target<=ZF_EVF; ++target) {
+        ZpOutput o;
+        assert(zp_output_live(&o,7+target,target,ZP_PHOTO));
+        for (int field=0;field<10;++field) {
+            s.state=field%2 ? ZF_LOCKED : ZF_IDLE;
+            assert(zf_subject_render(&q,&s,&o,&zf_crosshair,&h,&f,&d));
+            assert(d.handled==1 && !d.clear.w && f.used==6 && f.revision==155);
+            assert(f.commands[0].rgb==(s.state ? 0x0000ff : 0xffff00));
+            assert(f.commands[4].rgb==0xffffff && f.commands[5].rgb==0xffffff);
+            assert(f.commands[4].box.y==(target==ZF_EVF ? 354 : 240));
+            assert(f.commands[5].box.x==(target==ZF_EVF ? 551 : 440));
+            assert(q.target.state==ZF_IDLE);
+            ZfSubjectSelection bad=s;
+            switch(field) {
+            case 0: ++bad.frame_id; break;
+            case 1: ++bad.group_id; break;
+            case 2: ++bad.generation_id; break;
+            case 3: --bad.selected_part_cat; break;
+            case 4: bad.valid=0; break;
+            case 5: bad.state=2; break;
+            case 6: ++bad.source_width; break;
+            case 7: ++bad.source_height; break;
+            default: break;
+            }
+            assert(!zf_subject_render(field==8 ? NULL : &q,&bad,field==9 ? NULL : &o,
+                                      &zf_crosshair,&h,&f,&d));
+            assert(!d.handled && !f.used && !h.bounds.w && d.clear.w &&
+                   d.output==target && d.generation==o.epoch);
+        }
+    }
+    assert(!zf_subject_capture(&db,384,256,&q) && !q.target.id);
+    sample(Z8_CAT_ANIMAL_REYE,Z8_CAT_ANIMAL_HEAD);
+    g->selection_rank=0;
+    assert(!zf_subject_capture(&db,384,256,&q) && !q.target.id);
+    g->selection_rank=Z8_RANK_PRIMARY;
+    db.groups[0]=*g;
+    ++db.group_count;
+    assert(!zf_subject_capture(&db,384,256,&q) && !q.target.id);
+}
+
 int main(void) {
+    test_handoff();
     test_selection();
     test_sources();
     test_rejections();
