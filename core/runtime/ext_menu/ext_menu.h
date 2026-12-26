@@ -24,6 +24,7 @@
 #include "slotcard_cfg.h"
 #include "sq_engine.h"
 #include "fp_f2_ui.h"
+#include "z8_video_dual.h"
 
 /* ============================================================================
  * 1. Native Menu Constants (Setup Menu 0x297 Row 0 -> Child Page 0x5D5)
@@ -63,6 +64,14 @@
 #define EXT_PT_CFG_VERSION     1u
 #define EXT_PT_CFG_BYTES       32u
 
+/* 32-byte Video Dual-Card persisted config (FXVDC0.CFG / FXVDC1.CFG) */
+#define EXT_VDC_CFG_MAGIC      UINT32_C(0x31434456) /* 'VDC1' */
+#define EXT_VDC_CFG_VERSION    1u
+#define EXT_VDC_CFG_BYTES      32u
+#ifndef Z8_NF_SAVE_VDC
+#define Z8_NF_SAVE_VDC         (1u << 20)
+#endif
+
 typedef struct {
     uint32_t magic;
     uint16_t version;
@@ -87,6 +96,19 @@ typedef struct {
     uint8_t  reserved[15];
 } ExtPortraitCfg;
 _Static_assert(sizeof(ExtPortraitCfg) == EXT_PT_CFG_BYTES, "ExtPortraitCfg must be 32 B");
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t bytes;
+    uint32_t seq;
+    uint8_t  raw_proxy_mode;
+    uint8_t  std_video_mode;
+    uint8_t  reserved[10];
+    uint32_t crc32;
+} ExtVideoDualCfg;
+_Static_assert(sizeof(ExtVideoDualCfg) == EXT_VDC_CFG_BYTES, "ExtVideoDualCfg must be 32 B");
+_Static_assert(offsetof(ExtVideoDualCfg, crc32) == 28u, "ExtVideoDualCfg.crc32 must be at +28");
 
 /* ============================================================================
  * 2. Native Menu RO Descriptor Types (matching stock Nikon Z8 C3.11 ABI)
@@ -296,6 +318,10 @@ typedef struct {
     uint32_t af_birds;            /* the subject is Birds: scene, style and stability do not apply */
     uint32_t af_bird_on;
     uint32_t af_c2_submits;
+
+    /* Video Dual-Card Recording */
+    uint8_t  vdc_raw_proxy;
+    uint8_t  vdc_std_video;
 } ExtSnapshot;
 
 #define EXT_LP_FMT_APPLE   0u
@@ -313,6 +339,7 @@ void ext_cfg_apply_lut(uint8_t master_on, uint8_t preview_on, uint8_t still_on, 
 void ext_cfg_clear_lut(void);
 void ext_cfg_reset_lut_preview(void);
 void ext_cfg_apply_portrait(uint32_t on);
+void ext_cfg_set_vdc(uint8_t raw_proxy_mode, uint8_t std_video_mode);
 void ext_cfg_apply_sq_master(uint32_t master_on);
 void ext_cfg_apply_sq_mode_mute(uint32_t mode, uint32_t mute_on);
 void ext_cfg_apply_sq_reset_mode(void);
@@ -365,5 +392,7 @@ void ext_lut_cfg_finalize(ExtLutCfg *c, uint32_t seq);
 int  ext_lut_cfg_valid(const ExtLutCfg *c);
 void ext_pt_cfg_finalize(ExtPortraitCfg *c, uint32_t seq);
 int  ext_pt_cfg_valid(const ExtPortraitCfg *c);
+void ext_vdc_cfg_finalize(ExtVideoDualCfg *c, uint32_t seq);
+int  ext_vdc_cfg_valid(const ExtVideoDualCfg *c);
 
 #endif /* Z8_EXT_MENU_H */

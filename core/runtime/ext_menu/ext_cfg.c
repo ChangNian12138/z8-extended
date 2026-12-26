@@ -17,6 +17,7 @@
  *        - SLTCARD0.CFG / SLTCARD1.CFG ('SCD1', 32 B)
  *        - SCSEL0.CFG / SCSEL1.CFG     ('SCS1', 32 B)
  *        - PORT0.CFG / PORT1.CFG ('ZPT1', 32 B; 8.3 FAT32-safe, legacy PORTRAIT0/1.CFG read fallback)
+ *        - FXVDC0.CFG / FXVDC1.CFG ('VDC1', 32 B; global Video Dual-Card config)
  *   3. Pure-EL1 C64 Picture Control Store (SC*.REC via slotcard.c):
  *        - Loads extended C10..C64 slots into 0xA1166B080, sets SLOTS_LIMIT_WORD
  *          (0xA116D3400 = 32 or 64), invalidates cache (0x40B53400), publishes
@@ -216,6 +217,65 @@ int ext_pt_cfg_valid(const ExtPortraitCfg *c) {
     return c->crc32 == pt_cfg_crc(c);
 }
 
+static uint32_t vdc_cfg_crc(const ExtVideoDualCfg *c) {
+    return ext_crc32_ieee((const uint8_t *)c, (uint32_t)offsetof(ExtVideoDualCfg, crc32));
+}
+
+void ext_vdc_cfg_finalize(ExtVideoDualCfg *c, uint32_t seq) {
+    c->magic          = EXT_VDC_CFG_MAGIC;
+    c->version        = EXT_VDC_CFG_VERSION;
+    c->bytes          = EXT_VDC_CFG_BYTES;
+    c->seq            = seq;
+    c->raw_proxy_mode = (c->raw_proxy_mode <= Z8_VDC_PROXY_OFF)
+                      ? c->raw_proxy_mode : Z8_VDC_PROXY_PRIMARY;
+    c->std_video_mode = (c->std_video_mode <= Z8_VDC_STD_BOTH)
+                      ? c->std_video_mode : Z8_VDC_STD_PRIMARY;
+    memset(c->reserved, 0, sizeof(c->reserved));
+    c->crc32 = vdc_cfg_crc(c);
+}
+
+int ext_vdc_cfg_valid(const ExtVideoDualCfg *c) {
+    if (!c) return 0;
+    if (c->magic != EXT_VDC_CFG_MAGIC || c->version != EXT_VDC_CFG_VERSION ||
+        c->bytes != EXT_VDC_CFG_BYTES ||
+        c->raw_proxy_mode > Z8_VDC_PROXY_OFF ||
+        c->std_video_mode > Z8_VDC_STD_BOTH)
+        return 0;
+    for (uint32_t i = 0u; i < sizeof(c->reserved); ++i)
+        if (c->reserved[i] != 0u) return 0;
+    return c->crc32 == vdc_cfg_crc(c);
+}
+
+#ifdef V71R7_HOST_TEST
+/* Weak fallback for existing host tests that link ext_cfg.c without defining z8_vdc_host_state */
+__attribute__((weak)) Z8VideoDualState z8_vdc_host_state;
+#endif
+
+static void hw_set_vdc(uint8_t raw_proxy_mode, uint8_t std_video_mode) {
+    uint32_t rp = (raw_proxy_mode <= Z8_VDC_PROXY_OFF)
+                ? (uint32_t)raw_proxy_mode : (uint32_t)Z8_VDC_PROXY_PRIMARY;
+    uint32_t sv = (std_video_mode <= Z8_VDC_STD_BOTH)
+                ? (uint32_t)std_video_mode : (uint32_t)Z8_VDC_STD_PRIMARY;
+    Z8VideoDualState *st = z8_vdc_state();
+    __atomic_store_n(&st->raw_proxy_mode, rp, __ATOMIC_RELEASE);
+    __atomic_store_n(&st->std_video_mode, sv, __ATOMIC_RELEASE);
+    __atomic_store_n(&st->version, Z8_VDC_VERSION, __ATOMIC_RELEASE);
+    __atomic_store_n(&st->magic, Z8_VDC_MAGIC, __ATOMIC_RELEASE);
+}
+
+static void vdc_snapshot_fill(ExtSnapshot *out) {
+    const Z8VideoDualState *st = z8_vdc_state();
+    if (__atomic_load_n(&st->magic, __ATOMIC_ACQUIRE) == Z8_VDC_MAGIC) {
+        uint32_t rp = __atomic_load_n(&st->raw_proxy_mode, __ATOMIC_ACQUIRE);
+        uint32_t sv = __atomic_load_n(&st->std_video_mode, __ATOMIC_ACQUIRE);
+        out->vdc_raw_proxy = (uint8_t)(rp <= Z8_VDC_PROXY_OFF ? rp : Z8_VDC_PROXY_PRIMARY);
+        out->vdc_std_video = (uint8_t)(sv <= Z8_VDC_STD_BOTH  ? sv : Z8_VDC_STD_PRIMARY);
+    } else {
+        out->vdc_raw_proxy = Z8_VDC_PROXY_PRIMARY;
+        out->vdc_std_video = Z8_VDC_STD_PRIMARY;
+    }
+}
+
 static uint32_t fs_cfg_crc(const Z8FilmSimConfig *c) {
     uint8_t raw[Z8_FILMSIM_CFG_BYTES];
     memcpy(raw, c, sizeof(raw));
@@ -346,6 +406,16 @@ void ext_fs_cfg_resolve_snapshot_host(Z8FilmSimConfig *out,
                                       const Z8FilmSimConfig *cached_cfg) {
     fs_cfg_resolve_snapshot(out, get_rc, rt_cfg, rt_status_flags, cached_cfg);
 }
+
+void ext_cfg_set_vdc(uint8_t raw_proxy_mode, uint8_t std_video_mode) {
+    hw_set_vdc(raw_proxy_mode, std_video_mode);
+}
+
+void ext_cfg_snapshot(ExtSnapshot *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    vdc_snapshot_fill(out);
+}
 #endif
 
 /* ============================================================================
@@ -427,6 +497,11 @@ typedef struct {
     ExtPortraitCfg pt_cfg;
     uint32_t pt_seq;
     uint8_t  pt_slot;
+
+    /* Video Dual-Card cached config + dual-slot state */
+    ExtVideoDualCfg vdc_cfg;
+    uint32_t vdc_seq;
+    uint8_t  vdc_slot;
 
     /* Slow & Quick Motion (S&Q) cached config + dual-slot state */
     ExtSqCfg sq_cfg;
@@ -525,6 +600,9 @@ static ExtCfgCtx *cfg_ctx_get(int create) {
     sc_sel_finalize(&ctx->sc_sel_cfg, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
     ctx->pt_cfg.portrait_on = 1u;
     ext_pt_cfg_finalize(&ctx->pt_cfg, 0u);
+    ctx->vdc_cfg.raw_proxy_mode = Z8_VDC_PROXY_PRIMARY;
+    ctx->vdc_cfg.std_video_mode = Z8_VDC_STD_PRIMARY;
+    ext_vdc_cfg_finalize(&ctx->vdc_cfg, 0u);
     ext_sq_cfg_default(&ctx->sq_cfg);
     ext_fp_cfg_default(&ctx->fp_cfg);
     ext_af_cfg_default(&ctx->af_cfg);
@@ -1619,6 +1697,32 @@ static void load_all_configs(ExtCfgCtx *ctx, char drv) {
         hw_set_portrait(best.portrait_on);
     }
 
+    /* 4a. Video Dual-Card Recording: FXVDC0.CFG / FXVDC1.CFG (global, default 0/0) */
+    {
+        ExtVideoDualCfg best;
+        memset(&best, 0, sizeof(best));
+        best.raw_proxy_mode = Z8_VDC_PROXY_PRIMARY;
+        best.std_video_mode = Z8_VDC_STD_PRIMARY;
+        ext_vdc_cfg_finalize(&best, 0u);
+        uint32_t best_seq = 0u, best_slot = 0u;
+        int found = 0;
+        for (uint32_t s = 0u; s < 2u; ++s) {
+            char p[64];
+            ExtVideoDualCfg tmp;
+            uint32_t got = 0u;
+            make_fen_path(p, drv, s ? "FXVDC1.CFG" : "FXVDC0.CFG");
+            if (read_small_file(p, &tmp, sizeof(tmp), &got) && got == sizeof(tmp) &&
+                ext_vdc_cfg_valid(&tmp) && (!found || tmp.seq > best_seq)) {
+                best = tmp; best_seq = tmp.seq; best_slot = s; found = 1;
+            }
+        }
+        ctx->vdc_cfg = best;
+        ctx->vdc_seq = best_seq;
+        ctx->vdc_slot = (uint8_t)best_slot;
+        if (found) loaded_bits |= Z8_NF_SAVE_VDC;
+        hw_set_vdc(best.raw_proxy_mode, best.std_video_mode);
+    }
+
     /* 4b. Slow & Quick Motion (S&Q): SQ0.CFG / SQ1.CFG (v2 + seamless v1 migration) */
     {
         ExtSqCfg best;
@@ -1830,6 +1934,7 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
         ext_cfg_apply_lut(1u, 1u, 1u, 1u);
         ext_cfg_clear_lut();
         ext_cfg_apply_portrait(1u);
+        ext_cfg_set_vdc(Z8_VDC_PROXY_PRIMARY, Z8_VDC_STD_PRIMARY);
         ext_cfg_apply_sq_reset_all();
         ext_cfg_apply_faceprio(Z8_FP_MODE_OFF, 1u, Z8_FP_SENS_STANDARD,
                                Z8_FP_VIP_POLICY_ORDER, Z8_FP_HOTKEY_OFF);
@@ -1850,7 +1955,7 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
         ext_cfg_apply_c64_limit(64u);
         ext_cfg_apply_c64_hide_c20(0u);
         dirty |= Z8_NF_SAVE_LIVEPHOTO | Z8_NF_SAVE_FILMSIM | Z8_NF_SAVE_LUT |
-                 Z8_NF_SAVE_PORTRAIT | Z8_NF_SAVE_SQ | Z8_NF_SAVE_FACEPRIO |
+                 Z8_NF_SAVE_PORTRAIT | Z8_NF_SAVE_VDC | Z8_NF_SAVE_SQ | Z8_NF_SAVE_FACEPRIO |
                  Z8_NF_SAVE_AFOPT | Z8_NF_SAVE_SLTCARD | Z8_NF_ACT_C64_SYNC;
     }
 
@@ -1905,6 +2010,19 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
         make_fen_path(p, drv, ns ? "PORT1.CFG" : "PORT0.CFG");
         if (write_small_file(ctx, p, &ctx->pt_cfg, sizeof(ctx->pt_cfg))) {
             ctx->pt_slot = (uint8_t)ns;
+            __atomic_fetch_add(&c->cfg_saves_ok, 1u, __ATOMIC_RELAXED);
+        } else {
+            __atomic_fetch_add(&c->cfg_saves_err, 1u, __ATOMIC_RELAXED);
+        }
+    }
+
+    if (dirty & Z8_NF_SAVE_VDC) {
+        uint32_t ns = ctx->vdc_slot ^ 1u;
+        ctx->vdc_seq++;
+        ext_vdc_cfg_finalize(&ctx->vdc_cfg, ctx->vdc_seq);
+        make_fen_path(p, drv, ns ? "FXVDC1.CFG" : "FXVDC0.CFG");
+        if (write_small_file(ctx, p, &ctx->vdc_cfg, sizeof(ctx->vdc_cfg))) {
+            ctx->vdc_slot = (uint8_t)ns;
             __atomic_fetch_add(&c->cfg_saves_ok, 1u, __ATOMIC_RELAXED);
         } else {
             __atomic_fetch_add(&c->cfg_saves_err, 1u, __ATOMIC_RELAXED);
@@ -2137,6 +2255,7 @@ static void boot_probe_step(ExtCfgCtx *ctx, uint64_t now) {
     if (file_exists_raw("A:\\SAFE.FLAG") || file_exists_raw("A:\\FWEXT\\SAFE.FLAG") ||
         file_exists_raw("B:\\SAFE.FLAG") || file_exists_raw("B:\\FWEXT\\SAFE.FLAG")) {
         hw_set_portrait(0u);
+        hw_set_vdc(Z8_VDC_PROXY_PRIMARY, Z8_VDC_STD_PRIMARY);
         hw_set_c64_limit(9u);
         hw_set_c64_hide_c20(0u, 0);
         z8_sq_runtime_reset_dormant();
@@ -2186,6 +2305,7 @@ static void boot_probe_step(ExtCfgCtx *ctx, uint64_t now) {
         int timed_out = (now - ctx->probe_start_us >= UINT64_C(3000000));
         if (!any_phys || all_mounted || timed_out) {
             hw_set_portrait(0u);
+            hw_set_vdc(Z8_VDC_PROXY_PRIMARY, Z8_VDC_STD_PRIMARY);
             hw_set_c64_limit(9u);
             z8_sq_runtime_reset_dormant();
             z8_faceprio_reset_dormant();
@@ -2515,6 +2635,8 @@ void ext_cfg_snapshot(ExtSnapshot *out) {
         }
         out->af_c2_submits = c2_cnt;
     }
+
+    vdc_snapshot_fill(out);
 }
 
 void ext_cfg_apply_live(uint8_t req, uint8_t mute, uint8_t pb_key) {
@@ -2622,6 +2744,20 @@ void ext_cfg_apply_portrait(uint32_t on) {
     ExtCfgCtx *ctx = cfg_ctx_get(0);
     if (ctx) ctx->pt_cfg.portrait_on = (uint8_t)v;
     ext_cfg_request_action(Z8_NF_SAVE_PORTRAIT);
+}
+
+void ext_cfg_set_vdc(uint8_t raw_proxy_mode, uint8_t std_video_mode) {
+    uint8_t rp = (raw_proxy_mode <= Z8_VDC_PROXY_OFF)
+               ? raw_proxy_mode : Z8_VDC_PROXY_PRIMARY;
+    uint8_t sv = (std_video_mode <= Z8_VDC_STD_BOTH)
+               ? std_video_mode : Z8_VDC_STD_PRIMARY;
+    hw_set_vdc(rp, sv);
+    ExtCfgCtx *ctx = cfg_ctx_get(0);
+    if (ctx) {
+        ctx->vdc_cfg.raw_proxy_mode = rp;
+        ctx->vdc_cfg.std_video_mode = sv;
+    }
+    ext_cfg_request_action(Z8_NF_SAVE_VDC);
 }
 
 void ext_cfg_apply_sq_master(uint32_t master_on) {
