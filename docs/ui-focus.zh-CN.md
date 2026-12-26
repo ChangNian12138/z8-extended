@@ -1,0 +1,83 @@
+# 取景对焦框插件
+
+[接口](../core/ui/z8_focus.h) · [十字框示例](../core/ui/z8_focus.c) · [主机测试](../tests/ui/test_focus.c)
+
+[双屏视口和切换](ui-output.zh-CN.md) · [保留背景的场景转换](../core/ui/z8_focus_scene.h)
+
+本接口把一帧只读识别结果转换成透明叠层上的线条。它不启动识别、不选择主体、不接收按键，也不向相机写入对焦状态。当前实现提供绘制命令和清除范围。接入设备时，宿主还需提供有效的取景快照、原厂框分派及透明图层。
+
+## 输入和样式
+
+`ZfTarget.id` 是快照内唯一、非零的稳定目标编号。宿主将同一主体的脸、头、身体和已选眼放入同一条记录。空矩形表示该部位不可用。绘制优先采用脸，其次为头，最后为身体。缺少外框时不凭眼睛坐标推断外框。
+
+`ZfView.selected_id` 表示相机选中的主体，0 表示无选中主体。仅当前主体的选中眼可画十字。如果眼睛和外框来自不同的数据包，填写 `eye_id` 与 `eye_frame`，两者必须同时匹配当前目标和 `frame_id`。同时置零表示宿主已在同一帧完成配对。无可靠配对时直接省略 `eye`。宿主应在提交前排除过期快照。
+
+```c
+ZfTarget subject = {
+    .id = 42, .species = ZF_ANIMAL, .state = ZF_LOCKED,
+    .head = {250, 100, 160, 110}, .eye = {300, 141, 12, 12},
+    .eye_id = 42, .eye_frame = 55
+};
+ZfView v = {
+    .generation = 1, .frame_id = 55, .selected_id = 42,
+    .output = ZF_EVF, .width = 1280, .height = 960,
+    .viewport = {0, 54, 1280, 852},
+    .source_width = 1024, .source_height = 682,
+    .targets = &subject, .count = 1
+};
+ZfPlugin plugin = zf_crosshair;
+plugin.mode = ZF_SELECTED;
+plugin.style.locked_rgb = 0x50ff80;
+```
+
+`ZF_NATIVE` 保留原厂显示，`ZF_SELECTED` 仅替换选中目标，`ZF_ALL` 尝试替换全部有效目标。可选的 `style_for` 回调可以按 ID 修改单个目标的样式副本。返回 0 时该目标仍由原厂绘制。设置 `bypass` 会跳过回调。
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `idle_rgb` | `0xffff00` | 未合焦时的外框色，RGB888 |
+| `locked_rgb` | `0x0000ff` | 已合焦时的外框色，RGB888 |
+| `cross_rgb` | `0xffffff` | 十字颜色，独立于外框色和合焦状态 |
+| `border` | 3 | 外框线宽，1 到 32 个输出像素 |
+| `stroke` | 2 | 十字线宽，0 到 32 个输出像素。0 禁用十字 |
+| `margin_16ths` | 3 | 脸和头按各轴长度的十六分之几外扩，范围 0 到 16。上侧加倍，身体不外扩 |
+| `animal_margin_pct` | 0 | 选中动物眼并启用十字时保留的外扩百分比。100 与正常人脸留边相同 |
+
+## 背屏、取景器和清除
+
+坐标均采用左上原点、右下边界不含的矩形。将源图尺寸填入 `source_width / source_height`，将实际输出表面尺寸填入 `width / height`，当前图像区域填入 `viewport`。示例中的尺寸只用于说明。切换显示设备、裁切、画幅或变焦后应重新读取视口、更新源坐标和 `generation`。视口外不绘制，默认最小框为 12 像素。眼中心太靠近视口边缘时只画四边，十字不会移到框中心。
+
+1. 每个同时存在的显示层独占一个清零的 `ZfHistory`。为本次提交复制一份 `next`，用 `zf_render(&next, &v, &plugin, &frame, &damage)` 构造指令。每次最多处理 26 个目标。
+2. 即使返回 0，也要处理 `damage.clear`。其 `output / generation / width / height` 指向上一帧的表面。只清除该表面上插件独占的透明层，不要涂黑取景画面或清除其他控件。切换设备前仍需释放旧层。目标消失时传入空快照，关闭插件时传入空插件。
+3. 按顺序在当前透明层提交 `frame.commands[0..used)` 的 `ZP_FILL` 矩形。普通菜单的整屏清底会遮住取景内容，不能直接复用。若已成功提交，保存 `next`，仅替换 `damage.handled` 中对应位置为 1 的原厂框。第 i 位对应本次快照的第 i 个目标，跨帧应以 ID 重新匹配。
+4. 提交失败时回退到所有原厂框并清理插件层。如果设备只能整体开关原厂框，局部替换需要先由宿主实现按 ID 分派。
+
+主机测试包含多目标乱序、旧帧眼坐标、眼框收窄、边缘裁切、背屏与 EVF 切换、关闭和空帧清除。它验证命令和状态，实际显示路由与延迟需在设备上另测。
+
+## 可选的 C3.11 主体数据适配
+
+[只读适配器](../modules/ai-af/ui/z8_focus_subject.h) 根据[已有 ABI](../modules/ai-af/include/z8_subject_select_abi.h) 提取当前选中的一个主体。该模块默认未挂入相机服务。其他目标仍由原厂显示，通用绘制接口可以独立接收多目标快照。
+
+宿主须提供在整个调用期间保持一致的只读 `z8_subject_db_t`，以及与当前显示帧对应的 `ZfSubjectSelection`。不得直接传入其他线程正在改写的数据库。帧号相同本身无法保证同步。宿主确认以下信息后才置 `valid=1`。
+
+- 选中主体的 `group_id`、`generation_id`、已选部位 `selected_part_cat` 和 CV 帧号 `frame_id`。
+- 当前图像在 CV 坐标系的宽高 `source_width / source_height`。若取景还经过裁切或放大，宿主需将返回的各矩形转换到实际可见区域的坐标系，再将该区域尺寸传给绘制接口。
+- 真实合焦状态 `state`。仅接受 `ZF_IDLE` 或 `ZF_LOCKED`。主目标排名、识别置信度和跟踪收敛都不能代表合焦。
+
+下面假设源图与视口覆盖同一画面，`v` 已包含有效的显示尺寸、视口和显示层代次。
+
+```c
+ZfTarget t;
+int ok = zf_subject_primary(db, &selection, &t);
+v.frame_id = selection.frame_id;
+v.source_width = selection.source_width;
+v.source_height = selection.source_height;
+v.selected_id = ok ? t.id : 0;
+v.targets = ok ? &t : NULL;
+v.count = ok ? 1 : 0;
+ZfHistory next = history;
+int custom = zf_render(&next, &v, &plugin, &frame, &damage);
+```
+
+适配器检查唯一的活动主目标、代次、组号、部位和槽位。原厂组号 0 有效，输出 ID 为组号加一。选眼时还要求人脸或动物头的左右眼槽与该组一致，眼中心在对应外框内，动物种类匹配。位置和尺寸可分别来自当帧有效检测或已收敛的当帧跟踪。预测、遮挡、漂移、过期和无法确认的配对均返回 0。它不会自行选择另一只眼或其他目标。
+
+当 `custom` 为 0 时仍按上节清除上一帧叠层，保留所有原厂框。[主机测试](../tests/ui/test_focus_subject.c) 使用合成数据库验证读取、拒绝异常快照和旧框清除，未覆盖原厂帧同步或光学合焦信号的实际采集。

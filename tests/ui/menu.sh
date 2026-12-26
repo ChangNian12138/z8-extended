@@ -47,6 +47,17 @@ case "${1:-}" in
       "$ROOT/core/ui/z8_present_menu.c" "$ROOT/core/ui/z8_present_scene.c" \
       "$ROOT/core/display/scene.c" "$ROOT/core/display/memory.c" -o "$OUT/test_present"
     "$OUT/test_present"
+    for test in focus output focus_subject; do
+      extra=("$ROOT/core/ui/z8_focus.c")
+      if [[ "$test" == output ]]; then
+        extra+=("$ROOT/core/ui/z8_focus_scene.c" "$ROOT/core/display/scene.c" "$ROOT/core/display/memory.c")
+      fi
+      if [[ "$test" == focus_subject ]]; then extra+=("$ROOT/modules/ai-af/ui/z8_focus_subject.c"); fi
+      "${CC:-clang}" "${FLAGS[@]}" "$ROOT/tests/ui/test_$test.c" \
+        "$ROOT/core/ui/z8_present.c" "$ROOT/core/ui/z8_output.c" \
+        "${extra[@]}" -o "$OUT/test_$test"
+      "$OUT/test_$test"
+    done
     "$OUT/menu_sim" fuzz 60 > /dev/null
     "$OUT/menu_sim" snapshot > "$OUT/now.txt"
     if ! diff -u "$SNAPSHOT" "$OUT/now.txt"; then

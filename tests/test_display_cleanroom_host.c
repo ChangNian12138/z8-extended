@@ -435,6 +435,27 @@ static void test_native_presentation(void) {
     assert(zp_native_present(&n, page, &session, &v, 100) != FX_OK);
     assert(session.failed && !n.display.attached && !g_inserted_obj && g_repaints == 1);
     g_mock_vg_err_code = 0;
+    ZpOutput lcd = {1, ZP_LCD, 1024, 682, {0, 0, 1024, 682}};
+    ZpOutput evf = {2, ZP_EVF, 1024, 682, {32, 16, 960, 640}};
+    assert(zp_native_retarget(&n, &session, &v, &lcd) == FX_OK);
+    assert(zp_open(&session, &plugin, &v));
+    assert(zp_native_present(&n, page, &session, &v, 100) == FX_OK);
+    assert(n.display.viewport[2] == 1024 && n.display.viewport[3] == 682);
+    (void)zp_output_input(&n.output, 1, &session, &v, &n.frame, (ZpEvent){ZP_PRESS, 30, 30, 0});
+    assert(session.captured);
+    assert(zp_native_retarget(&n, &session, &v, &evf) == FX_OK);
+    assert(!session.active && !session.captured && !n.display.attached && !g_inserted_obj);
+    assert(zp_open(&session, &plugin, &v));
+    assert(zp_native_present(&n, page, &session, &v, 110) == FX_OK);
+    assert(n.display.viewport[0] == 32 && n.display.viewport[3] == 656);
+    assert(zp_native_retarget(&n, &session, &v, &lcd) == FX_STALE);
+    assert(n.display.attached && session.active);
+    lcd.epoch = 3;
+    lcd.width = 1280;
+    assert(zp_native_retarget(&n, &session, &v, &lcd) == FX_OK);
+    assert(zp_open(&session, &plugin, &v));
+    assert(zp_native_present(&n, page, &session, &v, 120) == FX_STALE);
+    assert(session.failed && !n.display.attached && !g_inserted_obj);
     g_cur_page = NULL;
 }
 
