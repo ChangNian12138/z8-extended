@@ -22,6 +22,40 @@ VDC_TEXT static int vdc_dcf_ok(int rc) {
     return ((uint32_t)rc == Z8_VDC_DCF_OK) ? 1 : 0;
 }
 
+VDC_TEXT static void vdc_state_lock(const Z8VdcOps *ops) {
+    if (ops && ops->state_lock) {
+        ops->state_lock();
+    }
+}
+
+VDC_TEXT static void vdc_state_unlock(const Z8VdcOps *ops) {
+    if (ops && ops->state_unlock) {
+        ops->state_unlock();
+    }
+}
+
+VDC_TEXT static void vdc_mark_primary_failed(Z8VideoDualState *st,
+                                             const Z8VdcOps *ops,
+                                             int set_err,
+                                             uint32_t err_code) {
+    vdc_state_lock(ops);
+    st->session.primary_failed = 1u;
+    if (set_err) {
+        st->diag_last_error = err_code;
+    }
+    vdc_state_unlock(ops);
+}
+
+VDC_TEXT static void vdc_mark_secondary_failed(Z8VideoDualState *st,
+                                               const Z8VdcOps *ops,
+                                               uint32_t err_code) {
+    vdc_state_lock(ops);
+    st->session.secondary_failed = 1u;
+    st->diag_secondary_errors++;
+    st->diag_last_error = err_code;
+    vdc_state_unlock(ops);
+}
+
 VDC_TEXT static void vdc_reset_session(Z8VdcSessionState *s) {
     s->active             = 0u;
     s->mode               = (uint32_t)Z8_VDC_M0_PASSTHROUGH;
@@ -92,14 +126,18 @@ VDC_TEXT static uint64_t vdc_apply_seek_offset(uint64_t base, int64_t off) {
 VDC_TEXT static void vdc_maybe_trigger_4gb_stop_pos(Z8VideoDualState *st,
                                            const Z8VdcOps *ops,
                                            uint64_t max_pos) {
+    int should_trigger = 0;
+    vdc_state_lock(ops);
     if (z8_vdc_should_trigger_4gb_stop(st->session.need_4gb_stop,
                                        st->session.stop_4gb_triggered,
                                        max_pos)) {
         st->session.stop_4gb_triggered = 1u;
         st->diag_4gb_stops++;
-        if (ops->trigger_normal_stop) {
-            ops->trigger_normal_stop();
-        }
+        should_trigger = 1;
+    }
+    vdc_state_unlock(ops);
+    if (should_trigger && ops->trigger_normal_stop) {
+        ops->trigger_normal_stop();
     }
 }
 
@@ -117,9 +155,7 @@ VDC_TEXT static int vdc_write_secondary(Z8VideoDualState *st,
         st->session.sec_open == 0u ||
         st->session.sec_dcf_handle == 0u ||
         !ops->dcf_write) {
-        st->session.secondary_failed = 1u;
-        st->diag_secondary_errors++;
-        st->diag_last_error = Z8_VDC_ERR_SEC_STATE;
+        vdc_mark_secondary_failed(st, ops, Z8_VDC_ERR_SEC_STATE);
         if (out_written) {
             *out_written = 0u;
         }
@@ -154,9 +190,8 @@ VDC_TEXT static int vdc_write_secondary(Z8VideoDualState *st,
                     st->session.sec_max_pos = st->session.sec_cur_pos;
                 }
             }
-            st->session.secondary_failed = 1u;
-            st->diag_secondary_errors++;
-            st->diag_last_error = !vdc_dcf_ok(drc) ? (uint32_t)drc : Z8_VDC_ERR_PARTIAL_WR;
+            vdc_mark_secondary_failed(st, ops,
+                                      !vdc_dcf_ok(drc) ? (uint32_t)drc : Z8_VDC_ERR_PARTIAL_WR);
             if (out_written) {
                 *out_written = total;
             }
@@ -186,18 +221,14 @@ VDC_TEXT static int vdc_seek_secondary(Z8VideoDualState *st,
         st->session.sec_open == 0u ||
         st->session.sec_dcf_handle == 0u ||
         !ops->dcf_seek) {
-        st->session.secondary_failed = 1u;
-        st->diag_secondary_errors++;
-        st->diag_last_error = Z8_VDC_ERR_SEC_STATE;
+        vdc_mark_secondary_failed(st, ops, Z8_VDC_ERR_SEC_STATE);
         return -1;
     }
 
     int64_t new_pos = -1;
     int drc = ops->dcf_seek((void *)st->session.sec_dcf_handle, off, whence, &new_pos);
     if (drc != 0) {
-        st->session.secondary_failed = 1u;
-        st->diag_secondary_errors++;
-        st->diag_last_error = (uint32_t)drc;
+        vdc_mark_secondary_failed(st, ops, (uint32_t)drc);
         return -1;
     }
 
@@ -401,9 +432,13 @@ VDC_TEXT void z8_vdc_finalize_impl(Z8VideoDualState *st,
     }
 
     if (st->session.sec_bytes_written == 0u) {
-        /* Never opened, failed at open, or 0 bytes written -> cancel/delete entry */
+        /* Never opened, failed at open, or 0 bytes written -> cancel/delete entry
+         * AND release caller's DCF handle ref (0x4085ac54 does not release it). */
         if (ops->dcf_delete_cancel) {
             ops->dcf_delete_cancel(st->session.sec_dcf_id);
+        }
+        if (st->session.sec_dcf_handle != 0u && ops->dcf_release_handle) {
+            ops->dcf_release_handle((void *)st->session.sec_dcf_handle);
         }
     } else if (st->session.secondary_failed != 0u) {
         /* Damaged mid-recording -> release handle, skip commit & PlaybackDB */
@@ -411,19 +446,23 @@ VDC_TEXT void z8_vdc_finalize_impl(Z8VideoDualState *st,
             ops->dcf_release_handle((void *)st->session.sec_dcf_handle);
         }
     } else {
-        /* Healthy secondary -> check size, commit, release handle, register PlaybackDB */
+        /* Healthy secondary -> check size, commit, cancel on failure, release handle */
         void *h = (void *)st->session.sec_dcf_handle;
         int commit_ok = 1;
         if (h != NULL) {
             uint64_t size_res = ops->dcf_check_size ? ops->dcf_check_size(h) : 0u;
-            if (ops->dcf_commit) {
+            if (ops->dcf_check_size && size_res == 0u) {
+                commit_ok = 0;
+                vdc_mark_secondary_failed(st, ops, Z8_VDC_ERR_SEC_STATE);
+            } else if (ops->dcf_commit) {
                 int c_rc = ops->dcf_commit(size_res);
                 if (c_rc != 0) {
                     commit_ok = 0;
-                    st->session.secondary_failed = 1u;
-                    st->diag_secondary_errors++;
-                    st->diag_last_error = (uint32_t)c_rc;
+                    vdc_mark_secondary_failed(st, ops, (uint32_t)c_rc);
                 }
+            }
+            if (!commit_ok && ops->dcf_delete_cancel) {
+                ops->dcf_delete_cancel(st->session.sec_dcf_id);
             }
             if (ops->dcf_release_handle) {
                 ops->dcf_release_handle(h);
@@ -435,8 +474,10 @@ VDC_TEXT void z8_vdc_finalize_impl(Z8VideoDualState *st,
                 int p_rc = ops->playback_db_register(st->session.sec_dcf_id, date_time_6b);
                 if (p_rc != 0) {
                     pb_ok = 0;
+                    vdc_state_lock(ops);
                     st->diag_secondary_errors++;
                     st->diag_last_error = (uint32_t)p_rc;
+                    vdc_state_unlock(ops);
                 }
             }
             if (pb_ok && st->session.primary_failed == 0u) {
@@ -458,145 +499,183 @@ VDC_TEXT int z8_vdc_open_impl(Z8VideoDualState *st,
     if (!ops) {
         return -1;
     }
+
+    vdc_state_lock(ops);
     if (vdc_is_passthrough(st)) {
+        vdc_state_unlock(ops);
         return ops->stock_open ? ops->stock_open(path, mode) : -1;
     }
-
     uint32_t smode = st->session.mode;
     uint32_t open_seq = st->session.reserved[0];
 
     if (smode == (uint32_t)Z8_VDC_M1_STD_BOTH) {
         if (st->session.secondary_failed != 0u) {
+            vdc_state_unlock(ops);
             return -1;
         }
+        vdc_state_unlock(ops);
+
         int fd = ops->stock_open ? ops->stock_open(path, mode) : -1;
         if (fd < 0) {
-            st->session.primary_failed = 1u;
-            st->diag_last_error = Z8_VDC_ERR_PRI_OPEN;
+            vdc_mark_primary_failed(st, ops, 1, Z8_VDC_ERR_PRI_OPEN);
             return -1;
         }
+
+        int do_sec_open = 0;
+        void *h = NULL;
+        vdc_state_lock(ops);
         if (st->session.target_fd == Z8_VDC_FD_UNSET &&
             st->session.sec_open == 0u &&
             st->session.sec_closed == 0u &&
             st->session.secondary_failed == 0u) {
-            void *h = (void *)st->session.sec_dcf_handle;
+            st->session.sec_open = 1u;
+            h = (void *)st->session.sec_dcf_handle;
+            do_sec_open = 1;
+        } else {
+            st->session.reserved[0]++;
+        }
+        vdc_state_unlock(ops);
+
+        if (do_sec_open) {
             int drc = ops->dcf_open ? ops->dcf_open(&h, mode) : -1;
+            vdc_state_lock(ops);
             st->session.sec_dcf_handle = (uintptr_t)h;
             if (!vdc_dcf_ok(drc)) {
+                st->session.sec_open = 0u;
                 st->session.secondary_failed = 1u;
                 st->diag_secondary_errors++;
                 st->diag_last_error = (uint32_t)drc;
+                vdc_state_unlock(ops);
                 if (ops->stock_close) {
                     (void)ops->stock_close(fd);
                 }
                 return -1;
             }
-            st->session.sec_open    = 1u;
             st->session.sec_closed  = 0u;
             st->session.sec_cur_pos = 0u;
             st->session.sec_max_pos = 0u;
             st->session.target_fd   = (uint32_t)fd;
+            st->session.reserved[0]++;
+            vdc_state_unlock(ops);
         }
-        st->session.reserved[0] = open_seq + 1u;
         return fd;
     }
 
     if (smode == (uint32_t)Z8_VDC_M2_PROXY_SUB_ONLY) {
         if (open_seq == 0u) {
-            /* 1st open: Entry 0 Main RAW on primary */
+            /* 1st open: reserve slot 0 atomically before releasing state_lock */
+            st->session.reserved[0] = 1u;
+            vdc_state_unlock(ops);
             int fd = ops->stock_open ? ops->stock_open(path, mode) : -1;
             if (fd < 0) {
-                st->session.primary_failed = 1u;
-                st->diag_last_error = Z8_VDC_ERR_PRI_OPEN;
+                vdc_mark_primary_failed(st, ops, 1, Z8_VDC_ERR_PRI_OPEN);
                 return -1;
             }
-            st->session.reserved[0] = 1u;
             return fd;
         }
         /* 2nd open: Entry 1 Proxy MP4 strictly on secondary DCF handle */
         if (st->session.secondary_failed != 0u ||
             st->session.sec_open != 0u ||
             st->session.sec_closed != 0u) {
+            vdc_state_unlock(ops);
             return -1;
         }
+        st->session.sec_open = 1u;
+        st->session.reserved[0] = open_seq + 1u;
         void *h = (void *)st->session.sec_dcf_handle;
+        vdc_state_unlock(ops);
+
         int drc = ops->dcf_open ? ops->dcf_open(&h, mode) : -1;
+        vdc_state_lock(ops);
         st->session.sec_dcf_handle = (uintptr_t)h;
         if (!vdc_dcf_ok(drc)) {
+            st->session.sec_open = 0u;
             st->session.secondary_failed = 1u;
             st->diag_secondary_errors++;
             st->diag_last_error = (uint32_t)drc;
+            vdc_state_unlock(ops);
             return -1;
         }
-        st->session.sec_open    = 1u;
         st->session.sec_closed  = 0u;
         st->session.sec_cur_pos = 0u;
         st->session.sec_max_pos = 0u;
         st->session.target_fd   = (uint32_t)Z8_VDC_FD_RAW_PROXY;
-        st->session.reserved[0] = open_seq + 1u;
+        vdc_state_unlock(ops);
         return Z8_VDC_FD_RAW_PROXY;
     }
 
     if (smode == (uint32_t)Z8_VDC_M3_PROXY_BOTH) {
         if (open_seq >= 1u && st->session.secondary_failed != 0u) {
+            vdc_state_unlock(ops);
             return -1;
         }
+        st->session.reserved[0] = open_seq + 1u;
+        vdc_state_unlock(ops);
+
         int fd = ops->stock_open ? ops->stock_open(path, mode) : -1;
         if (fd < 0) {
-            st->session.primary_failed = 1u;
-            st->diag_last_error = Z8_VDC_ERR_PRI_OPEN;
+            vdc_mark_primary_failed(st, ops, 1, Z8_VDC_ERR_PRI_OPEN);
             return -1;
         }
         if (fd == Z8_VDC_FD_RAW_PROXY || open_seq == 1u) {
+            vdc_state_lock(ops);
             if (st->session.secondary_failed != 0u ||
                 st->session.sec_open != 0u ||
                 st->session.sec_closed != 0u) {
+                vdc_state_unlock(ops);
                 if (ops->stock_close) {
                     (void)ops->stock_close(fd);
                 }
                 return -1;
             }
+            st->session.sec_open = 1u;
             void *h = (void *)st->session.sec_dcf_handle;
+            vdc_state_unlock(ops);
+
             int drc = ops->dcf_open ? ops->dcf_open(&h, mode) : -1;
+            vdc_state_lock(ops);
             st->session.sec_dcf_handle = (uintptr_t)h;
             if (!vdc_dcf_ok(drc)) {
+                st->session.sec_open = 0u;
                 st->session.secondary_failed = 1u;
                 st->diag_secondary_errors++;
                 st->diag_last_error = (uint32_t)drc;
+                vdc_state_unlock(ops);
                 if (ops->stock_close) {
                     (void)ops->stock_close(fd);
                 }
                 return -1;
             }
-            st->session.sec_open    = 1u;
             st->session.sec_closed  = 0u;
             st->session.sec_cur_pos = 0u;
             st->session.sec_max_pos = 0u;
             st->session.target_fd   = (uint32_t)fd;
+            vdc_state_unlock(ops);
         }
-        st->session.reserved[0] = open_seq + 1u;
         return fd;
     }
 
     if (smode == (uint32_t)Z8_VDC_M4_PROXY_OFF) {
         if (open_seq == 0u) {
             /* 1st open: Entry 0 Main RAW on primary */
+            st->session.reserved[0] = 1u;
+            vdc_state_unlock(ops);
             int fd = ops->stock_open ? ops->stock_open(path, mode) : -1;
             if (fd < 0) {
-                st->session.primary_failed = 1u;
-                st->diag_last_error = Z8_VDC_ERR_PRI_OPEN;
+                vdc_mark_primary_failed(st, ops, 1, Z8_VDC_ERR_PRI_OPEN);
                 return -1;
             }
-            st->session.reserved[0] = 1u;
             return fd;
         }
         /* 2nd open: Entry 1 Proxy virtual null sink */
         st->session.target_fd       = (uint32_t)Z8_VDC_FD_RAW_PROXY;
         st->session.virtual_null_fd = 1u;
         st->session.reserved[0]     = open_seq + 1u;
+        vdc_state_unlock(ops);
         return Z8_VDC_FD_RAW_PROXY;
     }
 
+    vdc_state_unlock(ops);
     return ops->stock_open ? ops->stock_open(path, mode) : -1;
 }
 
@@ -609,7 +688,7 @@ VDC_TEXT int z8_vdc_close_impl(Z8VideoDualState *st,
     if (!vdc_is_target_fd(st, fd)) {
         int rc = ops->stock_close ? ops->stock_close(fd) : -1;
         if (st && st->session.active && rc != 0) {
-            st->session.primary_failed = 1u;
+            vdc_mark_primary_failed(st, ops, 0, 0u);
         }
         return rc;
     }
@@ -620,14 +699,18 @@ VDC_TEXT int z8_vdc_close_impl(Z8VideoDualState *st,
 
     if (st->session.mode == (uint32_t)Z8_VDC_M2_PROXY_SUB_ONLY) {
         int sec_err = (st->session.secondary_failed != 0u) ? 1 : 0;
+        void *h = NULL;
+        vdc_state_lock(ops);
         if (st->session.sec_open != 0u && st->session.sec_dcf_handle != 0u) {
-            int drc = ops->dcf_close ? ops->dcf_close((void *)st->session.sec_dcf_handle) : -1;
+            h = (void *)st->session.sec_dcf_handle;
             st->session.sec_open = 0u;
             st->session.sec_closed = 1u;
+        }
+        vdc_state_unlock(ops);
+        if (h != NULL) {
+            int drc = ops->dcf_close ? ops->dcf_close(h) : -1;
             if (!vdc_dcf_ok(drc)) {
-                st->session.secondary_failed = 1u;
-                st->diag_secondary_errors++;
-                st->diag_last_error = (uint32_t)drc;
+                vdc_mark_secondary_failed(st, ops, (uint32_t)drc);
                 sec_err = 1;
             }
         }
@@ -643,41 +726,44 @@ VDC_TEXT int z8_vdc_close_impl(Z8VideoDualState *st,
         ops->stock_flush) {
         int f_rc = ops->stock_flush(fd);
         if (f_rc != 0) {
-            st->session.primary_failed = 1u;
-            st->diag_last_error = (uint32_t)f_rc;
+            vdc_mark_primary_failed(st, ops, 1, (uint32_t)f_rc);
             pri_err = 1;
         }
     }
     if (ops->stock_close) {
         int p_rc = ops->stock_close(fd);
         if (p_rc != 0) {
-            st->session.primary_failed = 1u;
-            st->diag_last_error = (uint32_t)p_rc;
+            vdc_mark_primary_failed(st, ops, 1, (uint32_t)p_rc);
             pri_err = 1;
         }
     } else {
         pri_err = 1;
     }
 
+    void *sec_h = NULL;
+    int do_sec_flush = 0;
+    vdc_state_lock(ops);
     if (st->session.sec_open != 0u && st->session.sec_dcf_handle != 0u) {
-        if (st->session.secondary_failed == 0u &&
-            st->session.primary_failed != 0u &&
-            ops->dcf_flush) {
-            int sf_rc = ops->dcf_flush((void *)st->session.sec_dcf_handle);
+        sec_h = (void *)st->session.sec_dcf_handle;
+        do_sec_flush = (st->session.secondary_failed == 0u &&
+                        st->session.primary_failed != 0u &&
+                        ops->dcf_flush != NULL) ? 1 : 0;
+        st->session.sec_open = 0u;
+        st->session.sec_closed = 1u;
+    }
+    vdc_state_unlock(ops);
+
+    if (sec_h != NULL) {
+        if (do_sec_flush) {
+            int sf_rc = ops->dcf_flush(sec_h);
             if (!vdc_dcf_ok(sf_rc)) {
-                st->session.secondary_failed = 1u;
-                st->diag_secondary_errors++;
-                st->diag_last_error = (uint32_t)sf_rc;
+                vdc_mark_secondary_failed(st, ops, (uint32_t)sf_rc);
                 sec_err = 1;
             }
         }
-        int drc = ops->dcf_close ? ops->dcf_close((void *)st->session.sec_dcf_handle) : -1;
-        st->session.sec_open = 0u;
-        st->session.sec_closed = 1u;
+        int drc = ops->dcf_close ? ops->dcf_close(sec_h) : -1;
         if (!vdc_dcf_ok(drc)) {
-            st->session.secondary_failed = 1u;
-            st->diag_secondary_errors++;
-            st->diag_last_error = (uint32_t)drc;
+            vdc_mark_secondary_failed(st, ops, (uint32_t)drc);
             sec_err = 1;
         }
     }
@@ -704,8 +790,10 @@ VDC_TEXT int z8_vdc_read_impl(Z8VideoDualState *st,
             *out_n = n;
         }
         if (rc == 0 && vdc_track_primary_4gb(st)) {
+            vdc_state_lock(ops);
             uint64_t new_pos = (uint64_t)st->session.reserved[1] + (uint64_t)n;
             st->session.reserved[1] = vdc_sat_u32(new_pos);
+            vdc_state_unlock(ops);
         }
         return rc;
     }
@@ -724,9 +812,7 @@ VDC_TEXT int z8_vdc_read_impl(Z8VideoDualState *st,
             if (out_n) {
                 *out_n = 0u;
             }
-            st->session.secondary_failed = 1u;
-            st->diag_secondary_errors++;
-            st->diag_last_error = Z8_VDC_ERR_SEC_STATE;
+            vdc_mark_secondary_failed(st, ops, Z8_VDC_ERR_SEC_STATE);
             return -1;
         }
         uint32_t n = 0u;
@@ -735,9 +821,7 @@ VDC_TEXT int z8_vdc_read_impl(Z8VideoDualState *st,
             *out_n = n;
         }
         if (!vdc_dcf_ok(drc)) {
-            st->session.secondary_failed = 1u;
-            st->diag_secondary_errors++;
-            st->diag_last_error = (uint32_t)drc;
+            vdc_mark_secondary_failed(st, ops, (uint32_t)drc);
             return -1;
         }
         st->session.sec_cur_pos += (uint64_t)n;
@@ -752,8 +836,7 @@ VDC_TEXT int z8_vdc_read_impl(Z8VideoDualState *st,
         *out_n = n;
     }
     if (rc != 0) {
-        st->session.primary_failed = 1u;
-        st->diag_last_error = (uint32_t)rc;
+        vdc_mark_primary_failed(st, ops, 1, (uint32_t)rc);
         return -1;
     }
     if (n > 0u &&
@@ -785,17 +868,20 @@ VDC_TEXT int z8_vdc_write_impl(Z8VideoDualState *st,
             *out_n = n;
         }
         if (st && st->session.active && (rc != 0 || n < len)) {
-            st->session.primary_failed = 1u;
-            st->diag_last_error = (rc != 0) ? (uint32_t)rc : Z8_VDC_ERR_PRI_WRITE;
+            vdc_mark_primary_failed(st, ops, 1,
+                                    (rc != 0) ? (uint32_t)rc : Z8_VDC_ERR_PRI_WRITE);
             return -1;
         }
         if (rc == 0 && vdc_track_primary_4gb(st)) {
+            vdc_state_lock(ops);
             uint64_t new_pos = (uint64_t)st->session.reserved[1] + (uint64_t)n;
             st->session.reserved[1] = vdc_sat_u32(new_pos);
             if (st->session.reserved[1] > st->session.reserved[2]) {
                 st->session.reserved[2] = st->session.reserved[1];
             }
-            vdc_maybe_trigger_4gb_stop_pos(st, ops, (uint64_t)st->session.reserved[2]);
+            uint64_t tracked_max = (uint64_t)st->session.reserved[2];
+            vdc_state_unlock(ops);
+            vdc_maybe_trigger_4gb_stop_pos(st, ops, tracked_max);
         }
         return rc;
     }
@@ -831,8 +917,8 @@ VDC_TEXT int z8_vdc_write_impl(Z8VideoDualState *st,
     uint32_t pri_written = 0u;
     int p_rc = ops->stock_write ? ops->stock_write(fd, buf, len, &pri_written) : -1;
     if (p_rc != 0 || pri_written < len) {
-        st->session.primary_failed = 1u;
-        st->diag_last_error = (p_rc != 0) ? (uint32_t)p_rc : Z8_VDC_ERR_PRI_WRITE;
+        vdc_mark_primary_failed(st, ops, 1,
+                                (p_rc != 0) ? (uint32_t)p_rc : Z8_VDC_ERR_PRI_WRITE);
         if (out_n) {
             *out_n = pri_written;
         }
@@ -867,8 +953,9 @@ VDC_TEXT int z8_vdc_seek_impl(Z8VideoDualState *st,
     if (!vdc_is_target_fd(st, fd)) {
         int rc = ops->stock_seek ? ops->stock_seek(fd, off, whence) : -1;
         if (st && st->session.active && rc != 0) {
-            st->session.primary_failed = 1u;
+            vdc_mark_primary_failed(st, ops, 0, 0u);
         } else if (rc == 0 && vdc_track_primary_4gb(st)) {
+            vdc_state_lock(ops);
             uint64_t pos = (uint64_t)st->session.reserved[1];
             uint64_t maxp = (uint64_t)st->session.reserved[2];
             if (whence == 0u) {
@@ -879,6 +966,7 @@ VDC_TEXT int z8_vdc_seek_impl(Z8VideoDualState *st,
                 pos = vdc_apply_seek_offset(maxp, off);
             }
             st->session.reserved[1] = vdc_sat_u32(pos);
+            vdc_state_unlock(ops);
         }
         return rc;
     }
@@ -898,8 +986,7 @@ VDC_TEXT int z8_vdc_seek_impl(Z8VideoDualState *st,
 
     int p_rc = ops->stock_seek ? ops->stock_seek(fd, off, whence) : -1;
     if (p_rc != 0) {
-        st->session.primary_failed = 1u;
-        st->diag_last_error = (uint32_t)p_rc;
+        vdc_mark_primary_failed(st, ops, 1, (uint32_t)p_rc);
         return -1;
     }
 
@@ -915,7 +1002,7 @@ VDC_TEXT int z8_vdc_flush_impl(Z8VideoDualState *st,
     if (!vdc_is_target_fd(st, fd)) {
         int rc = ops->stock_flush ? ops->stock_flush(fd) : -1;
         if (st && st->session.active && rc != 0) {
-            st->session.primary_failed = 1u;
+            vdc_mark_primary_failed(st, ops, 0, 0u);
         }
         return rc;
     }
@@ -929,16 +1016,12 @@ VDC_TEXT int z8_vdc_flush_impl(Z8VideoDualState *st,
             st->session.sec_open == 0u ||
             st->session.sec_dcf_handle == 0u ||
             !ops->dcf_flush) {
-            st->session.secondary_failed = 1u;
-            st->diag_secondary_errors++;
-            st->diag_last_error = Z8_VDC_ERR_SEC_STATE;
+            vdc_mark_secondary_failed(st, ops, Z8_VDC_ERR_SEC_STATE);
             return -1;
         }
         int drc = ops->dcf_flush((void *)st->session.sec_dcf_handle);
         if (!vdc_dcf_ok(drc)) {
-            st->session.secondary_failed = 1u;
-            st->diag_secondary_errors++;
-            st->diag_last_error = (uint32_t)drc;
+            vdc_mark_secondary_failed(st, ops, (uint32_t)drc);
             return -1;
         }
         return 0;
@@ -951,8 +1034,7 @@ VDC_TEXT int z8_vdc_flush_impl(Z8VideoDualState *st,
     if (st->session.primary_failed == 0u) {
         int p_rc = ops->stock_flush ? ops->stock_flush(fd) : -1;
         if (p_rc != 0) {
-            st->session.primary_failed = 1u;
-            st->diag_last_error = (uint32_t)p_rc;
+            vdc_mark_primary_failed(st, ops, 1, (uint32_t)p_rc);
             pri_err = 1;
         }
     }
@@ -962,9 +1044,7 @@ VDC_TEXT int z8_vdc_flush_impl(Z8VideoDualState *st,
         st->session.sec_dcf_handle != 0u) {
         int drc = ops->dcf_flush ? ops->dcf_flush((void *)st->session.sec_dcf_handle) : -1;
         if (!vdc_dcf_ok(drc)) {
-            st->session.secondary_failed = 1u;
-            st->diag_secondary_errors++;
-            st->diag_last_error = (uint32_t)drc;
+            vdc_mark_secondary_failed(st, ops, (uint32_t)drc);
             sec_err = 1;
         }
     }
@@ -1267,6 +1347,16 @@ VDC_TEXT static void bm_trigger_normal_stop(void) {
     ((fn_t)(uintptr_t)VDC_ROM_POST_STOP_EVENT)(VDC_DRAM_STOP_OBJ, VDC_STOP_EVENT_NORMAL);
 }
 
+VDC_TEXT static void bm_state_lock(void) {
+    typedef void (*mutex_fn_t)(void *);
+    ((mutex_fn_t)(uintptr_t)VDC_ROM_MUTEX_LOCK)((void *)(uintptr_t)VDC_DRAM_CTRL_MUTEX);
+}
+
+VDC_TEXT static void bm_state_unlock(void) {
+    typedef void (*mutex_fn_t)(void *);
+    ((mutex_fn_t)(uintptr_t)VDC_ROM_MUTEX_UNLOCK)((void *)(uintptr_t)VDC_DRAM_CTRL_MUTEX);
+}
+
 /* Native C3.11 Dual-Slot DCF Allocator & PrepareMovieFiles table populator.
  * Handles:
  *   M1: Primary Std + Secondary Std (1 file per card, split suppressed)
@@ -1430,6 +1520,11 @@ VDC_TEXT static int bm_dcf_dual_allocate(uint32_t primary_slot,
     }
     seq_pair[1] = ((getseq_fn_t)(uintptr_t)VDC_ROM_DCF_GET_SEQ)();
 
+    uint32_t expected_cards = res.num_cards;
+    uint32_t expected_cnt[2];
+    expected_cnt[0] = res.card[0].file_count;
+    expected_cnt[1] = res.card[1].file_count;
+
     uint32_t drc = ((create_fn_t)(uintptr_t)VDC_ROM_DCF_CREATE_CORE)(
         VDC_DCF_CREATE_MOVIE_MODE,
         &aux_zero,
@@ -1439,15 +1534,37 @@ VDC_TEXT static int bm_dcf_dual_allocate(uint32_t primary_slot,
         seq_pair,
         &res);
 
-    if (drc == Z8_VDC_DCF_OK) {
+    int count_ok = 0;
+    if (drc == Z8_VDC_DCF_OK &&
+        res.num_cards == expected_cards &&
+        res.num_cards <= 2u) {
+        count_ok = 1;
+        for (uint32_t c = 0u; c < expected_cards; c++) {
+            if (res.card[c].file_count != expected_cnt[c]) {
+                count_ok = 0;
+            }
+        }
+    }
+
+    if (drc == Z8_VDC_DCF_OK && count_ok) {
         (void)((post_fn_t)(uintptr_t)VDC_ROM_DCF_POST_CREATE)(0u, &res);
         ((mutex_fn_t)(uintptr_t)VDC_ROM_DCF_MUTEX_UNLOCK)(dcf_mutex);
         ((notify_fn_t)(uintptr_t)VDC_ROM_DCF_NOTIFY_CREATED)(
             VDC_DCF_CREATE_MOVIE_MODE, &res, &spec, seq_pair);
     } else {
         ((mutex_fn_t)(uintptr_t)VDC_ROM_DCF_MUTEX_UNLOCK)(dcf_mutex);
+        if (drc == Z8_VDC_DCF_OK) {
+            /* Count mismatch: cancel any created DCF IDs present in res */
+            uint32_t nc = (res.num_cards <= 2u) ? res.num_cards : 2u;
+            for (uint32_t c = 0u; c < nc; c++) {
+                uint32_t nf = (res.card[c].file_count <= 2u) ? res.card[c].file_count : 2u;
+                for (uint32_t f = 0u; f < nf; f++) {
+                    bm_dcf_delete_cancel(res.card[c].dcf_id[f]);
+                }
+            }
+        }
         ((mutex_fn_t)(uintptr_t)VDC_ROM_MUTEX_UNLOCK)(ctrl_mutex);
-        return (int)drc;
+        return (drc != Z8_VDC_DCF_OK) ? (int)drc : -1;
     }
 
     /* Extract created DCF IDs and resolve handles + paths */
@@ -1573,6 +1690,8 @@ VDC_RODATA static const Z8VdcOps k_vdc_bm_ops = {
     .dcf_release_handle   = bm_dcf_release_handle,
     .playback_db_register = bm_playback_db_register,
     .trigger_normal_stop  = bm_trigger_normal_stop,
+    .state_lock           = bm_state_lock,
+    .state_unlock         = bm_state_unlock,
 };
 
 VDC_TEXT int z8_vdc_enabled(void) {

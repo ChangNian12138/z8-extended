@@ -70,6 +70,10 @@ typedef struct Z8VdcOps {
     void (*dcf_release_handle)(void *handle);
     int (*playback_db_register)(uint32_t dcf_id, const void *date_time_6b);
     void (*trigger_normal_stop)(void);
+    /* Optional short-critical-section mutex for cross-stream Z8VideoDualState
+     * mutations (never held across any stock_* / dcf_* / callback invocation). */
+    void (*state_lock)(void);
+    void (*state_unlock)(void);
 } Z8VdcOps;
 
 int z8_vdc_prepare_impl(Z8VideoDualState *st,
