@@ -467,6 +467,11 @@ static int mock_dcf_dual_allocate(uint32_t primary_slot,
     if (g_mock.fail_dcf_alloc) {
         return -1;
     }
+    if (mode == (uint32_t)Z8_VDC_M4_PROXY_OFF) {
+        *out_secondary_id = 0u;
+        *out_secondary_handle = NULL;
+        return 0;
+    }
     *out_secondary_id = g_mock.assigned_sec_dcf_id;
     *out_secondary_handle = &g_mock.sec_handle_sentinel;
     return 0;
@@ -956,8 +961,11 @@ static void test_engine_m4_proxy_off_null_sink(void) {
     assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 5u, &ci, &fc) == 1);
     assert(st.session.mode == Z8_VDC_M4_PROXY_OFF);
     assert(st.session.virtual_null_fd == 1u);
-    assert(g_mock.stock_prepare_calls == 1);
-    assert(g_mock.dcf_alloc_calls == 0);
+    assert(st.session.sec_dcf_id == 0u);
+    assert(st.session.sec_dcf_handle == 0u);
+    assert(g_mock.stock_prepare_calls == 0); /* Must not call stock_prepare (would leak proxy MP4) */
+    assert(g_mock.dcf_alloc_calls == 1);
+    assert(g_mock.last_alloc_mode == Z8_VDC_M4_PROXY_OFF);
 
     int fd_raw = z8_vdc_open_impl(&st, &g_mock_ops, "DSC_0005.MOV", 1u);
     assert(fd_raw == 100);
@@ -1004,6 +1012,18 @@ static void test_engine_m4_proxy_off_null_sink(void) {
     assert(g_mock.stock_finalize_calls == 1);
     assert(g_mock.playback_db_reg_calls == 0);
     assert(g_mock.dcf_delete_cancel_calls == 0);
+    assert(st.diag_sessions_ok == 1u);
+
+    /* M4 allocation failure must fail prepare cleanly and increment diag_blocked_starts */
+    mock_reset();
+    g_mock.fail_dcf_alloc = 1;
+    uint32_t prev_blocked = st.diag_blocked_starts;
+    assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 5u, &ci, &fc) == 0);
+    assert(st.session.active == 0u);
+    assert(st.diag_blocked_starts == prev_blocked + 1u);
+    assert(g_mock.stock_prepare_calls == 0);
+    assert(g_mock.dcf_alloc_calls == 1);
+    assert(g_mock.last_alloc_mode == Z8_VDC_M4_PROXY_OFF);
 }
 
 static void test_engine_write_error_and_partial_cleanup(void) {

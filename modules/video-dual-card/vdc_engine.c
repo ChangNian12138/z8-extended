@@ -10,11 +10,19 @@
 
 #define VDC_DCF_TYPE_PROXY_MP4 UINT32_C(7)
 
-static int vdc_dcf_ok(int rc) {
+#ifndef V71R7_HOST_TEST
+#define VDC_TEXT   __attribute__((section(".video_dual")))
+#define VDC_RODATA __attribute__((section(".video_dual.rodata")))
+#else
+#define VDC_TEXT
+#define VDC_RODATA
+#endif
+
+VDC_TEXT static int vdc_dcf_ok(int rc) {
     return ((uint32_t)rc == Z8_VDC_DCF_OK) ? 1 : 0;
 }
 
-static void vdc_reset_session(Z8VdcSessionState *s) {
+VDC_TEXT static void vdc_reset_session(Z8VdcSessionState *s) {
     s->active             = 0u;
     s->mode               = (uint32_t)Z8_VDC_M0_PASSTHROUGH;
     s->movie_file_type    = 0u;
@@ -41,7 +49,7 @@ static void vdc_reset_session(Z8VdcSessionState *s) {
     s->reserved[3]        = 0u;
 }
 
-static int vdc_is_passthrough(const Z8VideoDualState *st) {
+VDC_TEXT static int vdc_is_passthrough(const Z8VideoDualState *st) {
     if (!st || !st->session.active ||
         st->session.mode == (uint32_t)Z8_VDC_M0_PASSTHROUGH) {
         return 1;
@@ -49,7 +57,7 @@ static int vdc_is_passthrough(const Z8VideoDualState *st) {
     return 0;
 }
 
-static int vdc_is_target_fd(const Z8VideoDualState *st, int fd) {
+VDC_TEXT static int vdc_is_target_fd(const Z8VideoDualState *st, int fd) {
     if (vdc_is_passthrough(st) || fd < 0) {
         return 0;
     }
@@ -59,7 +67,7 @@ static int vdc_is_target_fd(const Z8VideoDualState *st, int fd) {
     return ((uint32_t)fd == st->session.target_fd) ? 1 : 0;
 }
 
-static int vdc_track_primary_4gb(const Z8VideoDualState *st) {
+VDC_TEXT static int vdc_track_primary_4gb(const Z8VideoDualState *st) {
     if (!st || !st->session.active || st->session.need_4gb_stop == 0u) {
         return 0;
     }
@@ -69,11 +77,11 @@ static int vdc_track_primary_4gb(const Z8VideoDualState *st) {
                : 0;
 }
 
-static uint32_t vdc_sat_u32(uint64_t val) {
+VDC_TEXT static uint32_t vdc_sat_u32(uint64_t val) {
     return (val > (uint64_t)UINT32_MAX) ? UINT32_MAX : (uint32_t)val;
 }
 
-static uint64_t vdc_apply_seek_offset(uint64_t base, int64_t off) {
+VDC_TEXT static uint64_t vdc_apply_seek_offset(uint64_t base, int64_t off) {
     if (off >= 0) {
         return base + (uint64_t)off;
     }
@@ -81,7 +89,7 @@ static uint64_t vdc_apply_seek_offset(uint64_t base, int64_t off) {
     return (mag >= base) ? 0u : (base - mag);
 }
 
-static void vdc_maybe_trigger_4gb_stop_pos(Z8VideoDualState *st,
+VDC_TEXT static void vdc_maybe_trigger_4gb_stop_pos(Z8VideoDualState *st,
                                            const Z8VdcOps *ops,
                                            uint64_t max_pos) {
     if (z8_vdc_should_trigger_4gb_stop(st->session.need_4gb_stop,
@@ -95,11 +103,11 @@ static void vdc_maybe_trigger_4gb_stop_pos(Z8VideoDualState *st,
     }
 }
 
-static void vdc_maybe_trigger_4gb_stop(Z8VideoDualState *st, const Z8VdcOps *ops) {
+VDC_TEXT static void vdc_maybe_trigger_4gb_stop(Z8VideoDualState *st, const Z8VdcOps *ops) {
     vdc_maybe_trigger_4gb_stop_pos(st, ops, st->session.sec_max_pos);
 }
 
-static int vdc_write_secondary(Z8VideoDualState *st,
+VDC_TEXT static int vdc_write_secondary(Z8VideoDualState *st,
                                const Z8VdcOps *ops,
                                const void *buf,
                                uint32_t len,
@@ -170,7 +178,7 @@ static int vdc_write_secondary(Z8VideoDualState *st,
     return 0;
 }
 
-static int vdc_seek_secondary(Z8VideoDualState *st,
+VDC_TEXT static int vdc_seek_secondary(Z8VideoDualState *st,
                               const Z8VdcOps *ops,
                               int64_t off,
                               uint32_t whence) {
@@ -206,7 +214,7 @@ static int vdc_seek_secondary(Z8VideoDualState *st,
     return 0;
 }
 
-int z8_vdc_prepare_impl(Z8VideoDualState *st,
+VDC_TEXT int z8_vdc_prepare_impl(Z8VideoDualState *st,
                         const Z8VdcOps *ops,
                         void *prep_arg,
                         uint32_t movie_file_type,
@@ -276,8 +284,23 @@ int z8_vdc_prepare_impl(Z8VideoDualState *st,
     }
 
     if (dec.mode == (uint32_t)Z8_VDC_M4_PROXY_OFF) {
-        int ok = ops->stock_prepare ? ops->stock_prepare(prep_arg) : 0;
-        if (!ok) {
+        if (!ops->dcf_dual_allocate) {
+            st->diag_blocked_starts++;
+            st->diag_last_error = Z8_VDC_ERR_ALLOC;
+            return 0;
+        }
+        uint32_t sec_id = 0u;
+        void *sec_handle = NULL;
+        int alloc_rc = ops->dcf_dual_allocate(dec.primary_slot,
+                                              dec.secondary_slot,
+                                              (uint32_t)Z8_VDC_M4_PROXY_OFF,
+                                              movie_file_type,
+                                              prep_arg,
+                                              &sec_id,
+                                              &sec_handle);
+        if (alloc_rc != 0) {
+            st->diag_blocked_starts++;
+            st->diag_last_error = (uint32_t)alloc_rc;
             return 0;
         }
         st->session.active          = 1u;
@@ -287,7 +310,7 @@ int z8_vdc_prepare_impl(Z8VideoDualState *st,
         st->session.secondary_slot  = dec.secondary_slot;
         st->session.target_fd       = (uint32_t)Z8_VDC_FD_RAW_PROXY;
         st->session.virtual_null_fd = 1u;
-        return ok;
+        return 1;
     }
 
     /* M1 / M2 / M3: suppress stock 8-segment split when either card is FAT32 */
@@ -341,7 +364,7 @@ int z8_vdc_prepare_impl(Z8VideoDualState *st,
     return 1;
 }
 
-void z8_vdc_finalize_impl(Z8VideoDualState *st,
+VDC_TEXT void z8_vdc_finalize_impl(Z8VideoDualState *st,
                           const Z8VdcOps *ops,
                           const void *date_time_6b) {
     if (!ops) {
@@ -428,7 +451,7 @@ void z8_vdc_finalize_impl(Z8VideoDualState *st,
     vdc_reset_session(&st->session);
 }
 
-int z8_vdc_open_impl(Z8VideoDualState *st,
+VDC_TEXT int z8_vdc_open_impl(Z8VideoDualState *st,
                      const Z8VdcOps *ops,
                      const char *path,
                      uint32_t mode) {
@@ -577,7 +600,7 @@ int z8_vdc_open_impl(Z8VideoDualState *st,
     return ops->stock_open ? ops->stock_open(path, mode) : -1;
 }
 
-int z8_vdc_close_impl(Z8VideoDualState *st,
+VDC_TEXT int z8_vdc_close_impl(Z8VideoDualState *st,
                       const Z8VdcOps *ops,
                       int fd) {
     if (!ops) {
@@ -662,7 +685,7 @@ int z8_vdc_close_impl(Z8VideoDualState *st,
     return (pri_err || sec_err) ? -1 : 0;
 }
 
-int z8_vdc_read_impl(Z8VideoDualState *st,
+VDC_TEXT int z8_vdc_read_impl(Z8VideoDualState *st,
                      const Z8VdcOps *ops,
                      int fd,
                      void *buf,
@@ -743,7 +766,7 @@ int z8_vdc_read_impl(Z8VideoDualState *st,
     return 0;
 }
 
-int z8_vdc_write_impl(Z8VideoDualState *st,
+VDC_TEXT int z8_vdc_write_impl(Z8VideoDualState *st,
                       const Z8VdcOps *ops,
                       int fd,
                       const void *buf,
@@ -833,7 +856,7 @@ int z8_vdc_write_impl(Z8VideoDualState *st,
     return 0;
 }
 
-int z8_vdc_seek_impl(Z8VideoDualState *st,
+VDC_TEXT int z8_vdc_seek_impl(Z8VideoDualState *st,
                      const Z8VdcOps *ops,
                      int fd,
                      int64_t off,
@@ -883,7 +906,7 @@ int z8_vdc_seek_impl(Z8VideoDualState *st,
     return vdc_seek_secondary(st, ops, off, whence);
 }
 
-int z8_vdc_flush_impl(Z8VideoDualState *st,
+VDC_TEXT int z8_vdc_flush_impl(Z8VideoDualState *st,
                       const Z8VdcOps *ops,
                       int fd) {
     if (!ops) {
@@ -950,5 +973,663 @@ int z8_vdc_flush_impl(Z8VideoDualState *st,
 }
 
 #ifndef V71R7_HOST_TEST
-/* Bare-metal C3.11 ROM bindings and hook entry points are added in Task 5. */
+/* ============================================================================
+ * Bare-Metal Nikon Z8 C3.11 EL1 ROM Bindings, Dual-Slot DCF Adapter, and
+ * Exported Hook Entry Points (all placed in .video_dual / .video_dual.rodata).
+ * ============================================================================ */
+
+/* Verified C3.11 ROM function addresses (z8-c311-main.bin, BASE = 0x40160000) */
+#define VDC_ROM_PREPARE_MOVIE      UINT64_C(0x40728ec0)
+#define VDC_ROM_STOCK_OPEN         UINT64_C(0x4072840c)
+#define VDC_ROM_STOCK_CLOSE        UINT64_C(0x40728594)
+#define VDC_ROM_STOCK_READ         UINT64_C(0x4072868c)
+#define VDC_ROM_STOCK_WRITE        UINT64_C(0x407287b4)
+#define VDC_ROM_STOCK_SEEK         UINT64_C(0x407288e8)
+#define VDC_ROM_STOCK_FLUSH        UINT64_C(0x40728a08)
+
+#define VDC_ROM_MUTEX_LOCK         UINT64_C(0x40d2c674)
+#define VDC_ROM_MUTEX_UNLOCK       UINT64_C(0x40d2c660)
+#define VDC_ROM_CARDSLOT_PREPREL   UINT64_C(0x4031befc)
+#define VDC_ROM_MOVIE_ACQ_TOKEN    UINT64_C(0x40874284)
+#define VDC_ROM_DATETIME_TO_FAT    UINT64_C(0x408747d8)
+
+#define VDC_ROM_DCF_MUTEX_LOCK     UINT64_C(0x40875834)
+#define VDC_ROM_DCF_MUTEX_UNLOCK   UINT64_C(0x408758b4)
+#define VDC_ROM_DCF_PACK_ID        UINT64_C(0x4086cd04)
+#define VDC_ROM_DCF_READ_CARDINFO  UINT64_C(0x4085fef8)
+#define VDC_ROM_DCF_MERGE_CARDINFO UINT64_C(0x4085ff1c)
+#define VDC_ROM_DCF_GET_SEQ        UINT64_C(0x4086f00c)
+#define VDC_ROM_DCF_CREATE_CORE    UINT64_C(0x40866800)
+#define VDC_ROM_DCF_POST_CREATE    UINT64_C(0x4086f05c)
+#define VDC_ROM_DCF_NOTIFY_CREATED UINT64_C(0x40866b18)
+
+#define VDC_ROM_DCF_GET_HANDLE     UINT64_C(0x4085a8e0)
+#define VDC_ROM_DCF_GET_PATH       UINT64_C(0x4085bfe0)
+#define VDC_ROM_DCF_OPEN           UINT64_C(0x4085b098)
+#define VDC_ROM_DCF_CLOSE          UINT64_C(0x4085b3f4)
+#define VDC_ROM_DCF_READ           UINT64_C(0x4085b9e0)
+#define VDC_ROM_DCF_WRITE          UINT64_C(0x4085b85c)
+#define VDC_ROM_DCF_SEEK           UINT64_C(0x4085ba00)
+#define VDC_ROM_DCF_FLUSH          UINT64_C(0x4085cc70)
+#define VDC_ROM_DCF_CHECK_SIZE     UINT64_C(0x4085c0d0)
+#define VDC_ROM_DCF_COMMIT         UINT64_C(0x40863c4c)
+#define VDC_ROM_DCF_DELETE_CANCEL  UINT64_C(0x4085ac54)
+#define VDC_ROM_DCF_RELEASE_HANDLE UINT64_C(0x4085aa7c)
+#define VDC_ROM_PLAYBACK_DB_REG    UINT64_C(0x4070c260)
+#define VDC_ROM_POST_STOP_EVENT    UINT64_C(0x40c002a0)
+
+/* Verified C3.11 DRAM globals */
+#define VDC_DRAM_STOP_OBJ          UINT64_C(0xA0460ba70)
+#define VDC_DRAM_REC_MODE          UINT64_C(0xA0460be68)
+#define VDC_DRAM_CTRL_MUTEX        UINT64_C(0xA046161f4)
+#define VDC_DRAM_MOVIE_TOKEN       UINT64_C(0xA04616210)
+#define VDC_DRAM_CTRL_HDR          UINT64_C(0xA04616238)
+#define VDC_DRAM_HANDLE_TBL        UINT64_C(0xA04616260)
+#define VDC_DRAM_OPEN_COUNT        UINT64_C(0xA04616670)
+#define VDC_DRAM_CUR_SEG_IDX       UINT64_C(0xA04616674)
+#define VDC_DRAM_DCF_MUTEX         UINT64_C(0xA048229f0)
+#define VDC_DRAM_DCF_CARD_CTX      UINT64_C(0xA04822af8)
+
+#define VDC_HANDLE_TBL_STRIDE      0x68u
+#define VDC_HANDLE_TBL_BYTES       0x410u
+#define VDC_CTRL_HDR_BYTES         0x28u
+#define VDC_PLAYBACK_DB_OK         UINT32_C(0x04250080)
+#define VDC_DCF_CREATE_MOVIE_MODE  5u
+#define VDC_STOP_EVENT_NORMAL      UINT32_C(0x4000)
+
+/* Stock C3.11 0x440d16f0 table mapping MovieFileType (0..6) -> DCF file type */
+VDC_RODATA static const uint32_t k_vdc_dcf_type_tbl[7] = {
+    5u, /* 0: fallback MOV */
+    7u, /* 1: H.264 MP4 */
+    5u, /* 2: H.265 8-bit MOV */
+    5u, /* 3: H.265 10-bit MOV */
+    5u, /* 4: ProRes 422 HQ MOV */
+    5u, /* 5: ProRes RAW HQ MOV */
+    6u  /* 6: N-RAW NEV */
+};
+
+VDC_RODATA static const char k_vdc_m4_placeholder_path[16] = "NULL_PROXY.MP4";
+
+/* Stock DCF_CreateCore (0x40866800) spec layout (verified at 0x407292d4/0x40729540) */
+typedef struct {
+    uint32_t dcf_type;
+    uint32_t pad;
+    uint64_t est_size;
+} VdcDcfSpecEntry;
+
+typedef struct {
+    uint32_t        count;
+    uint32_t        pad;
+    VdcDcfSpecEntry entry[2];
+} VdcDcfSpec;
+
+_Static_assert(sizeof(VdcDcfSpec) == 0x28u, "VdcDcfSpec must be 40 B");
+_Static_assert(offsetof(VdcDcfSpec, entry) == 0x08u, "entry[0] at +0x08");
+
+/* Stock DCF_CreateCore (0x40866800) result layout (verified at 0x40866ce8/0x4086f2c0) */
+typedef struct {
+    uint32_t file_count;
+    uint32_t dcf_id[2];
+} VdcDcfCardRes;
+
+typedef struct {
+    uint32_t      num_cards;
+    VdcDcfCardRes card[2];
+    uint32_t      post[4];
+} VdcDcfResult;
+
+_Static_assert(offsetof(VdcDcfResult, card) == 0x04u, "card[0] at +0x04");
+_Static_assert(sizeof(VdcDcfCardRes) == 0x0cu, "VdcDcfCardRes stride 0x0c");
+_Static_assert(offsetof(VdcDcfResult, post) == 0x1cu, "post at +0x1c");
+
+/* Stock PlaybackDB_Register (0x4070c260) argument layout (verified at 0x407299c0) */
+typedef struct {
+    uint32_t dcf_id;
+    uint32_t zero;
+    uint8_t  fat_dt[20];
+} VdcPlaybackDbArg;
+
+_Static_assert(sizeof(VdcPlaybackDbArg) == 28u, "VdcPlaybackDbArg must be 28 B");
+_Static_assert(offsetof(VdcPlaybackDbArg, fat_dt) == 8u, "fat_dt at +0x08");
+
+/* Displaced prologue trampoline for stock FinalizeMovieFiles (0x4072986c) */
+extern void z8_vdc_stock_finalize_tramp(void);
+
+/* Scalar memory helpers using volatile stores to prevent libc memset/memcpy calls */
+VDC_TEXT static void vdc_zero_bytes(void *dst, uint32_t len) {
+    volatile uint8_t *p = (volatile uint8_t *)dst;
+    for (uint32_t i = 0u; i < len; i++) {
+        p[i] = 0u;
+    }
+}
+
+VDC_TEXT static void vdc_copy_bytes(void *dst, const void *src, uint32_t len) {
+    volatile uint8_t *d = (volatile uint8_t *)dst;
+    const volatile uint8_t *s = (const volatile uint8_t *)src;
+    for (uint32_t i = 0u; i < len; i++) {
+        d[i] = s[i];
+    }
+}
+
+VDC_TEXT static void vdc_strlcpy32(char *dst, const char *src) {
+    volatile char *d = (volatile char *)dst;
+    uint32_t i = 0u;
+    if (src) {
+        for (; i < 31u && src[i] != '\0'; i++) {
+            d[i] = src[i];
+        }
+    }
+    for (; i < 32u; i++) {
+        d[i] = '\0';
+    }
+}
+
+VDC_TEXT static int bm_stock_prepare(void *prep_arg) {
+    typedef int (*fn_t)(void *);
+    return ((fn_t)(uintptr_t)VDC_ROM_PREPARE_MOVIE)(prep_arg);
+}
+
+VDC_TEXT static void bm_stock_finalize(void) {
+    z8_vdc_stock_finalize_tramp();
+}
+
+VDC_TEXT static int bm_stock_open(const char *path, uint32_t mode) {
+    typedef int (*fn_t)(const char *, uint32_t);
+    return ((fn_t)(uintptr_t)VDC_ROM_STOCK_OPEN)(path, mode);
+}
+
+VDC_TEXT static int bm_stock_close(int fd) {
+    typedef int (*fn_t)(int);
+    return ((fn_t)(uintptr_t)VDC_ROM_STOCK_CLOSE)(fd);
+}
+
+VDC_TEXT static int bm_stock_read(int fd, void *buf, uint32_t len, uint32_t *out_n) {
+    typedef int (*fn_t)(int, void *, uint32_t, uint32_t *);
+    return ((fn_t)(uintptr_t)VDC_ROM_STOCK_READ)(fd, buf, len, out_n);
+}
+
+VDC_TEXT static int bm_stock_write(int fd, const void *buf, uint32_t len, uint32_t *out_n) {
+    typedef int (*fn_t)(int, const void *, uint32_t, uint32_t *);
+    return ((fn_t)(uintptr_t)VDC_ROM_STOCK_WRITE)(fd, buf, len, out_n);
+}
+
+VDC_TEXT static int bm_stock_seek(int fd, int64_t off, uint32_t whence) {
+    typedef int (*fn_t)(int, int64_t, uint32_t);
+    return ((fn_t)(uintptr_t)VDC_ROM_STOCK_SEEK)(fd, off, whence);
+}
+
+/* Stock 0x40728a08 returns fd (>= 0) on success and -1 on error (0x40728ad8).
+ * Normalize to 0 = success, -1 = error for Z8VdcOps. */
+VDC_TEXT static int bm_stock_flush(int fd) {
+    typedef int (*fn_t)(int);
+    int rc = ((fn_t)(uintptr_t)VDC_ROM_STOCK_FLUSH)(fd);
+    return (rc < 0) ? -1 : 0;
+}
+
+VDC_TEXT static uint32_t bm_read_rec_mode(void) {
+    return *(const volatile uint32_t *)(uintptr_t)VDC_DRAM_REC_MODE;
+}
+
+/* Translate MovieFileOps open mode identically to 0x40728454..0x40728470 */
+VDC_TEXT static int bm_dcf_open(void **handle_slot, uint32_t mode) {
+    typedef int (*fn_t)(void **, uint32_t);
+    uint32_t dcf_flags = (mode == 2u) ? 2u : ((mode == 1u) ? 0x101u : 0u);
+    return ((fn_t)(uintptr_t)VDC_ROM_DCF_OPEN)(handle_slot, dcf_flags);
+}
+
+VDC_TEXT static int bm_dcf_close(void *handle) {
+    typedef int (*fn_t)(void *);
+    return ((fn_t)(uintptr_t)VDC_ROM_DCF_CLOSE)(handle);
+}
+
+VDC_TEXT static int bm_dcf_read(void *handle, void *buf, uint32_t len, uint32_t *out_n) {
+    typedef int (*fn_t)(void *, void *, uint32_t, uint32_t *);
+    return ((fn_t)(uintptr_t)VDC_ROM_DCF_READ)(handle, buf, len, out_n);
+}
+
+VDC_TEXT static int bm_dcf_write(void *handle, const void *buf, uint32_t len, uint32_t *out_n) {
+    typedef int (*fn_t)(void *, const void *, uint32_t, uint32_t *);
+    return ((fn_t)(uintptr_t)VDC_ROM_DCF_WRITE)(handle, buf, len, out_n);
+}
+
+/* Stock 0x4085ba00 returns bool in bit 0 (1 = success, 0 = error; verified at
+ * 0x407289dc mvn+sbfx). Normalize cleanly to 0 = success, -1 = error. */
+VDC_TEXT static int bm_dcf_seek(void *handle,
+                                int64_t off,
+                                uint32_t whence,
+                                int64_t *out_pos) {
+    typedef uint32_t (*fn_t)(void *, int64_t, uint32_t, int64_t *);
+    uint32_t dcf_whence = (whence == 2u) ? 2u : ((whence == 1u) ? 1u : 0u);
+    int64_t pos = 0;
+    uint32_t rc = ((fn_t)(uintptr_t)VDC_ROM_DCF_SEEK)(handle, off, dcf_whence, &pos);
+    if (out_pos) {
+        *out_pos = pos;
+    }
+    return ((rc & 1u) != 0u) ? 0 : -1;
+}
+
+VDC_TEXT static int bm_dcf_flush(void *handle) {
+    typedef int (*fn_t)(void *);
+    return ((fn_t)(uintptr_t)VDC_ROM_DCF_FLUSH)(handle);
+}
+
+VDC_TEXT static uint64_t bm_dcf_check_size(void *handle) {
+    typedef uint64_t (*fn_t)(void *);
+    return ((fn_t)(uintptr_t)VDC_ROM_DCF_CHECK_SIZE)(handle);
+}
+
+/* Stock 0x40863c4c returns bool in bit 0 (1 = success, 0 = fail; 0x407298f8). */
+VDC_TEXT static int bm_dcf_commit(uint64_t size_res) {
+    typedef uint32_t (*fn_t)(uint64_t);
+    if (size_res == 0u) {
+        return -1;
+    }
+    uint32_t ok = ((fn_t)(uintptr_t)VDC_ROM_DCF_COMMIT)(size_res);
+    return ((ok & 1u) != 0u) ? 0 : -1;
+}
+
+VDC_TEXT static void bm_dcf_delete_cancel(uint32_t dcf_id) {
+    typedef void (*fn_t)(uint32_t);
+    if (dcf_id != 0u) {
+        ((fn_t)(uintptr_t)VDC_ROM_DCF_DELETE_CANCEL)(dcf_id);
+    }
+}
+
+VDC_TEXT static void bm_dcf_release_handle(void *handle) {
+    typedef void (*fn_t)(void *);
+    if (handle != NULL) {
+        ((fn_t)(uintptr_t)VDC_ROM_DCF_RELEASE_HANDLE)(handle);
+    }
+}
+
+/* Matches 0x407299c0..0x407299f8: converts 10-byte camera datetime at
+ * 0xA04616238+0x0c via 0x408747d8, passes [dcf_id, 0, fat_dt...] to 0x4070c260,
+ * checks return == 0x04250080. */
+VDC_TEXT static int bm_playback_db_register(uint32_t dcf_id, const void *date_time_10b) {
+    typedef int (*dt_fn_t)(void *, const void *);
+    typedef uint32_t (*pb_fn_t)(void *);
+    if (dcf_id == 0u || date_time_10b == NULL) {
+        return -1;
+    }
+    VdcPlaybackDbArg arg;
+    vdc_zero_bytes(&arg, (uint32_t)sizeof(arg));
+    arg.dcf_id = dcf_id;
+    int dt_rc = ((dt_fn_t)(uintptr_t)VDC_ROM_DATETIME_TO_FAT)(arg.fat_dt, date_time_10b);
+    if (dt_rc != 0) {
+        return dt_rc;
+    }
+    uint32_t rc = ((pb_fn_t)(uintptr_t)VDC_ROM_PLAYBACK_DB_REG)(&arg);
+    return (rc == VDC_PLAYBACK_DB_OK) ? 0 : (int)rc;
+}
+
+VDC_TEXT static void bm_trigger_normal_stop(void) {
+    typedef void (*fn_t)(uintptr_t, uint32_t);
+    ((fn_t)(uintptr_t)VDC_ROM_POST_STOP_EVENT)(VDC_DRAM_STOP_OBJ, VDC_STOP_EVENT_NORMAL);
+}
+
+/* Native C3.11 Dual-Slot DCF Allocator & PrepareMovieFiles table populator.
+ * Handles:
+ *   M1: Primary Std + Secondary Std (1 file per card, split suppressed)
+ *   M2: Primary RAW + Secondary Proxy MP4 (1 file per card, Entry 1 kind = 0)
+ *   M3: Primary RAW+Proxy + Secondary Proxy MP4 (2 files on pri, 1 on sec)
+ *   M4: Primary RAW only (1 file on pri, 0 proxy created, Entry 1 kind = 0)
+ */
+VDC_TEXT static int bm_dcf_dual_allocate(uint32_t primary_slot,
+                                         uint32_t secondary_slot,
+                                         uint32_t mode,
+                                         uint32_t movie_file_type,
+                                         void *prep_arg,
+                                         uint32_t *out_secondary_id,
+                                         void **out_secondary_handle) {
+    typedef void (*mutex_fn_t)(void *);
+    typedef void (*dcf_lock_fn_t)(void *, uint32_t, uint32_t);
+    typedef void (*token_fn_t)(uint32_t);
+    typedef void (*preprel_fn_t)(uint32_t, uint32_t, uint32_t);
+    typedef int (*dt_fn_t)(void *, const void *);
+    typedef uint32_t (*pack_fn_t)(uint32_t, uint32_t, uint32_t, uint32_t);
+    typedef void (*cardinfo_fn_t)(void *, void *);
+    typedef uint32_t (*getseq_fn_t)(void);
+    typedef uint32_t (*create_fn_t)(uint32_t, const uint64_t *, const void *,
+                                    const void *, void *, const uint32_t *, void *);
+    typedef uint32_t (*post_fn_t)(uint32_t, void *);
+    typedef void (*notify_fn_t)(uint32_t, void *, const void *, const uint32_t *);
+    typedef void *(*geth_fn_t)(uint32_t);
+    typedef const char *(*getp_fn_t)(void *);
+
+    if (out_secondary_id) {
+        *out_secondary_id = 0u;
+    }
+    if (out_secondary_handle) {
+        *out_secondary_handle = NULL;
+    }
+    if (!prep_arg || primary_slot > 1u || movie_file_type == 0u || movie_file_type > 6u) {
+        return -1;
+    }
+
+    int need_sec = (mode != (uint32_t)Z8_VDC_M4_PROXY_OFF) ? 1 : 0;
+    if (need_sec && secondary_slot > 1u) {
+        return -1;
+    }
+    if (mode != (uint32_t)Z8_VDC_M1_STD_BOTH &&
+        movie_file_type != 5u && movie_file_type != 6u) {
+        return -1;
+    }
+
+    uint8_t *pa = (uint8_t *)prep_arg;
+    const void *date_time_10b = *(const void *const *)(pa + 0x18);
+    if (!date_time_10b) {
+        return -1;
+    }
+    uint64_t est_size = *(const uint64_t *)(pa + 0x20);
+    uint32_t is_raw_dual = *(const uint32_t *)(pa + 0x28);
+
+    void *const *card_ctx_tbl = (void *const *)(uintptr_t)VDC_DRAM_DCF_CARD_CTX;
+    void *card_ctx_pri = card_ctx_tbl[primary_slot];
+    void *card_ctx_sec = need_sec ? card_ctx_tbl[secondary_slot] : NULL;
+    if (!card_ctx_pri || (need_sec && !card_ctx_sec)) {
+        return -1;
+    }
+
+    uint8_t fat_dt[8];
+    vdc_zero_bytes(fat_dt, (uint32_t)sizeof(fat_dt));
+    if (((dt_fn_t)(uintptr_t)VDC_ROM_DATETIME_TO_FAT)(fat_dt, date_time_10b) != 0) {
+        return -1;
+    }
+
+    /* Match stock PrepareMovieFiles (0x40728ee4..0x40728f88) prologue */
+    vdc_zero_bytes(pa + 0x30, 0x60u);
+    ((token_fn_t)(uintptr_t)VDC_ROM_MOVIE_ACQ_TOKEN)(
+        *(const volatile uint32_t *)(uintptr_t)VDC_DRAM_MOVIE_TOKEN);
+    ((preprel_fn_t)(uintptr_t)VDC_ROM_CARDSLOT_PREPREL)(
+        0u, 1u, (movie_file_type < 4u) ? 1u : 0u);
+    ((preprel_fn_t)(uintptr_t)VDC_ROM_CARDSLOT_PREPREL)(1u, 1u, 0u);
+
+    void *ctrl_mutex = (void *)(uintptr_t)VDC_DRAM_CTRL_MUTEX;
+    ((mutex_fn_t)(uintptr_t)VDC_ROM_MUTEX_LOCK)(ctrl_mutex);
+
+    uint8_t *ctrl_hdr = (uint8_t *)(uintptr_t)VDC_DRAM_CTRL_HDR;
+    uint8_t *htbl = (uint8_t *)(uintptr_t)VDC_DRAM_HANDLE_TBL;
+    vdc_zero_bytes(ctrl_hdr, VDC_CTRL_HDR_BYTES);
+    vdc_zero_bytes(htbl, VDC_HANDLE_TBL_BYTES);
+    *(volatile uint32_t *)(uintptr_t)VDC_DRAM_OPEN_COUNT = 0u;
+    *(volatile uint32_t *)(uintptr_t)VDC_DRAM_CUR_SEG_IDX = 0u;
+
+    /* Populate controller header at 0xA04616238 identically to 0x40728fb0..0x40728ff0.
+     * For M1 (std video), file_count = 1 (suppresses 8-segment LinkageFile loop).
+     * For M2/M3/M4 (RAW+Proxy), file_count = 2 so stock FinalizeMovieFiles scans
+     * Entry 0 & Entry 1 (skipping Entry 1 whenever its kind == 0). */
+    uint32_t ctrl_file_count = (mode == (uint32_t)Z8_VDC_M1_STD_BOTH) ? 1u : 2u;
+    *(uint32_t *)(ctrl_hdr + 0x00) = movie_file_type;
+    *(uint32_t *)(ctrl_hdr + 0x04) = primary_slot;
+    *(uint32_t *)(ctrl_hdr + 0x08) = ctrl_file_count;
+    vdc_copy_bytes(ctrl_hdr + 0x0c, date_time_10b, 10u);
+    *(uint64_t *)(ctrl_hdr + 0x18) = est_size;
+    *(uint32_t *)(ctrl_hdr + 0x20) = (mode == (uint32_t)Z8_VDC_M1_STD_BOTH) ? 0u : is_raw_dual;
+
+    /* Build spec & initial result for DCF_CreateCore (0x40866800) */
+    VdcDcfSpec spec;
+    VdcDcfResult res;
+    vdc_zero_bytes(&spec, (uint32_t)sizeof(spec));
+    vdc_zero_bytes(&res, (uint32_t)sizeof(res));
+
+    pack_fn_t pack_id = (pack_fn_t)(uintptr_t)VDC_ROM_DCF_PACK_ID;
+    uint32_t dcf_type = k_vdc_dcf_type_tbl[movie_file_type];
+
+    if (mode == (uint32_t)Z8_VDC_M1_STD_BOTH) {
+        spec.count = 1u;
+        spec.entry[0].dcf_type = dcf_type;
+        spec.entry[0].est_size = est_size;
+        res.num_cards = 2u;
+        res.card[0].file_count = 1u;
+        res.card[0].dcf_id[0] = pack_id(primary_slot, 0u, 0u, dcf_type);
+        res.card[1].file_count = 1u;
+        res.card[1].dcf_id[0] = pack_id(secondary_slot, 0u, 0u, dcf_type);
+    } else if (mode == (uint32_t)Z8_VDC_M2_PROXY_SUB_ONLY) {
+        spec.count = 2u;
+        spec.entry[0].dcf_type = movie_file_type;
+        spec.entry[1].dcf_type = VDC_DCF_TYPE_PROXY_MP4;
+        res.num_cards = 2u;
+        res.card[0].file_count = 1u;
+        res.card[0].dcf_id[0] = pack_id(primary_slot, 0u, 0u, movie_file_type);
+        res.card[1].file_count = 1u;
+        res.card[1].dcf_id[0] = pack_id(secondary_slot, 0u, 0u, VDC_DCF_TYPE_PROXY_MP4);
+    } else if (mode == (uint32_t)Z8_VDC_M3_PROXY_BOTH) {
+        spec.count = 2u;
+        spec.entry[0].dcf_type = movie_file_type;
+        spec.entry[1].dcf_type = VDC_DCF_TYPE_PROXY_MP4;
+        res.num_cards = 2u;
+        res.card[0].file_count = 2u;
+        res.card[0].dcf_id[0] = pack_id(primary_slot, 0u, 0u, movie_file_type);
+        res.card[0].dcf_id[1] = pack_id(primary_slot, 0u, 0u, VDC_DCF_TYPE_PROXY_MP4);
+        res.card[1].file_count = 1u;
+        res.card[1].dcf_id[0] = pack_id(secondary_slot, 0u, 0u, VDC_DCF_TYPE_PROXY_MP4);
+    } else {
+        /* M4: allocate ONLY 1 primary RAW DCF entry (zero proxy file leaked) */
+        spec.count = 1u;
+        spec.entry[0].dcf_type = movie_file_type;
+        res.num_cards = 1u;
+        res.card[0].file_count = 1u;
+        res.card[0].dcf_id[0] = pack_id(primary_slot, 0u, 0u, movie_file_type);
+    }
+
+    uint8_t card_info_128b[128];
+    vdc_zero_bytes(card_info_128b, (uint32_t)sizeof(card_info_128b));
+
+    uint64_t aux_zero = 0u;
+    uint32_t seq_pair[2];
+    seq_pair[0] = 0u;
+    seq_pair[1] = 0u;
+
+    /* Lock DCF mutex (0xA048229f0), read+merge card info, invoke DCF_CreateCore */
+    void *dcf_mutex = (void *)(uintptr_t)VDC_DRAM_DCF_MUTEX;
+    ((dcf_lock_fn_t)(uintptr_t)VDC_ROM_DCF_MUTEX_LOCK)(dcf_mutex, 200u, 50u);
+
+    ((cardinfo_fn_t)(uintptr_t)VDC_ROM_DCF_READ_CARDINFO)(card_ctx_pri, card_info_128b);
+    if (res.num_cards == 2u) {
+        ((cardinfo_fn_t)(uintptr_t)VDC_ROM_DCF_MERGE_CARDINFO)(card_ctx_sec, card_info_128b);
+    }
+    seq_pair[1] = ((getseq_fn_t)(uintptr_t)VDC_ROM_DCF_GET_SEQ)();
+
+    uint32_t drc = ((create_fn_t)(uintptr_t)VDC_ROM_DCF_CREATE_CORE)(
+        VDC_DCF_CREATE_MOVIE_MODE,
+        &aux_zero,
+        fat_dt,
+        &spec,
+        card_info_128b,
+        seq_pair,
+        &res);
+
+    if (drc == Z8_VDC_DCF_OK) {
+        (void)((post_fn_t)(uintptr_t)VDC_ROM_DCF_POST_CREATE)(0u, &res);
+        ((mutex_fn_t)(uintptr_t)VDC_ROM_DCF_MUTEX_UNLOCK)(dcf_mutex);
+        ((notify_fn_t)(uintptr_t)VDC_ROM_DCF_NOTIFY_CREATED)(
+            VDC_DCF_CREATE_MOVIE_MODE, &res, &spec, seq_pair);
+    } else {
+        ((mutex_fn_t)(uintptr_t)VDC_ROM_DCF_MUTEX_UNLOCK)(dcf_mutex);
+        ((mutex_fn_t)(uintptr_t)VDC_ROM_MUTEX_UNLOCK)(ctrl_mutex);
+        return (int)drc;
+    }
+
+    /* Extract created DCF IDs and resolve handles + paths */
+    uint32_t pri_id = res.card[0].dcf_id[0];
+    uint32_t pri_proxy_id = (mode == (uint32_t)Z8_VDC_M3_PROXY_BOTH)
+                                ? res.card[0].dcf_id[1]
+                                : 0u;
+    uint32_t sec_id = (res.num_cards == 2u) ? res.card[1].dcf_id[0] : 0u;
+
+    geth_fn_t get_handle = (geth_fn_t)(uintptr_t)VDC_ROM_DCF_GET_HANDLE;
+    getp_fn_t get_path = (getp_fn_t)(uintptr_t)VDC_ROM_DCF_GET_PATH;
+
+    void *pri_h = get_handle(pri_id);
+    const char *pri_path = pri_h ? get_path(pri_h) : NULL;
+
+    void *pri_proxy_h = NULL;
+    const char *pri_proxy_path = NULL;
+    if (mode == (uint32_t)Z8_VDC_M3_PROXY_BOTH) {
+        pri_proxy_h = get_handle(pri_proxy_id);
+        pri_proxy_path = pri_proxy_h ? get_path(pri_proxy_h) : NULL;
+    }
+
+    void *sec_h = NULL;
+    const char *sec_path = NULL;
+    if (need_sec) {
+        sec_h = get_handle(sec_id);
+        if (mode == (uint32_t)Z8_VDC_M2_PROXY_SUB_ONLY) {
+            sec_path = sec_h ? get_path(sec_h) : NULL;
+        }
+    }
+
+    int ok = (pri_h != NULL && pri_path != NULL);
+    if (mode == (uint32_t)Z8_VDC_M3_PROXY_BOTH &&
+        (pri_proxy_h == NULL || pri_proxy_path == NULL)) {
+        ok = 0;
+    }
+    if (need_sec && sec_h == NULL) {
+        ok = 0;
+    }
+    if (mode == (uint32_t)Z8_VDC_M2_PROXY_SUB_ONLY && sec_path == NULL) {
+        ok = 0;
+    }
+
+    if (!ok) {
+        bm_dcf_delete_cancel(pri_id);
+        bm_dcf_release_handle(pri_h);
+        if (pri_proxy_id != 0u) {
+            bm_dcf_delete_cancel(pri_proxy_id);
+            bm_dcf_release_handle(pri_proxy_h);
+        }
+        if (sec_id != 0u) {
+            bm_dcf_delete_cancel(sec_id);
+            bm_dcf_release_handle(sec_h);
+        }
+        ((mutex_fn_t)(uintptr_t)VDC_ROM_MUTEX_UNLOCK)(ctrl_mutex);
+        return -1;
+    }
+
+    /* Fill Entry 0 in 0xA04616260 (Primary main file) and prep_arg + 0x30/0x38/0x88 */
+    uint8_t *e0 = htbl;
+    *(uint32_t *)(e0 + 0x00) = 1u;
+    *(uint32_t *)(e0 + 0x04) = pri_id;
+    *(void **)(e0 + 0x08) = pri_h;
+    vdc_strlcpy32((char *)(e0 + 0x38), pri_path);
+
+    *(uint32_t *)(pa + 0x30) = pri_id;
+    *(char **)(pa + 0x38) = (char *)(e0 + 0x38);
+    *(uint32_t *)(pa + 0x88) = 1u;
+
+    /* Fill Entry 1 & prep_arg + 0x90/0x98/0xe8 for RAW modes (M2/M3/M4) */
+    if (mode != (uint32_t)Z8_VDC_M1_STD_BOTH) {
+        uint8_t *e1 = htbl + VDC_HANDLE_TBL_STRIDE;
+        if (mode == (uint32_t)Z8_VDC_M3_PROXY_BOTH) {
+            *(uint32_t *)(e1 + 0x00) = 1u;
+            *(uint32_t *)(e1 + 0x04) = pri_proxy_id;
+            *(void **)(e1 + 0x08) = pri_proxy_h;
+            vdc_strlcpy32((char *)(e1 + 0x38), pri_proxy_path);
+            *(uint32_t *)(pa + 0x90) = pri_proxy_id;
+        } else if (mode == (uint32_t)Z8_VDC_M2_PROXY_SUB_ONLY) {
+            /* Entry 1 kind stays 0 so stock FinalizeMovieFiles skips it */
+            vdc_strlcpy32((char *)(e1 + 0x38), sec_path);
+            *(uint32_t *)(pa + 0x90) = sec_id;
+        } else {
+            /* M4: Entry 1 kind stays 0; pass non-zero synthetic tag for DRAM pool */
+            vdc_strlcpy32((char *)(e1 + 0x38), k_vdc_m4_placeholder_path);
+            *(uint32_t *)(pa + 0x90) = (pri_id & ~UINT32_C(0xF)) | VDC_DCF_TYPE_PROXY_MP4;
+        }
+        *(char **)(pa + 0x98) = (char *)(e1 + 0x38);
+        *(uint32_t *)(pa + 0xe8) = 1u;
+    }
+
+    ((mutex_fn_t)(uintptr_t)VDC_ROM_MUTEX_UNLOCK)(ctrl_mutex);
+
+    if (out_secondary_id) {
+        *out_secondary_id = sec_id;
+    }
+    if (out_secondary_handle) {
+        *out_secondary_handle = sec_h;
+    }
+    return 0;
+}
+
+VDC_RODATA static const Z8VdcOps k_vdc_bm_ops = {
+    .stock_prepare        = bm_stock_prepare,
+    .stock_finalize       = bm_stock_finalize,
+    .stock_open           = bm_stock_open,
+    .stock_close          = bm_stock_close,
+    .stock_read           = bm_stock_read,
+    .stock_write          = bm_stock_write,
+    .stock_seek           = bm_stock_seek,
+    .stock_flush          = bm_stock_flush,
+    .read_rec_mode        = bm_read_rec_mode,
+    .dcf_dual_allocate    = bm_dcf_dual_allocate,
+    .dcf_open             = bm_dcf_open,
+    .dcf_close            = bm_dcf_close,
+    .dcf_read             = bm_dcf_read,
+    .dcf_write            = bm_dcf_write,
+    .dcf_seek             = bm_dcf_seek,
+    .dcf_flush            = bm_dcf_flush,
+    .dcf_check_size       = bm_dcf_check_size,
+    .dcf_commit           = bm_dcf_commit,
+    .dcf_delete_cancel    = bm_dcf_delete_cancel,
+    .dcf_release_handle   = bm_dcf_release_handle,
+    .playback_db_register = bm_playback_db_register,
+    .trigger_normal_stop  = bm_trigger_normal_stop,
+};
+
+VDC_TEXT int z8_vdc_enabled(void) {
+    return 1;
+}
+
+VDC_TEXT int z8_vdc_bm_prepare(void *prep_arg) {
+    if (!prep_arg) {
+        return bm_stock_prepare(prep_arg);
+    }
+    uint8_t *pa = (uint8_t *)prep_arg;
+    uint8_t *movie_cfg = *(uint8_t *const *)(pa + 0x00);
+    const Z8VdcCardInfo *card_info = *(const Z8VdcCardInfo *const *)(pa + 0x08);
+    uint32_t *io_file_count = (uint32_t *)(pa + 0x10);
+    uint32_t movie_file_type = movie_cfg ? *(const uint32_t *)(movie_cfg + 0x20) : 0u;
+
+    Z8VideoDualState *st = z8_vdc_state();
+    int ok = z8_vdc_prepare_impl(st, &k_vdc_bm_ops, prep_arg,
+                                 movie_file_type, card_info, io_file_count);
+    /* Caller at 0x4071f8d4 re-reads movie_cfg+0xc8 for standard movie segment count */
+    if (ok != 0 && movie_cfg != NULL &&
+        st->session.active != 0u &&
+        st->session.mode == (uint32_t)Z8_VDC_M1_STD_BOTH &&
+        st->session.suppress_split != 0u) {
+        *(uint32_t *)(movie_cfg + 0xc8) = 1u;
+    }
+    return ok;
+}
+
+VDC_TEXT void z8_vdc_bm_finalize(void) {
+    const void *date_time_10b = (const void *)(uintptr_t)(VDC_DRAM_CTRL_HDR + 0x0cu);
+    z8_vdc_finalize_impl(z8_vdc_state(), &k_vdc_bm_ops, date_time_10b);
+}
+
+VDC_TEXT int z8_vdc_bm_open(const char *path, uint32_t mode) {
+    return z8_vdc_open_impl(z8_vdc_state(), &k_vdc_bm_ops, path, mode);
+}
+
+VDC_TEXT int z8_vdc_bm_close(int fd) {
+    return z8_vdc_close_impl(z8_vdc_state(), &k_vdc_bm_ops, fd);
+}
+
+VDC_TEXT int z8_vdc_bm_read(int fd, void *buf, uint32_t len, uint32_t *out_n) {
+    return z8_vdc_read_impl(z8_vdc_state(), &k_vdc_bm_ops, fd, buf, len, out_n);
+}
+
+VDC_TEXT int z8_vdc_bm_write(int fd, const void *buf, uint32_t len, uint32_t *out_n) {
+    return z8_vdc_write_impl(z8_vdc_state(), &k_vdc_bm_ops, fd, buf, len, out_n);
+}
+
+VDC_TEXT int z8_vdc_bm_seek(int fd, int64_t off, uint32_t whence) {
+    return z8_vdc_seek_impl(z8_vdc_state(), &k_vdc_bm_ops, fd, off, whence);
+}
+
+/* Match stock 0x40728a08 return convention: fd (>= 0) on success, -1 on error */
+VDC_TEXT int z8_vdc_bm_flush(int fd) {
+    int rc = z8_vdc_flush_impl(z8_vdc_state(), &k_vdc_bm_ops, fd);
+    return (rc == 0) ? fd : -1;
+}
 #endif
