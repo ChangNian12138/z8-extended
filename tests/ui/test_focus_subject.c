@@ -218,7 +218,45 @@ static void test_handoff(void) {
     assert(!zf_subject_capture(&db,384,256,&q) && !q.target.id);
 }
 
+static void test_osd_eye(void) {
+    sample(Z8_CAT_ANIMAL_HEAD,Z8_CAT_ANIMAL_HEAD);
+    eye = insert(Z8_CAT_ANIMAL_REYE,25,192,93,14,13);
+    parent->child_slot_b=25;
+    z8_rect16_t marker={192,93,13,13};
+    ZfSubjectSample q;
+    before=db;
+    assert(zf_subject_capture(&db,384,256,&q) && !q.target.eye_id);
+    assert(zf_subject_capture_osd_eye(&db,384,256,155,marker,&q));
+    assert(q.selected_part_cat==Z8_CAT_ANIMAL_HEAD && q.target.eye_frame==155);
+    assert(q.target.eye_id==q.target.id && q.target.eye.x==185 && q.target.eye.y==87);
+    assert(!memcmp(&db,&before,sizeof(db)));
+    assert(!zf_subject_capture_osd_eye(&db,384,256,156,marker,&q) && !q.target.id);
+    ++marker.x;
+    assert(!zf_subject_capture_osd_eye(&db,384,256,155,marker,&q));
+    --marker.x;
+    ++marker.w;
+    assert(!zf_subject_capture_osd_eye(&db,384,256,155,marker,&q));
+    --marker.w;
+    parent->child_slot_b=3;
+    assert(!zf_subject_capture_osd_eye(&db,384,256,155,marker,&q));
+    parent->child_slot_b=25;
+    eye->det_frame_id=154;
+    assert(!zf_subject_capture_osd_eye(&db,384,256,155,marker,&q));
+    eye->det_frame_id=155;
+    g->selection_rank=0;
+    assert(!zf_subject_capture_osd_eye(&db,384,256,155,marker,&q));
+    g->selection_rank=Z8_RANK_PRIMARY;
+    insert(Z8_CAT_ANIMAL_LEYE,23,192,93,13,13);
+    parent->child_slot_a=23;
+    assert(!zf_subject_capture_osd_eye(&db,384,256,155,marker,&q));
+    db.banks[Z8_CAT_ANIMAL_LEYE].parts[23].det_cx=168;
+    assert(zf_subject_capture_osd_eye(&db,384,256,155,marker,&q));
+    db.group_count=2;
+    assert(!zf_subject_capture_osd_eye(&db,384,256,155,marker,&q) && !q.target.eye_id);
+}
+
 int main(void) {
+    test_osd_eye();
     test_handoff();
     test_selection();
     test_sources();

@@ -32,6 +32,13 @@ typedef struct {
 int zf_subject_capture(const z8_subject_db_t *db, uint16_t width, uint16_t height,
                        ZfSubjectSample *sample);
 
+/* A head can remain primary while the firmware displays a child eye.
+ * Supply the single native eye marker (centre X/Y, width, height) in
+ * detector coordinates from the same immutable frame. The primary
+ * category is preserved. Ambiguous or unpaired markers are declined. */
+int zf_subject_capture_osd_eye(const z8_subject_db_t *db, uint16_t width, uint16_t height,
+                               uint32_t frame, z8_rect16_t marker, ZfSubjectSample *sample);
+
 /* The current GUI owner must independently confirm the selection and focus
  * state. On mismatch, emit removal damage only. Stage history until the
  * native transparent layer accepts the batch. */

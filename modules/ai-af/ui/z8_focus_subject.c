@@ -129,6 +129,39 @@ int zf_subject_capture(const z8_subject_db_t *db, uint16_t width, uint16_t heigh
     return 0;
 }
 
+int zf_subject_capture_osd_eye(const z8_subject_db_t *db, uint16_t width, uint16_t height,
+                               uint32_t frame, z8_rect16_t marker, ZfSubjectSample *sample) {
+    if (!sample) return 0;
+    *sample = (ZfSubjectSample){0};
+    ZfSubjectSample q;
+    if (!db || db->group_count != 1 || db->frame_id != frame ||
+        marker.w <= 0 || marker.w != marker.h ||
+        !zf_subject_capture(db, width, height, &q) ||
+        q.selected_part_cat != Z8_CAT_ANIMAL_HEAD) return 0;
+    ZfSubjectSelection s = {.valid=1, .frame_id=frame,
+        .group_id=(int32_t)(q.target.id - 1u), .generation_id=q.generation_id,
+        .source_width=width, .source_height=height, .selected_part_cat=q.selected_part_cat};
+    const z8_subject_group_t *g = primary(db, &s);
+    if (!g) return 0;
+    const int eyes[] = {Z8_CAT_ANIMAL_LEYE, Z8_CAT_ANIMAL_REYE};
+    unsigned matches = 0;
+    for (unsigned i=0; i<2; ++i) {
+        s.selected_part_cat = eyes[i];
+        ZfTarget t;
+        if (!extract(db, g, &s, &t)) continue;
+        ZpRect r = t.eye;
+        /* The native square can omit one pixel of an odd/even pair. */
+        if (marker.x != r.x + r.w/2 || marker.y != r.y + r.h/2 ||
+            marker.w != (r.w < r.h ? r.w : r.h) ||
+            r.w-r.h > 1 || r.h-r.w > 1) continue;
+        q.target = t;
+        ++matches;
+    }
+    if (matches != 1) return 0;
+    *sample = q;
+    return 1;
+}
+
 int zf_subject_render(const ZfSubjectSample *q, const ZfSubjectSelection *s,
                       const ZpOutput *output, const ZfPlugin *plugin,
                       ZfHistory *history, ZpFrame *frame, ZfDamage *damage) {
