@@ -253,6 +253,32 @@ static void test_osd_eye(void) {
     assert(zf_subject_capture_osd_eye(&db,384,256,155,marker,&q));
     db.group_count=2;
     assert(!zf_subject_capture_osd_eye(&db,384,256,155,marker,&q) && !q.target.eye_id);
+    /* A live secondary must neither block the primary nor lend it an eye. */
+    z8_subject_group_t *primary_group=g;
+    g=&db.groups[3];
+    memset(g->part_slot,-1,sizeof(g->part_slot));
+    g->state=Z8_SUBJ_STATE_ACTIVE;
+    g->group_id=3;
+    g->generation_id=10;
+    g->selection_rank=1;
+    g->selected_part_cat=Z8_CAT_ANIMAL_HEAD;
+    insert(Z8_CAT_ANIMAL_HEAD,3,282,102,86,68)->child_slot_b=4;
+    insert(Z8_CAT_ANIMAL_REYE,4,271,98,15,16);
+    z8_rect16_t other={271,98,15,15};
+    assert(zf_subject_capture_osd_eye(&db,384,256,155,marker,&q) && q.target.id==1);
+    assert(!zf_subject_capture_osd_eye(&db,384,256,155,other,&q) && !q.target.eye_id);
+    g->selection_rank=Z8_RANK_PRIMARY;
+    assert(!zf_subject_capture_osd_eye(&db,384,256,155,marker,&q));
+    primary_group->selection_rank=1;
+    assert(!zf_subject_capture_osd_eye(&db,384,256,155,marker,&q));
+    assert(zf_subject_capture_osd_eye(&db,384,256,155,other,&q));
+    assert(q.target.id==4 && q.generation_id==10 && q.target.eye_id==4);
+    z8_subject_part_t *child=&db.banks[Z8_CAT_ANIMAL_REYE].parts[4];
+    child->det_w=18;
+    child->det_h=15;
+    assert(zf_subject_capture_osd_eye(&db,384,256,155,other,&q) && q.target.eye.w==18);
+    child->det_w=19;
+    assert(!zf_subject_capture_osd_eye(&db,384,256,155,other,&q));
 }
 
 int main(void) {

@@ -134,7 +134,7 @@ int zf_subject_capture_osd_eye(const z8_subject_db_t *db, uint16_t width, uint16
     if (!sample) return 0;
     *sample = (ZfSubjectSample){0};
     ZfSubjectSample q;
-    if (!db || db->group_count != 1 || db->frame_id != frame ||
+    if (!db || db->frame_id != frame ||
         marker.w <= 0 || marker.w != marker.h ||
         !zf_subject_capture(db, width, height, &q) ||
         q.selected_part_cat != Z8_CAT_ANIMAL_HEAD) return 0;
@@ -150,10 +150,11 @@ int zf_subject_capture_osd_eye(const z8_subject_db_t *db, uint16_t width, uint16
         ZfTarget t;
         if (!extract(db, g, &s, &t)) continue;
         ZpRect r = t.eye;
-        /* The native square can omit one pixel of an odd/even pair. */
+        /* The OSD square uses the short side. Keep the original eye
+         * rectangle for projection and require an exact centre match. */
         if (marker.x != r.x + r.w/2 || marker.y != r.y + r.h/2 ||
             marker.w != (r.w < r.h ? r.w : r.h) ||
-            r.w-r.h > 1 || r.h-r.w > 1) continue;
+            r.w-r.h > 3 || r.h-r.w > 3) continue;
         q.target = t;
         ++matches;
     }

@@ -34,8 +34,9 @@ int zf_subject_capture(const z8_subject_db_t *db, uint16_t width, uint16_t heigh
 
 /* A head can remain primary while the firmware displays a child eye.
  * Supply the single native eye marker (centre X/Y, width, height) in
- * detector coordinates from the same immutable frame. The primary
- * category is preserved. Ambiguous or unpaired markers are declined. */
+ * detector coordinates from the same immutable frame. Only the unique
+ * primary group's linked children are eligible, even in a crowd. The
+ * primary category is preserved. Reject ambiguous or unpaired markers. */
 int zf_subject_capture_osd_eye(const z8_subject_db_t *db, uint16_t width, uint16_t height,
                                uint32_t frame, z8_rect16_t marker, ZfSubjectSample *sample);
 
