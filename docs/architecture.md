@@ -28,7 +28,7 @@ In `C 4.71` (`04.71.p3`), **`+118.75 KiB`** of additional zero-collision ROM cap
 | `0x4019FF40..0x401A0000` | 192 B | `modules/portrait-video` | `crop_fix` + NFP-aware `aspect_fix` |
 | `0x401A0000..0x401A3000` | 12.0 KiB | `core/display` | Minimal OpenVG/GUI display & memory lib |
 | `0x401A3000..0x401B0000` | 52.0 KiB | `modules/face-priority` (`ai_core`) | VIP Face Priority worker, A0/A1 hooks, LAND5 + A1A Re-ID, Plane 3 blue box |
-| `0x401B0000..0x401E1000` | 196.0 KiB | `core` + `sq-video` + `c64/slotcard` (+ optional `usb-diag`) | Native Setup Page `0x5D5`, Native S&Q Page `0x551`/`g2`/`g1`, XM6 bridge, optional RO USB PTP (`--enable usb-diag`) |
+| `0x401B0000..0x401E1000` | 196.0 KiB | `core` + `sq-video` + `c64/slotcard` (+ optional `usb-diag`) | Native Setup Page `0x5D5` (including the small `dx-fx` root-page row code), Native S&Q Page `0x551`/`g2`/`g1`, XM6 bridge, optional RO USB PTP (`--enable usb-diag`) |
 | `0x401E1000..0x401E2000` | 4.0 KiB | `modules/ai-af` (`auto_hd_aux`) | Relocated Auto HD 480 auxiliary helpers (moved out of `0x40B0F000..0x40B10000` to keep NFP Log workspace zero) |
 | `0x401E2000..0x401FCD00` | 107.2 KiB | `modules/live-photo` | Primary Live Photo Wave5/HEVC/HEIF/audio/PAIRQ runtime & HDA1 hooks |
 | `0x401FCD00..0x401FD000` | 768 B | `modules/portrait-video` | Stage 2 Portrait playback overlay |
@@ -40,7 +40,7 @@ In `C 4.71` (`04.71.p3`), **`+118.75 KiB`** of additional zero-collision ROM cap
 | `0x408C6000..0x4093E000` | 480.0 KiB | `core/font-cjk` | `cjk_ext_1.hif` (100% GB2312 Level-1 `3,755/3,755` + zh-CN/TW UI + CJK punctuation) |
 | `0x4093E000..0x40948000` | 40.0 KiB | `modules/bird-af` *(optional)* | Rules, motion, focus, hooks, AF packet, remaining task helpers and read-only data |
 | `0x40948000..0x4094B000` | 12.0 KiB | `compat/spaf` *(optional)* | Single-point AF core, arena and gates. Bird AF keeps this range free in every profile. |
-| `0x4094B000..0x40951000` | 24.0 KiB | `core` (`reserve_font_a`) | `Z8FaceVault` auto-migration, dual-gated gallery upsert, P0 enrollment planner |
+| `0x4094B000..0x40951000` | 24.0 KiB | `core` (`reserve_font_a`) + `modules/dx-fx` | `Z8FaceVault` auto-migration, dual-gated gallery upsert, P0 enrollment planner. The end of this bank holds the `dx-fx` code (design D21): the nine gated trampolines that replace the stock DX-lens image-area checks, the `DXFX0/1.CFG` codec and persistence functions, and the root-page title. Three unchanged pure codec functions of `ext_cfg.c` also sit here by linker placement (`ext_lp_cfg_encode_v2`, `ext_lut_cfg_finalize`, `ext_lut_cfg_valid`) so that `.ext_menu` fits |
 | `0x40952000..0x40953000` | 4.0 KiB | `compat/nfp` *(optional)* | Relocated NFP `v0.5.2` `Q3_STASH` (`+0x2000`, RW-alias `0xA0FF52000`) |
 | `0x40955000..0x40957000` | 8.0 KiB | `compat/nfp` *(optional)* | Relocated NFP `v0.5.2` `R1 heif_base` (`sdr-heif` + `photo_shared`) |
 | `0x40958000..0x40960000` | 32.0 KiB | `modules/face-priority` (`face_ux`) | Enrollment guidance HUD card, NV12 crop & backend selector (replaces retired `.enroll_ux`) |
@@ -149,3 +149,7 @@ The tasks tell each other what they know through small records with a count befo
 **Networks.** `FWEXT/BIRDFIND.BIN` (finder, a body of PCNNP 744 for the main path) and `FWEXT/BIRDEXAM.BIN` (examiner, `BC2U` for Core 2) belong together: the header of the examiner names the finder it goes with. The same header says how the examiner is run and read — its parts, its work memory, and place, strides, channels and planes per box of both outputs (`struct bird_net` in `rules/bird.h`, at `0x200`) — so another examiner needs no other firmware. The decoder reads eleven planes of every box, and one of those behind the boxes: how far out of focus the bird is. The work memory may take up to 3,335,808 bytes, the file up to 3,735,552 bytes.
 
 **Without it.** A missing or damaged file leaves the focus to the stock firmware. A look that fails or comes late does not: the rules go on with what they know. When built with `--disable bird-af`, `modules/bird-af/stub/bird_af_stub.c` answers 0 to the four calls of the shared code, its three hooks are not installed, its banks stay stock, and birds are entirely those of the stock firmware.
+
+## How `dx-fx-sim` Is Left Out
+
+`dx-fx-sim` is an optional module for verification only. It is off by default, no profile includes it, and it is not distributed. Only a build made with `--enable dx-fx-sim` hooks the entry of the stock property lookup function `0x4101553C`, so that a DX lens can be simulated without one. A release build keeps `0x4101553C` stock, and `_verify_dx_fx_layout()` in `core/pipeline/builder.py` asserts this.
