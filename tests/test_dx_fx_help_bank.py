@@ -71,8 +71,20 @@ class DxHelpBankTests(unittest.TestCase):
         rows = ('HELP(vertical, "a", "b", "c", "d")\n'
                 + f'HELP_RELOCATED("{TC_SECTION}", "{JA_SECTION}", dx_fx, "e", "f", "g", "h")\n')
         rewritten = gen.help_rows_as_label4(rows).splitlines()
-        self.assertEqual(rewritten, ['LABEL4(vertical, "a", "b", "c", "d")',
-                                     'LABEL4(dx_fx, "e", "f", "g", "h")'])
+        self.assertEqual(rewritten, ['LABEL4("a", "b", "c", "d")',
+                                     'LABEL4("e", "f", "g", "h")'])
+
+    def test_every_real_help_row_is_rewritten(self) -> None:
+        spec = importlib.util.spec_from_file_location('gen_ext_menu_tables', TABLES)
+        gen = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gen)
+        inc = (ROOT / 'core/runtime/ext_menu/ext_help.inc').read_text(encoding='utf-8')
+        rows = [ln for ln in inc.splitlines() if ln.startswith('HELP')]
+        self.assertGreater(len(rows), 90)
+        for out in gen.help_rows_as_label4(inc).splitlines():
+            if 'LABEL4(' in out:
+                self.assertTrue(out.startswith('LABEL4(\"'), out[:60])
+        self.assertEqual(gen.help_rows_as_label4(inc).count('LABEL4('), len(rows))
 
 
 if __name__ == '__main__':

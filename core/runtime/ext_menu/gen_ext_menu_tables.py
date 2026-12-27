@@ -446,7 +446,7 @@ def generate_c(main_bytes: bytes) -> str:
 
 # HELP(name, ...) and HELP_RELOCATED(tc_sec, ja_sec, name, ...) both declare one ExtLabel4
 # worth of text; rewriting either into LABEL4( lets the glyph audit read every help string.
-_HELP_ROW = re.compile(r'HELP_RELOCATED\("[^"]+", "[^"]+", |HELP\(')
+_HELP_ROW = re.compile(r'(?:HELP_RELOCATED\("[^"]+",\s*"[^"]+",\s*|HELP\()\w+,\s*')
 
 
 def help_rows_as_label4(help_rows: str) -> str:
