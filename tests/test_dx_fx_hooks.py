@@ -17,8 +17,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
-
 from core.pipeline.builder import BASE, DX_FX_GATE_VA, DX_FX_HOOKS, DX_FX_PRED38_SLOT, DX_FX_PRED38_STOCK
 from core.pipeline.builder import DX_FX_PROP_GET_ENTRY, DX_FX_PROP_GET_STOCK, DX_FX_SIM_HOOK, DX_FX_SIM_NEXT, DX_FX_SIM_VA
 from core.pipeline.builder import _verify_dx_fx_layout, check_paths_for_plan, enc_branch, required_paths_for_plan
@@ -290,6 +288,10 @@ def _assemble_sim(src: Path, clang: str):
     offset = section.find(struct.pack('<Q', SIM_VA))
     if offset <= 0 or offset % 8:
         raise AssertionError(f'the {SIM_VA:#x} literal is not 8-byte aligned after the code: {section.hex()}')
+    try:
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+    except ImportError as exc:
+        raise unittest.SkipTest(f'capstone is not installed: {exc}')
     md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
     md.detail = True
     insns = []
