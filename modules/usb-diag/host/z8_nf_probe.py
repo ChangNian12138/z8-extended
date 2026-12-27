@@ -61,9 +61,9 @@ ADDR_BIRD_ANCHOR           = 0xA1171D380  # bird AF anchor (16 B): magic, menu o
 MAGIC_CTRL    = 0x31464E5A  # "ZNF1"
 MAGIC_BIRD_ANCHOR = 0x31464142  # "BAF1"
 MAGIC_BIRD_PERF   = 0x50465242  # "BRFP": the timing block at the start of struct bird_memory
-BIRD_PERF_NAMES   = ("turn", "track", "rules", "read")
-BIRD_PERF_OFFSETS = (0x10, 0x28, 0x40, 0x80)  # struct bird_count of each name in version 2; `read` has a cache line of its own
-BIRD_PERF_VERSION = 2
+BIRD_PERF_NAMES   = ("turn", "took", "found", "rules", "read")
+BIRD_PERF_OFFSETS = (0x10, 0x28, 0x40, 0x58, 0x80)  # struct bird_count of each name in version 3; `read` has a cache line of its own
+BIRD_PERF_VERSION = 3
 BIRD_PERF_BYTES   = 152
 BIRD_COUNT_BYTES  = 24           # struct bird_count: n, last, max, pad, sum, in ticks
 MAGIC_FXREG   = 0x47525846  # "FXRG"
@@ -541,7 +541,7 @@ def decode_bird_perf(rm: ReadOnlyReader) -> dict:
         out["state"] = "bird AF has no memory yet: not started, or a build without it"
         return out
     raw = rm.read(mem_ptr, BIRD_PERF_BYTES)
-    magic, version, hz = struct.unpack_from("<3I", raw, 0)
+    magic, version, hz, catch_ups = struct.unpack_from("<4I", raw, 0)
     if magic != MAGIC_BIRD_PERF:
         out["state"] = "no timing block at the pointer: a build without it"
         return out
@@ -554,6 +554,7 @@ def decode_bird_perf(rm: ReadOnlyReader) -> dict:
         return out
     out["state"] = "ok"
     out["counter_hz"] = hz
+    out["catch_ups"] = catch_ups            # how often the patch was cut out for a picture with a catch-up
 
     def us(ticks: float) -> float:
         return round(ticks * 1e6 / hz, 1)

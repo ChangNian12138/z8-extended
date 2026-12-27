@@ -99,7 +99,7 @@ static struct bird_memory *bird_ensure_mem(void)
         m->work.planes = whole ? 2 : 1;
         m->exam.task = whole ? 0 : -1;
         m->perf.magic = BIRD_PERF_MAGIC;
-        m->perf.version = 2u;
+        m->perf.version = 3u;
         m->perf.freq = bird_hz();
         __atomic_store_n(&a->mem_ptr, (uint64_t)(uintptr_t)m, __ATOMIC_RELEASE);
         __atomic_store_n(&a->magic, BIRD_ANCHOR_MAGIC, __ATOMIC_RELEASE);
@@ -119,11 +119,14 @@ static int look_up(struct view *v)
 static uint8_t *room_of(struct bird_memory *m, int i) { return (uint8_t *)m - BIRD_HEAP_MEM_OFF + (i ? BIRD_HEAP_OLDER_OFF : BIRD_HEAP_PLANE_OFF); }
 
 /* Takes it along, in place of the older one of the two that we have.  A turn lasts longer than the camera leaves a picture alone, and all that a turn does has to see the same one.  A newer picture ends a copy; the next copy then has all the time until the one after it. */
+static uint64_t took_ticks, cut_and_find;          /* what the picture, and what the cut and the find, have cost the turn so far, for the probe */
+
 static void keep_picture(struct bird_memory *m, struct view *v)
 {
     struct bird_work *t = &m->work;
     const int to = t->planes > 1 && !t->newest;
     uint8_t *room = room_of(m, to);          /* the luma alone: nothing of the bird reads the chroma */
+    const uint64_t t0 = bird_ticks();
     uint32_t hold;
 
     t->kept[to] = 0;
@@ -139,9 +142,10 @@ static void keep_picture(struct bird_memory *m, struct view *v)
             t->kept[to] = v->seq;
             t->took[to] = v->ms;
             t->newest = to;
-            return;
+            break;
         }
     }
+    took_ticks += bird_ticks() - t0;
 }
 
 static struct bird_plane plane(const struct view *v)
@@ -185,6 +189,8 @@ static void cut_out(struct bird_pictures *pics, const struct bird *s, const stru
     big = s->part[BIRD_HEAD].on ? s->part + BIRD_HEAD : p;
     c->at = (struct bird_point){ p->x / 384 + by.x, p->y / 256 + by.y };
     c->gone = (struct bird_point){ 0, 0 };
+    const uint64_t t0 = bird_ticks();
+
     bird_patch_cut(patch, &q, c->at, max2(max2(big->w, GRASP * bird->w) / 384, max2(big->h, GRASP * bird->h) / 256 / 1.5));
     for (int i = 0; i < PATCH * PATCH; i++) {
         c->t[i] = patch->t[i];
@@ -194,6 +200,7 @@ static void cut_out(struct bird_pictures *pics, const struct bird *s, const stru
     c->half = patch->half;
     c->ms = c->was = v->ms;
     c->on = imin(across, down) > DETAIL * PATCH * PATCH;
+    cut_and_find += bird_ticks() - t0;
 }
 
 /* How far the frame has to go for this picture.  A bird that is not found, behind a twig or because it has turned, flies on: for a moment the frame does too. */
@@ -208,10 +215,13 @@ static int follow(struct bird_pictures *pics, const struct view *v, struct bird_
     int found = 0;
 
     if (v->y && c->on && v->ms - c->ms <= LASTS) {
+        const uint64_t t0 = bird_ticks();
+
         for (int i = 0; i < PATCH * PATCH; i++)
             patch->t[i] = c->t[i];
         patch->half = c->half;
         found = bird_patch_find(patch, &p, c->at, on, &seen) >= FIT;
+        cut_and_find += bird_ticks() - t0;
     }
     if (found)
         to = seen;
@@ -325,6 +335,7 @@ static int catch_up(struct bird_memory *m, const struct view *v, uint32_t seq, s
             speed = (struct bird_point){ fast.x * turn / (v->ms - then.ms), fast.y * turn / (v->ms - then.ms) };
     }
     cut_out(pics, &m->rules, &then, by);
+    m->perf.catch_ups++;
     c->ms = v->ms;
     c->speed = speed;
     *way = by;
@@ -1012,7 +1023,7 @@ static void turn(struct bird_memory *m, const struct bird_looks *l, struct view 
     struct bird_part said[BIRD_PARTS];
     const int k = t->k;
     int was, first, how, followed, along, looked = 0, spoke = 0;
-    uint64_t t0, t1;
+    uint64_t t0;
 
     t0 = bird_ticks();
     if (l && l->held != (uint32_t)s->held) {          /* AF-ON: a proven bird that is seen stays, whoever lets go or presses again.  Else what was found before the first press counts, nothing more */
@@ -1029,7 +1040,6 @@ static void turn(struct bird_memory *m, const struct bird_looks *l, struct view 
     if (v->w && (l || s->main || s->ncand))
         keep_picture(m, v);
     how = s->main ? follow(pics, v, &way) : LOST;
-    t1 = bird_ticks();          /* the picture is kept and followed; what follows is the work of the rules */
     along = followed = how == FOLLOWED;
     bird_goes(s, followed, way);
     went(&t->path, s->main, v, how, way);
@@ -1071,8 +1081,12 @@ static void turn(struct bird_memory *m, const struct bird_looks *l, struct view 
     {
         const uint64_t t2 = bird_ticks();
 
-        bird_count(&m->perf.track, t1 - t0);          /* the turn as a whole, and of it the picture, then the rules */
-        bird_count(&m->perf.rules, t2 - t1);
+        const uint64_t took = took_ticks, found = cut_and_find;
+
+        took_ticks = cut_and_find = 0;
+        bird_count(&m->perf.took, took);              /* the turn as a whole, and of it the picture taken, the cut and the find, and the rest */
+        bird_count(&m->perf.found, found);
+        bird_count(&m->perf.rules, t2 - t0 - took - found);
         bird_count(&m->perf.turn, t2 - t0);
     }
 }

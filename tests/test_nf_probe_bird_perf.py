@@ -30,14 +30,17 @@ def _count(n: int, last: int, mx: int, total: int) -> bytes:
     return struct.pack("<III4xQ", n, last, mx, total)
 
 
-def _perf_block(hz: int = 24_000_000, magic: int = probe.MAGIC_BIRD_PERF, version: int = 2,
-                read_at: int = 0x80, read: tuple = (4, 12_000, 96_000, 240_000)) -> bytes:
-    """Version 2 layout: header, turn, track, rules, padding, read on its own cache line.
-    turn: 1000, 2000 us, mean 1500 us.  read: last 500, max 4000, mean 2500 us."""
-    raw = struct.pack("<4I", magic, version, hz, 0)
+def _perf_block(hz: int = 24_000_000, magic: int = probe.MAGIC_BIRD_PERF, version: int = 3,
+                read_at: int = 0x80, read: tuple = (4, 12_000, 96_000, 240_000), catch_ups: int = 7) -> bytes:
+    """Version 3 layout: header with the count of catch-ups, turn, took, found, rules, padding, read on its own cache line.
+    turn: last 1000, max 2000, mean 1500 us.  took: last 700, max 730, mean 720 us.  found: last 500, max 1600, mean 800 us.
+    read: last 500, max 4000, mean 2500 us."""
+    raw = struct.pack("<4I", magic, version, hz, catch_ups)
     raw += _count(2, 24_000, 48_000, 72_000)
-    raw += _count(0, 0, 0, 0) + _count(0, 0, 0, 0)
-    raw += bytes(read_at - len(raw))
+    raw += _count(3, 16_800, 17_520, 51_840)
+    raw += _count(2, 12_000, 38_400, 38_400)
+    raw += _count(0, 0, 0, 0)
+    raw += bytes(max(read_at - len(raw), 0))         # a block of version 1 ends what it has to say sooner
     raw += _count(*read)
     raw += bytes(probe.BIRD_PERF_BYTES - len(raw))         # what lies behind is not read
     return raw
@@ -53,19 +56,28 @@ class BirdPerfDecodeTests(unittest.TestCase):
         out = probe.decode_bird_perf(_FakeReader({probe.ADDR_BIRD_ANCHOR: _anchor(mem), mem: _perf_block()}))
         self.assertEqual(out["state"], "ok")
         self.assertTrue(out["anchor_ok"])
-        self.assertEqual((out["version"], out["counter_hz"]), (2, 24_000_000))
+        self.assertEqual((out["version"], out["counter_hz"], out["catch_ups"]), (3, 24_000_000, 7))
         turn = out["turn"]
         self.assertEqual((turn["n"], turn["last_us"], turn["max_us"], turn["mean_us"]), (2, 1000.0, 2000.0, 1500.0))
+        took, found = out["took"], out["found"]
+        self.assertEqual((took["n"], took["last_us"], took["max_us"], took["mean_us"]), (3, 700.0, 730.0, 720.0))
+        self.assertEqual((found["n"], found["last_us"], found["max_us"], found["mean_us"]), (2, 500.0, 1600.0, 800.0))
         read = out["read"]
         self.assertEqual((read["n"], read["last_us"], read["max_us"], read["mean_us"]), (4, 500.0, 4000.0, 2500.0))
         self.assertTrue(read["consistent"])
-        self.assertEqual((out["track"]["n"], out["rules"]["n"]), (0, 0))
-        self.assertIsNone(out["track"]["mean_us"])
+        self.assertEqual(out["rules"]["n"], 0)
+        self.assertIsNone(out["rules"]["mean_us"])
+
+    def test_the_parts_of_a_turn_have_a_place_each(self) -> None:
+        # a turn is the picture taken, the cut and the find of the patch, and the rest: three counts, then the reading
+        self.assertEqual(probe.BIRD_PERF_NAMES, ("turn", "took", "found", "rules", "read"))
+        self.assertEqual(probe.BIRD_PERF_OFFSETS, (0x10, 0x28, 0x40, 0x58, 0x80))
+        self.assertEqual(probe.BIRD_PERF_VERSION, 3)
 
     def test_read_lies_on_its_own_cache_line(self) -> None:
-        # the worker on CPU 1 writes turn, track and rules; the focus task writes read.  They must not share a 64 B line.
-        self.assertEqual(probe.BIRD_PERF_OFFSETS[3] // 64, 2)
-        self.assertTrue(all(off // 64 < 2 for off in probe.BIRD_PERF_OFFSETS[:3]))
+        # the worker on CPU 1 writes turn, took, found and rules; the focus task writes read.  They must not share a 64 B line.
+        self.assertEqual(probe.BIRD_PERF_OFFSETS[4] // 64, 2)
+        self.assertTrue(all(off // 64 < 2 for off in probe.BIRD_PERF_OFFSETS[:4]))
 
     def test_no_memory_published_yet(self) -> None:
         out = probe.decode_bird_perf(_FakeReader({probe.ADDR_BIRD_ANCHOR: _anchor(0, magic=0)}))
@@ -79,13 +91,16 @@ class BirdPerfDecodeTests(unittest.TestCase):
         self.assertNotIn("turn", out)
         self.assertIn("no timing block", out["state"])
 
-    def test_old_version_is_reported_not_decoded(self) -> None:
-        # version 1 (before the cache line fix) has `read` at +0x58: decoding it with the v2 offsets would invent numbers
+    def test_old_versions_are_reported_not_decoded(self) -> None:
+        # version 1 (before the cache line fix) has `read` at +0x58; version 2 has `track` where `took` is now: decoding
+        # either with the offsets of version 3 would invent numbers
         mem = 0xA1000_0000
-        out = probe.decode_bird_perf(_FakeReader({probe.ADDR_BIRD_ANCHOR: _anchor(mem), mem: _perf_block(version=1, read_at=0x58)}))
-        self.assertNotIn("turn", out)
-        self.assertEqual(out["version"], 1)
-        self.assertIn("version 1", out["state"])
+        for version, read_at in ((1, 0x58), (2, 0x80)):
+            with self.subTest(version=version):
+                out = probe.decode_bird_perf(_FakeReader({probe.ADDR_BIRD_ANCHOR: _anchor(mem), mem: _perf_block(version=version, read_at=read_at)}))
+                self.assertNotIn("turn", out)
+                self.assertEqual(out["version"], version)
+                self.assertIn(f"version {version}", out["state"])
 
     def test_zero_counter_rate_is_rejected(self) -> None:
         mem = 0xA1000_0000

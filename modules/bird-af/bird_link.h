@@ -132,13 +132,14 @@ struct bird_count { uint32_t n, last, max; uint64_t sum; };
  * `freq`.  The worker on CPU 1 writes the first two cache lines and the focus task the third, so that the two tasks do
  * not make each other's line invalid. */
 struct bird_perf {
-    uint32_t magic, version;             /* +0x00, +0x04: BIRD_PERF_MAGIC, 2 */
+    uint32_t magic, version;             /* +0x00, +0x04: BIRD_PERF_MAGIC, 3 */
     uint32_t freq;                       /* +0x08: the counter, Hz */
-    uint32_t spare;                      /* +0x0C: 0 */
+    uint32_t catch_ups;                  /* +0x0C: how often the patch was cut out for a picture since the start, with a catch-up */
     struct bird_count turn;              /* +0x10: a turn of the worker as a whole */
-    struct bird_count track;             /* +0x28: of it: the picture kept and the bird followed in it */
-    struct bird_count rules;             /* +0x40: of it: the rest, the rules of the two networks and the next look */
-    uint8_t alone[40];                   /* +0x58: keeps what the focus task writes off the cache line of the worker */
+    struct bird_count took;              /* +0x28: of it, for each turn: the picture taken, 0 without one */
+    struct bird_count found;             /* +0x40: of it, for each turn: the cut and the find of the patch, together */
+    struct bird_count rules;             /* +0x58: of it, for each turn: the rest, the rules of the two networks and the next look */
+    uint8_t alone[16];                   /* +0x70: keeps what the focus task writes off the cache line of the worker */
     struct bird_count read;              /* +0x80: on the focus task, from looking up the cells of the firmware's map for the
                                           * bird, through bird_read, to the order of bird_follow.  Counted only while a bird is
                                           * held or tried */
@@ -195,6 +196,8 @@ enum { BIRD_OWN_W = 576, BIRD_OWN_H = 384 };
 
 _Static_assert(sizeof(struct bird_perf) == 152u, "bird_perf must be 152 B");
 _Static_assert(offsetof(struct bird_memory, perf) == 0u, "bird_perf must come first");
+_Static_assert(offsetof(struct bird_perf, took) == 0x28u && offsetof(struct bird_perf, found) == 0x40u && offsetof(struct bird_perf, rules) == 0x58u,
+               "took, found and rules lie where the probe reads them");
 _Static_assert(offsetof(struct bird_perf, read) == 128u, "read must have a cache line of its own");
 _Static_assert(sizeof(struct bird_looks) % 4u == 0u, "bird_looks size");
 _Static_assert(sizeof(struct bird_asked) % 4u == 0u, "bird_asked size");
