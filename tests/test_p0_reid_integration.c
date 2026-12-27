@@ -1919,20 +1919,15 @@ extern int z8_fp_bird_copy_strip_nv12_hd(uint32_t expect_tap_seq, int32_t src_x0
                                          uint32_t dst_w, uint32_t dst_h, int32_t strip_y0, int32_t strip_h,
                                          uint8_t *out_y, uint8_t *out_uv, uint32_t *out_hold_us);
 
-/*
- * The bird AF turn keeps the luma of the live view alone: nothing of the bird reads the chroma.  The strip
- * copier takes no chroma buffer then (out_uv is 0).  It must leave the luma exactly as it is with one, and
- * bring in no line of the chroma plane: fewer loads under the pool lock.
- */
 static void test_bird_strip_copy_luma_only(void)
 {
     static const uint32_t taps[2][2] = { { 1280, 852 }, { 1024, 682 } };          /* the live view of the finder, and of the monitor */
     static const struct { int32_t x, y, w, h; uint32_t dw, dh, sh; } cases[] = {
-        { 0, 0, 0, 0, 576, 384, 48 },              /* the whole live view, as the bird turn takes it */
+        { 0, 0, 0, 0, 576, 384, 48 },              /* the whole live view, in the strips of the bird turn */
         { 0, 0, 0, 0, 576, 384, 4 },               /* the same in strips of four rows */
-        { 100, 200, 256, 96, 256, 96, 48 },        /* one to one */
-        { 300, 400, 500, 300, 192, 144, 48 },      /* a part, made smaller */
-        { 10, 10, 64, 64, 64, 64, 64 },            /* a small one, in a whole strip */
+        { 100, 200, 256, 96, 256, 96, 48 },        /* a part, one to one, in two strips */
+        { 300, 400, 500, 300, 192, 144, 48 },      /* a part, made smaller, in three strips */
+        { 10, 10, 64, 64, 64, 64, 64 },            /* a small one, in one strip */
     };
     static uint8_t y_both[640 * 480], y_luma[640 * 480], uv_both[640 * 240];
     uint32_t seq, hold;
@@ -1946,30 +1941,35 @@ static void test_bird_strip_copy_luma_only(void)
         seq = g_hw.fp_state.l0_tap.seq;
         for (size_t c = 0u; c < sizeof cases / sizeof cases[0]; c++) {
             int32_t w = cases[c].w ? cases[c].w : (int32_t)taps[t][0], h = cases[c].h ? cases[c].h : (int32_t)taps[t][1];
-            size_t luma_bytes = (size_t)cases[c].dw * cases[c].sh, other = 0u, chroma_bytes = 0u;
-            int r_both, r_luma, any_luma_line = 0;
 
-            memset(y_both, 0xA5, sizeof y_both);
-            memset(y_luma, 0x5A, sizeof y_luma);
-            memset(uv_both, 0xC3, sizeof uv_both);
-            hold = 1u;
-            r_both = z8_fp_bird_copy_strip_nv12_hd(seq, cases[c].x, cases[c].y, w, h, cases[c].dw, cases[c].dh, 0, (int32_t)cases[c].sh,
-                                                   y_both, uv_both, &hold);
-            for (size_t i = 0u; i < (size_t)cases[c].dw * (cases[c].sh / 2u); i++) chroma_bytes += uv_both[i] != 0xC3u;
-            memset(g_hw.ivac_uv_lines, 0, sizeof g_hw.ivac_uv_lines);
-            memset(g_hw.ivac_y_lines, 0, sizeof g_hw.ivac_y_lines);
-            r_luma = z8_fp_bird_copy_strip_nv12_hd(seq, cases[c].x, cases[c].y, w, h, cases[c].dw, cases[c].dh, 0, (int32_t)cases[c].sh,
-                                                   y_luma, 0, &hold);
-            for (size_t i = 0u; i < luma_bytes; i++) other += y_luma[i] != 0x5Au;
-            for (uint32_t i = 0u; i < HW463_MAX_LINES; i++) {
-                assert(g_hw.ivac_uv_lines[i] == 0u);          /* no line of the chroma plane came in */
-                any_luma_line |= g_hw.ivac_y_lines[i];
+            for (uint32_t y0 = 0u; y0 < cases[c].dh; y0 += cases[c].sh) {          /* every strip of the picture, from the first row on */
+                uint8_t *y_at = y_both + (size_t)y0 * cases[c].dw, *luma_at = y_luma + (size_t)y0 * cases[c].dw;
+                uint8_t *uv_at = uv_both + (size_t)(y0 >> 1) * cases[c].dw;
+                size_t luma_bytes = (size_t)cases[c].dw * cases[c].sh, other = 0u, chroma_bytes = 0u;
+                int r_both, r_luma, any_luma_line = 0;
+
+                (void)memset(y_at, 0xA5, luma_bytes);
+                (void)memset(luma_at, 0x5A, luma_bytes);
+                (void)memset(uv_at, 0xC3, (size_t)cases[c].dw * (cases[c].sh / 2u));
+                hold = 1u;
+                r_both = z8_fp_bird_copy_strip_nv12_hd(seq, cases[c].x, cases[c].y, w, h, cases[c].dw, cases[c].dh, (int32_t)y0,
+                                                       (int32_t)cases[c].sh, y_at, uv_at, &hold);
+                for (size_t i = 0u; i < (size_t)cases[c].dw * (cases[c].sh / 2u); i++) chroma_bytes += uv_at[i] != 0xC3u;
+                (void)memset(g_hw.ivac_uv_lines, 0, sizeof g_hw.ivac_uv_lines);
+                (void)memset(g_hw.ivac_y_lines, 0, sizeof g_hw.ivac_y_lines);
+                r_luma = z8_fp_bird_copy_strip_nv12_hd(seq, cases[c].x, cases[c].y, w, h, cases[c].dw, cases[c].dh, (int32_t)y0,
+                                                       (int32_t)cases[c].sh, luma_at, 0, &hold);
+                for (size_t i = 0u; i < luma_bytes; i++) other += luma_at[i] != 0x5Au;
+                for (uint32_t i = 0u; i < HW463_MAX_LINES; i++) {
+                    assert(g_hw.ivac_uv_lines[i] == 0u);          /* no line of the chroma plane came in */
+                    any_luma_line |= g_hw.ivac_y_lines[i];
+                }
+                assert(r_both == 1 && r_luma == 1);
+                assert(chroma_bytes != 0u);                        /* with a buffer the chroma was copied: what is compared below means something */
+                assert(other != 0u);                               /* and so was the luma */
+                assert(any_luma_line);
+                assert(memcmp(y_at, luma_at, luma_bytes) == 0);   /* the luma is the same, byte for byte */
             }
-            assert(r_both == 1 && r_luma == 1);
-            assert(chroma_bytes != 0u);                        /* with a buffer the chroma was copied: what is compared below means something */
-            assert(other != 0u);                               /* and so was the luma */
-            assert(any_luma_line);
-            assert(memcmp(y_both, y_luma, luma_bytes) == 0);  /* the luma is the same, byte for byte */
         }
         /* Without a luma buffer there is nothing to do, and a busy pool or another picture ends it as before */
         assert(z8_fp_bird_copy_strip_nv12_hd(seq, 0, 0, (int32_t)taps[t][0], (int32_t)taps[t][1], 576, 384, 0, 48, 0, 0, &hold) == 0);

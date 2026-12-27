@@ -629,7 +629,7 @@ static void test_focus_clipped_walks(void)
     struct bird_focus f, g;
     static struct bird_cell got[POOLED * CELLS + 1], want[POOLED * CELLS + 1], ref[CELLS];
     unsigned char open[CELLS];
-    long counted = 0;
+    long counted = 0, opened = 0;
 
     for (int t = 0; t < 4000; t++) {
         random_reading(&f);
@@ -659,17 +659,19 @@ static void test_focus_clipped_walks(void)
         counted += n;
 
         /* 3. the cells of the shape: what each cell weighs, and which are open to the bird */
-        double about = (500.0 + u01() * 3000.0) * 256.0;
+        double about = 500.0 + u01() * 3000.0;          /* um, as the distances of the cells are */
 
         all_pieces(&f, about, ref, open);
         g = f;
         (void)pieces(&g, about, 50.0 + u01() * 500.0);
         assert(memcmp(g.cell, ref, CELLS * sizeof ref[0]) == 0);
-        for (int i = 0; i < CELLS; i++)
+        for (int i = 0; i < CELLS; i++) {
+            opened += open[i] != 0;
             assert((g.piece[i] == OTHER) == !open[i]);
+        }
     }
-    assert(counted > 100000);
-    printf("PASS: test_focus_clipped_walks (%ld cells taken over 4000 readings)\n", counted);
+    assert(counted > 100000 && opened > 1000);          /* cells came out open, so the marks were compared too */
+    printf("PASS: test_focus_clipped_walks (%ld cells taken, %ld of them open, over 4000 readings)\n", counted, opened);
 }
 int main(void)
 {
