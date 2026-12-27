@@ -159,7 +159,11 @@ struct bird_memory {
     uint32_t nseen;
     struct bird_exam exam;
 };
-struct bird_pictures { struct bird_patch patch; struct bird_cut part; };
+struct bird_pictures {
+    struct bird_patch patch;
+    struct bird_cut part;
+    uint64_t took, found;               /* ticks of the picture, and of the cut and the find of the patch, in the turn so far, for the probe */
+};
 
 #define BIRD_ANCHOR_VA     UINT64_C(0x0A1171D380)  /* 16 B (0xD380..0xD38F), boot-zeroed DRAM */
 #define BIRD_ANCHOR_MAGIC  UINT32_C(0x31464142)    /* 'BAF1' */

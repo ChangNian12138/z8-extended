@@ -119,13 +119,12 @@ static int look_up(struct view *v)
 static uint8_t *room_of(struct bird_memory *m, int i) { return (uint8_t *)m - BIRD_HEAP_MEM_OFF + (i ? BIRD_HEAP_OLDER_OFF : BIRD_HEAP_PLANE_OFF); }
 
 /* Takes it along, in place of the older one of the two that we have.  A turn lasts longer than the camera leaves a picture alone, and all that a turn does has to see the same one.  A newer picture ends a copy; the next copy then has all the time until the one after it. */
-static uint64_t took_ticks, cut_and_find;          /* what the picture, and what the cut and the find, have cost the turn so far, for the probe */
-
 static void keep_picture(struct bird_memory *m, struct view *v)
 {
     struct bird_work *t = &m->work;
     const int to = t->planes > 1 && !t->newest;
     uint8_t *room = room_of(m, to);          /* the luma alone: nothing of the bird reads the chroma */
+    struct bird_pictures *pics = bird_pics(m);
     const uint64_t t0 = bird_ticks();
     uint32_t hold;
 
@@ -145,7 +144,7 @@ static void keep_picture(struct bird_memory *m, struct view *v)
             break;
         }
     }
-    took_ticks += bird_ticks() - t0;
+    pics->took += bird_ticks() - t0;
 }
 
 static struct bird_plane plane(const struct view *v)
@@ -200,7 +199,7 @@ static void cut_out(struct bird_pictures *pics, const struct bird *s, const stru
     c->half = patch->half;
     c->ms = c->was = v->ms;
     c->on = imin(across, down) > DETAIL * PATCH * PATCH;
-    cut_and_find += bird_ticks() - t0;
+    pics->found += bird_ticks() - t0;
 }
 
 /* How far the frame has to go for this picture.  A bird that is not found, behind a twig or because it has turned, flies on: for a moment the frame does too. */
@@ -221,7 +220,7 @@ static int follow(struct bird_pictures *pics, const struct view *v, struct bird_
             patch->t[i] = c->t[i];
         patch->half = c->half;
         found = bird_patch_find(patch, &p, c->at, on, &seen) >= FIT;
-        cut_and_find += bird_ticks() - t0;
+        pics->found += bird_ticks() - t0;
     }
     if (found)
         to = seen;
@@ -1081,9 +1080,9 @@ static void turn(struct bird_memory *m, const struct bird_looks *l, struct view 
     {
         const uint64_t t2 = bird_ticks();
 
-        const uint64_t took = took_ticks, found = cut_and_find;
+        const uint64_t took = pics->took, found = pics->found;
 
-        took_ticks = cut_and_find = 0;
+        pics->took = pics->found = 0;
         bird_count(&m->perf.took, took);              /* the turn as a whole, and of it the picture taken, the cut and the find, and the rest */
         bird_count(&m->perf.found, found);
         bird_count(&m->perf.rules, t2 - t0 - took - found);
