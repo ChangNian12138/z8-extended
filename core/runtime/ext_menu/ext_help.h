@@ -6,18 +6,32 @@
     static const uint16_t name##_sc[] __attribute__((section(".menu_help.sc"))) = u##sc; \
     static const uint16_t name##_tc[] __attribute__((section(".menu_help.tc"))) = u##tc; \
     static const uint16_t name##_ja[] __attribute__((section(".menu_help.ja"))) = u##ja;
+/* Same entry, but the traditional-Chinese and Japanese arrays go to the two sections
+ * named first. .menu_aux, which holds .menu_help.tc and .menu_help.ja, has 144 bytes left
+ * with --enable usb-diag, so an entry that cannot fit there names other sections and the
+ * linker script places them elsewhere. help_labels is the only user of the arrays. */
+#define HELP_RELOCATED(tc_sec, ja_sec, name, en, sc, tc, ja) \
+    static const uint16_t name##_en[] __attribute__((section(".menu_help.en"))) = u##en; \
+    static const uint16_t name##_sc[] __attribute__((section(".menu_help.sc"))) = u##sc; \
+    static const uint16_t name##_tc[] __attribute__((section(tc_sec))) = u##tc; \
+    static const uint16_t name##_ja[] __attribute__((section(ja_sec))) = u##ja;
 #include "ext_help.inc"
 #undef HELP
+#undef HELP_RELOCATED
 enum HelpId {
 #define HELP(name, en, sc, tc, ja) H_##name,
+#define HELP_RELOCATED(tc_sec, ja_sec, name, en, sc, tc, ja) H_##name,
 #include "ext_help.inc"
 #undef HELP
+#undef HELP_RELOCATED
     H_COUNT
 };
 static const ExtLabel4 help_labels[H_COUNT] __attribute__((section(".menu_help.index"))) = {
 #define HELP(name, en, sc, tc, ja) [H_##name] = {name##_en, name##_sc, name##_tc, name##_ja},
+#define HELP_RELOCATED(tc_sec, ja_sec, name, en, sc, tc, ja) [H_##name] = {name##_en, name##_sc, name##_tc, name##_ja},
 #include "ext_help.inc"
 #undef HELP
+#undef HELP_RELOCATED
 };
 
 static const ExtLabel4 *help_for_row(uint32_t view, uint32_t row, uint32_t safe, uint32_t empty) {

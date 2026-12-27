@@ -444,12 +444,21 @@ def generate_c(main_bytes: bytes) -> str:
     return "\n".join(L)
 
 
+# HELP(name, ...) and HELP_RELOCATED(tc_sec, ja_sec, name, ...) both declare one ExtLabel4
+# worth of text; rewriting either into LABEL4( lets the glyph audit read every help string.
+_HELP_ROW = re.compile(r'HELP_RELOCATED\("[^"]+", "[^"]+", |HELP\(')
+
+
+def help_rows_as_label4(help_rows: str) -> str:
+    return _HELP_ROW.sub("LABEL4(", help_rows)
+
+
 def generate(stage0: Path, ui_c: Path, cjk1: Path, cjk2: Path, out_c: Path, out_json: Path) -> Dict:
     mb = stage0.read_bytes()
     pre = verify_preimages(mb)
     source = ui_c.read_text(encoding="utf-8")
     help_rows = ui_c.with_name("ext_help.inc").read_text(encoding="utf-8")
-    source += "\n" + re.sub(r"HELP\(\w+, ", "LABEL4(", help_rows)
+    source += "\n" + help_rows_as_label4(help_rows)
     glyphs = audit_stage3_cjk_glyphs(mb, source, cjk1, cjk2)
     c_src = generate_c(mb)
     out_c.write_text(c_src, encoding="utf-8")

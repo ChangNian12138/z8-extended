@@ -1651,6 +1651,10 @@ SECTIONS {{
     *v71nf_ext_dx_fx_sim_hooks.S.o(.text*)
     *v71nf_ext_ext_cfg.c.o(.text.dxfx_* .text.dxfx_sim_* .text.hw_set_dx_fx .text.ext_dxfx_cfg_* .text.ext_cfg_apply_dx_fx .rodata.k_dxfx* .rodata.dxfx*)
     *v71nf_ext_ext_menu_ui.c.o(.rodata.k_r_dx_fx*)
+    /* The traditional-Chinese and Japanese help strings of the dx-fx row. .menu_aux, which
+     * holds .menu_help.tc and .menu_help.ja, has 144 bytes left with --enable usb-diag, so
+     * these two arrays use their own section names (HELP_RELOCATED in ext_help.h). */
+    *v71nf_ext_ext_menu_ui.c.o(.dx_fx_help.tc .dx_fx_help.ja)
     /* Pure codec functions of ext_cfg.c, placed here by name only (no code change): .ext_menu on the
      * C 4.71 main has no room for the dx-fx code above, and these three make .ext_menu end at or below
      * 0x401E0F80. ld.lld keeps the section order of the object file, not the order of this list:
