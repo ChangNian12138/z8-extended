@@ -101,8 +101,8 @@ static OPT_PRESERVE_ALL void cell_span(struct bird_box b, double ring, int *x0, 
 
 /* What does not change from cell to cell while the cells of a picture are weighed. */
 struct map_prep {
-    double bx0, bx1, by0, by1, bden_x, bden_y;          /* the box of the bird, shrunk, and what a share of it counts by */
-    double ax0, ax1, ay0, ay1, aden_x, aden_y;          /* the same for the part that decides */
+    double bx0, bx1, by0, by1;                          /* the box of the bird, shrunk */
+    double ax0, ax1, ay0, ay1;                          /* the same for the part that decides */
     double aim_scale;                                    /* what a share of that part counts against one of the bird */
     double rlx, rhx, rly, rhy;                          /* the box grown by RING cells */
     double zlx, zhx, zly, zhy;                          /* the box itself */
@@ -117,12 +117,8 @@ static OPT_PRESERVE_ALL void prep_map(const struct bird_map *m, struct map_prep 
 
     q->bx0 = mb.x - bw; q->bx1 = mb.x + bw;
     q->by0 = mb.y - bh; q->by1 = mb.y + bh;
-    q->bden_x = min2(CELL_W, max2(q->bx1 - q->bx0, 1));
-    q->bden_y = min2(CELL_H, max2(q->by1 - q->by0, 1));
     q->ax0 = ma.x - aw; q->ax1 = ma.x + aw;
     q->ay0 = ma.y - ah; q->ay1 = ma.y + ah;
-    q->aden_x = min2(CELL_W, max2(q->ax1 - q->ax0, 1));
-    q->aden_y = min2(CELL_H, max2(q->ay1 - q->ay0, 1));
     q->aim_scale = min2(max2(m->aim.x1 - m->aim.x0, head) / CELL_W, 1) * min2(max2(m->aim.y1 - m->aim.y0, head) / CELL_H, 1);
     q->rlx = m->b.x0 - RING * CELL_W; q->rhx = m->b.x1 + RING * CELL_W;
     q->rly = m->b.y0 - RING * CELL_H; q->rhy = m->b.y1 + RING * CELL_H;
@@ -414,7 +410,9 @@ static OPT_PRESERVE_ALL int pieces(struct bird_focus *f, double about, double wi
 
         mp[age] = past(f, age);
         cell_span(mp[age]->b, RING, &x0, &x1, &y0, &y1);
-        ux0 = imin(ux0, x0); ux1 = imax(ux1, x1); uy0 = imin(uy0, y0); uy1 = imax(uy1, y1);
+        if (x0 <= x1 && y0 <= y1) {          /* a picture whose bird can touch no cell adds nothing */
+            ux0 = imin(ux0, x0); ux1 = imax(ux1, x1); uy0 = imin(uy0, y0); uy1 = imax(uy1, y1);
+        }
         rlx[age] = mp[age]->b.x0 - RING * CELL_W; rhx[age] = mp[age]->b.x1 + RING * CELL_W;
         rly[age] = mp[age]->b.y0 - RING * CELL_H; rhy[age] = mp[age]->b.y1 + RING * CELL_H;
         hlx[age] = mp[age]->b.x0 - .5 * CELL_W; hhx[age] = mp[age]->b.x1 + .5 * CELL_W;
