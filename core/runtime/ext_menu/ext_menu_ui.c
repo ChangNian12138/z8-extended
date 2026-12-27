@@ -164,6 +164,7 @@ static const ExtLabel4 k_r_filmsim   = LABEL4("Film Sim / HDF", "胶片模拟 / 
 static const ExtLabel4 k_r_lut       = LABEL4("3D LUT Grading", "3D LUT 调色", "3D LUT 調色", "3D LUT 調整");
 static const ExtLabel4 k_r_c64       = LABEL4("C64 Slots", "C64 滤镜槽", "C64 濾鏡槽", "C64 枠");
 static const ExtLabel4 k_r_portrait  = LABEL4("Portrait Video", "竖屏录像", "直拍錄影", "縦動画モード");
+static const ExtLabel4 k_r_dx_fx     = LABEL4("FX Area with DX Lens", "DX 镜头允许 FX 画幅", "DX 鏡頭允許 FX 畫幅", "DXレンズでFXを許可");
 static const ExtLabel4 k_r_sq        = LABEL4("Slow & Quick (S&Q)", "慢与快动作 (S&Q)", "慢與快動作 (S&Q)", "スロー&クイック (S&Q)");
 static const ExtLabel4 k_r_face      = LABEL4("Face Priority & Reg", "人脸优先与注册", "人臉優先與註冊", "顔優先・登録");
 static const ExtLabel4 k_r_afopt     = LABEL4("AF Strategy", "对焦策略", "對焦策略", "AF 方式");
@@ -415,7 +416,7 @@ static uint32_t c64_del_layout(uint32_t total, uint32_t page,
 static uint32_t view_row_count(uint32_t view, const ExtSnapshot *s) {
     if (s->safe_bypass && view == VIEW_ROOT) return 4u;
     switch (view) {
-    case VIEW_ROOT:        return 10u;
+    case VIEW_ROOT:        return 11u;
     case VIEW_LIVE:        return 8u;
     case VIEW_LIVE_FORMAT: return 4u;
     case VIEW_FILMSIM:     return 13u;
@@ -893,14 +894,15 @@ static void format_row(const ExtUiCtx *u, const ExtSnapshot *s, uint32_t row, ui
             wb_cat_u32(b, s->c64_limit ? s->c64_limit : 9u);
             wb_cat_a(b, s->active_drive == 2u ? " (B:)" : " (A:)");
         } else if (row == 4u) wb_kv_lbl(b, &k_r_portrait, s->portrait_on ? &k_on : &k_off, lang);
-        else if (row == 5u) {
+        else if (row == 5u) wb_kv_lbl(b, &k_r_dx_fx, s->dx_fx_on ? &k_on : &k_off, lang);
+        else if (row == 6u) {
             if (!s->sq_master_on) {
                 wb_kv_lbl(b, &k_r_sq, &k_off, lang);
             } else {
                 uint32_t sqm = (s->sq_mode < Z8_SQ_MODE_COUNT) ? s->sq_mode : 0u;
                 wb_kv_lbl(b, &k_r_sq, (sqm == 0u) ? &k_on : &k_sq_short[sqm], lang);
             }
-        } else if (row == 6u) {
+        } else if (row == 7u) {
             const ExtLabel4 *ml = (s->fp_mode == Z8_FP_MODE_REID)      ? &k_fp_m_reid :
                                   (s->fp_mode == Z8_FP_MODE_LEFTMOST)  ? &k_fp_m_left :
                                   (s->fp_mode == Z8_FP_MODE_RIGHTMOST) ? &k_fp_m_right : &k_off;
@@ -910,10 +912,10 @@ static void format_row(const ExtUiCtx *u, const ExtSnapshot *s, uint32_t row, ui
                 wb_cat_u32(b, s->fp_person_count);
                 wb_cat_a(b, ")");
             }
-        } else if (row == 7u) {
+        } else if (row == 8u) {
             wb_kv_lbl(b, &k_r_afopt, s->af_master_on ?
                       &k_af_strategy[s->af_b1_feat_mask >> Z8_AF_STRATEGY_SHIFT] : &k_off, lang);
-        } else if (row == 8u) wb_cat_w(b, pick4(&k_r_diag, lang));
+        } else if (row == 9u) wb_cat_w(b, pick4(&k_r_diag, lang));
         else wb_cat_w(b, pick4(&k_back, lang));
         break;
 
@@ -1627,7 +1629,7 @@ int ext_menu_activate(void *action_arg) {
     }
 
     if (u->view == VIEW_ROOT) {
-        if (row <= 3u || row == 5u || row == 6u || row == 7u || row == 8u) {
+        if (row <= 3u || (row >= 6u && row <= 9u)) {
             u->root_row = (uint16_t)ld_u16(u->page + 0x32u);
             u->root_scroll = (uint16_t)ld_u16(u->page + 0x58u);
             u->root_focus = row;
@@ -1636,9 +1638,9 @@ int ext_menu_activate(void *action_arg) {
                       (row == 1u) ? VIEW_FILMSIM :
                       (row == 2u) ? VIEW_LUT :
                       (row == 3u) ? VIEW_C64 :
-                      (row == 5u) ? VIEW_SQ :
-                      (row == 6u) ? VIEW_FACEPRIO :
-                      (row == 7u) ? VIEW_AF_OPT : VIEW_DIAG;
+                      (row == 6u) ? VIEW_SQ :
+                      (row == 7u) ? VIEW_FACEPRIO :
+                      (row == 8u) ? VIEW_AF_OPT : VIEW_DIAG;
             u->reset_armed = 0u;
             u->reset_done = 0u;
             u->face_del_armed = 0u;
@@ -1647,7 +1649,10 @@ int ext_menu_activate(void *action_arg) {
         } else if (row == 4u) {
             ext_cfg_apply_portrait(s.portrait_on ? 0u : 1u);
             render_view(u, u->page, first_post_entry, 0);
-        } else if (row == 9u) {
+        } else if (row == 5u) {
+            ext_cfg_apply_dx_fx(s.dx_fx_on ? 0u : 1u);
+            render_view(u, u->page, first_post_entry, 0);
+        } else if (row == 10u) {
             a->target = EXT_PARENT_PAGE;
         }
         return 0;

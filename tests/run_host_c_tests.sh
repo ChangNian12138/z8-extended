@@ -245,7 +245,8 @@ echo "[5/9] Host ASan+UBSan: modules/filmsim-hdf HDA1 Async Burst & Fault-Inject
 "$TMPDIR_TESTS/test_hdf_async_burst"
 
 echo "[6/9] Host ASan+UBSan: modules/ai-af + modules/face-priority + core/runtime/ext_menu (C 4.71)"
-"$CC" "${ASAN_FLAGS[@]}" ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"} -DV71R7_HOST_TEST=1 \
+# No V71R7_HOST_TEST here: the test also calls format_row(), which the UI controller defines.
+"$CC" "${ASAN_FLAGS[@]}" ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"} "${GC_LD_FLAGS[@]}" \
   -I"$ROOT/core/include" \
   -I"$ROOT/core/display/include" \
   -I"$ROOT/core/layer0" \
