@@ -49,7 +49,7 @@ case "${1:-}" in
       "$ROOT/core/ui/z8_present_menu.c" "$ROOT/core/ui/z8_present_scene.c" \
       "$ROOT/core/display/scene.c" "$ROOT/core/display/memory.c" -o "$OUT/test_present"
     "$OUT/test_present"
-    ui=("$ROOT/core/ui/z8_present.c" "$ROOT/core/ui/z8_output.c")
+    ui=("$ROOT/core/ui/z8_present.c" "$ROOT/core/ui/z8_output.c" "$ROOT/core/ui/z8_registry.c")
     "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_extensions.c" "$ROOT/core/ui/z8_present.c" \
       "-I$ROOT/plugins/extensions" "$ROOT/plugins/extensions/z8_extensions.c" \
       "$ROOT/core/ui/z8_present_scene.c" "-I$ROOT/core/display/include" \
@@ -59,6 +59,10 @@ case "${1:-}" in
     crosshair=("-I$ROOT/plugins/crosshair" "$ROOT/plugins/crosshair/z8_crosshair.c")
     "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_output.c" "${ui[@]}" -o "$OUT/test_output"
     "$OUT/test_output"
+    "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_registry.c" \
+      "${ui[@]}" "${overlay[@]}" "${crosshair[@]}" \
+      "-I$ROOT/plugins/extensions" "$ROOT/plugins/extensions/z8_extensions.c" -o "$OUT/test_registry"
+    "$OUT/test_registry"
     "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_focus_plugin.c" \
       "${ui[@]}" "${overlay[@]}" -o "$OUT/test_focus_plugin"
     "$OUT/test_focus_plugin"
