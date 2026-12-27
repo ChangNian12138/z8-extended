@@ -245,6 +245,9 @@ int ext_dxfx_cfg_valid(const ExtDxFxCfg *c) {
     return c->crc32 == dxfx_cfg_crc(c);
 }
 
+/* Slot file names of the DX-lens FX switch, shared by dxfx_cfg_load() and dxfx_cfg_save(). */
+static const char *const k_dxfx_names[2] = { "DXFX0.CFG", "DXFX1.CFG" };
+
 static uint32_t fs_cfg_crc(const Z8FilmSimConfig *c) {
     uint8_t raw[Z8_FILMSIM_CFG_BYTES];
     memcpy(raw, c, sizeof(raw));
@@ -415,6 +418,10 @@ void ext_fs_cfg_resolve_snapshot_host(Z8FilmSimConfig *out,
 
 /* Defined in section 3; declared here because cfg_ctx_get() zeroes the gate word first. */
 static void hw_set_dx_fx(uint32_t on);
+/* Same section: cfg_ctx_get() and the shared worker and snapshot code reach the gate word only
+ * through these two, so none of them needs the gate address or a literal-pool entry. */
+static void dxfx_gate_off(void);
+static uint32_t dxfx_gate_on(void);
 
 typedef struct {
     uint32_t magic;
@@ -550,7 +557,7 @@ static ExtCfgCtx *cfg_ctx_get(int create) {
     uintptr_t aligned = ((uintptr_t)raw + 63u) & ~(uintptr_t)63u;
     ExtCfgCtx *ctx = (ExtCfgCtx *)aligned;
     memset(ctx, 0, sizeof(*ctx));
-    hw_set_dx_fx(0u); /* gate word is 0 before the card probe; load step 4c sets it from DXFX0/1.CFG */
+    dxfx_gate_off(); /* gate word is 0 before the card probe; load step 4c sets it from DXFX0/1.CFG */
     ctx->self_raw = raw;
     ctx->lp_pb_key = 9u;
     fs_cfg_default(&ctx->fs_cfg);
@@ -1037,6 +1044,16 @@ static void hw_set_dx_fx(uint32_t on) {
     uint32_t v = on ? 1u : 0u;
     __atomic_store_n((volatile uint32_t *)(uintptr_t)Z8_NF_DXFX_GATE_VA, v, __ATOMIC_RELEASE);
     __asm__ volatile("dmb ish" ::: "memory");
+}
+
+/* Gate word access for the shared ext_cfg functions. noinline keeps each one in its own
+ * .text.dxfx_* section, which the linker script places in reserve_font_a with the trampolines. */
+static __attribute__((noinline)) void dxfx_gate_off(void) {
+    hw_set_dx_fx(0u);
+}
+
+static __attribute__((noinline)) uint32_t dxfx_gate_on(void) {
+    return __atomic_load_n((const volatile uint32_t *)(uintptr_t)Z8_NF_DXFX_GATE_VA, __ATOMIC_ACQUIRE);
 }
 
 static void hw_set_c64_limit(uint32_t limit) {
@@ -1527,6 +1544,33 @@ static void af_update(ExtCfgCtx *ctx) {
     ctx->af_applied = v;
 }
 
+/* DX-lens FX switch persistence (DXFX0.CFG / DXFX1.CFG). dxfx_cfg_load(), dxfx_cfg_save(), the
+ * ext_dxfx_cfg_* codec and ext_cfg_apply_dx_fx() keep separate function sections: the linker
+ * script places them with the trampolines at the end of reserve_font_a (0x4094B000..0x40951000),
+ * because .ext_menu has no room for them. noinline keeps each one in its own section. */
+static __attribute__((noinline)) int dxfx_cfg_load(ExtCfgCtx *ctx, char drv) {
+    ExtDxFxCfg best;
+    memset(&best, 0, sizeof(best));
+    ext_dxfx_cfg_finalize(&best, 0u);
+    uint32_t best_seq = 0u, best_slot = 0u;
+    int found = 0;
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        char p[64];
+        ExtDxFxCfg tmp;
+        uint32_t got = 0u;
+        make_fen_path(p, drv, k_dxfx_names[i]);
+        if (read_small_file(p, &tmp, sizeof(tmp), &got) && got == sizeof(tmp) &&
+            ext_dxfx_cfg_valid(&tmp) && (!found || tmp.seq > best_seq)) {
+            best = tmp; best_seq = tmp.seq; best_slot = i; found = 1;
+        }
+    }
+    ctx->dxfx_cfg = best;
+    ctx->dxfx_seq = best_seq;
+    ctx->dxfx_slot = (uint8_t)best_slot;
+    hw_set_dx_fx(best.dx_fx_on);
+    return found;
+}
+
 static void load_all_configs(ExtCfgCtx *ctx, char drv) {
     volatile Z8NfControlState *c = z8_nf_ctrl();
     uint32_t loaded_bits = 0u;
@@ -1667,29 +1711,7 @@ static void load_all_configs(ExtCfgCtx *ctx, char drv) {
     }
 
     /* 4c. DX-lens FX image-area switch: DXFX0.CFG / DXFX1.CFG (default OFF when no valid file) */
-    {
-        static const char *const k_dxfx_names[2] = { "DXFX0.CFG", "DXFX1.CFG" };
-        ExtDxFxCfg best;
-        memset(&best, 0, sizeof(best));
-        ext_dxfx_cfg_finalize(&best, 0u);
-        uint32_t best_seq = 0u, best_slot = 0u;
-        int found = 0;
-        for (uint32_t i = 0u; i < 2u; ++i) {
-            char p[64];
-            ExtDxFxCfg tmp;
-            uint32_t got = 0u;
-            make_fen_path(p, drv, k_dxfx_names[i]);
-            if (read_small_file(p, &tmp, sizeof(tmp), &got) && got == sizeof(tmp) &&
-                ext_dxfx_cfg_valid(&tmp) && (!found || tmp.seq > best_seq)) {
-                best = tmp; best_seq = tmp.seq; best_slot = i; found = 1;
-            }
-        }
-        ctx->dxfx_cfg = best;
-        ctx->dxfx_seq = best_seq;
-        ctx->dxfx_slot = (uint8_t)best_slot;
-        if (found) loaded_bits |= Z8_NF_SAVE_DXFX;
-        hw_set_dx_fx(best.dx_fx_on);
-    }
+    if (dxfx_cfg_load(ctx, drv)) loaded_bits |= Z8_NF_SAVE_DXFX;
 
     /* 4b. Slow & Quick Motion (S&Q): SQ0.CFG / SQ1.CFG (v2 + seamless v1 migration) */
     {
@@ -1850,6 +1872,22 @@ static void load_all_configs(ExtCfgCtx *ctx, char drv) {
     c64_boot_load(ctx, drv);
 }
 
+/* Writes the newer DXFX0/1.CFG slot. p is the caller's 64-byte path buffer, c holds the save
+ * counters. Placed in reserve_font_a like dxfx_cfg_load(); see the comment above it. */
+static __attribute__((noinline)) void dxfx_cfg_save(ExtCfgCtx *ctx, char drv, char *p,
+                                                   volatile Z8NfControlState *c) {
+    uint32_t ns = ctx->dxfx_slot ^ 1u;
+    ctx->dxfx_seq++;
+    ext_dxfx_cfg_finalize(&ctx->dxfx_cfg, ctx->dxfx_seq);
+    make_fen_path(p, drv, k_dxfx_names[ns]);
+    if (write_small_file(ctx, p, &ctx->dxfx_cfg, sizeof(ctx->dxfx_cfg))) {
+        ctx->dxfx_slot = (uint8_t)ns;
+        __atomic_fetch_add(&c->cfg_saves_ok, 1u, __ATOMIC_RELAXED);
+    } else {
+        __atomic_fetch_add(&c->cfg_saves_err, 1u, __ATOMIC_RELAXED);
+    }
+}
+
 static void flush_dirty_saves(ExtCfgCtx *ctx) {
     volatile Z8NfControlState *c = z8_nf_ctrl();
     uint32_t dirty = __atomic_exchange_n(&c->save_dirty_mask, 0u, __ATOMIC_ACQ_REL);
@@ -1984,18 +2022,7 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
         }
     }
 
-    if (dirty & Z8_NF_SAVE_DXFX) {
-        uint32_t ns = ctx->dxfx_slot ^ 1u;
-        ctx->dxfx_seq++;
-        ext_dxfx_cfg_finalize(&ctx->dxfx_cfg, ctx->dxfx_seq);
-        make_fen_path(p, drv, ns ? "DXFX1.CFG" : "DXFX0.CFG");
-        if (write_small_file(ctx, p, &ctx->dxfx_cfg, sizeof(ctx->dxfx_cfg))) {
-            ctx->dxfx_slot = (uint8_t)ns;
-            __atomic_fetch_add(&c->cfg_saves_ok, 1u, __ATOMIC_RELAXED);
-        } else {
-            __atomic_fetch_add(&c->cfg_saves_err, 1u, __ATOMIC_RELAXED);
-        }
-    }
+    if (dirty & Z8_NF_SAVE_DXFX) dxfx_cfg_save(ctx, drv, p, c);
 
     if (dirty & Z8_NF_SAVE_SQ) {
         const volatile Z8SqRuntimeState *sq = z8_sq_state();
@@ -2223,7 +2250,7 @@ static void boot_probe_step(ExtCfgCtx *ctx, uint64_t now) {
     if (file_exists_raw("A:\\SAFE.FLAG") || file_exists_raw("A:\\FWEXT\\SAFE.FLAG") ||
         file_exists_raw("B:\\SAFE.FLAG") || file_exists_raw("B:\\FWEXT\\SAFE.FLAG")) {
         hw_set_portrait(0u);
-        hw_set_dx_fx(0u);
+        dxfx_gate_off();
         hw_set_c64_limit(9u);
         hw_set_c64_hide_c20(0u, 0);
         z8_sq_runtime_reset_dormant();
@@ -2273,7 +2300,7 @@ static void boot_probe_step(ExtCfgCtx *ctx, uint64_t now) {
         int timed_out = (now - ctx->probe_start_us >= UINT64_C(3000000));
         if (!any_phys || all_mounted || timed_out) {
             hw_set_portrait(0u);
-            hw_set_dx_fx(0u);
+            dxfx_gate_off();
             hw_set_c64_limit(9u);
             z8_sq_runtime_reset_dormant();
             z8_faceprio_reset_dormant();
@@ -2444,8 +2471,7 @@ void ext_cfg_snapshot(ExtSnapshot *out) {
     out->c64_status     = __atomic_load_n(&c->c64_status, __ATOMIC_ACQUIRE);
     out->portrait_on    = __atomic_load_n((const volatile uint32_t *)(uintptr_t)Z8_NF_PORTRAIT_GATE_VA,
                                           __ATOMIC_ACQUIRE) ? 1u : 0u;
-    out->dx_fx_on     = __atomic_load_n((const volatile uint32_t *)(uintptr_t)Z8_NF_DXFX_GATE_VA,
-                                        __ATOMIC_ACQUIRE) ? 1u : 0u;
+    out->dx_fx_on     = dxfx_gate_on() ? 1u : 0u;
     out->xm6_diag_state = __atomic_load_n(&c->xm6_diag_state, __ATOMIC_ACQUIRE);
     out->xm6_diag_mask  = __atomic_load_n(&c->xm6_diag_mask, __ATOMIC_ACQUIRE);
     out->cfg_saves_ok   = __atomic_load_n(&c->cfg_saves_ok, __ATOMIC_ACQUIRE);
