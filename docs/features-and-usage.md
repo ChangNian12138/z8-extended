@@ -519,9 +519,10 @@ Stock firmware `C 3.11` switches the image area to DX as soon as a DX lens with 
 - **`On`**: The image area and the movie frame size you chose stay in use when a DX lens is attached. `FX` and the other areas stay selectable for photos and movies.
 - **Behavior**: Press `OK` to toggle in place. The new state applies at once without a restart. It persists across reboots in `FWEXT/DXFX0.CFG` / `DXFX1.CFG` (dual slot, `32 B`, CRC32).
 - **With a non-DX lens**: Non-DX lenses are meant to behave exactly as stock. This has not been verified on a camera yet.
+- **With an F mount DX lens on the FTZ**: This combination is supported by design. This has not been verified on a camera yet.
 - **Limits**:
   - A DX lens does not cover the whole FX frame, so the corners of the image may be dark. The module adds no vignetting compensation.
   - The viewfinder frame and the `DX` badge may still follow the DX lens.
   - EXIF lens identification is unchanged. Functions that depend on the lens being DX, such as the Image Dust Off reference photo, keep their stock behavior.
-  - Switching during a movie recording or a burst is undefined, the same as changing the lens in the middle of a shot.
+  - Switching during a movie recording or a burst is undefined, the same as changing the lens in the middle of a shot on the stock firmware.
 - **Reset and Safe Bypass**: `Reset All Defaults` sets the switch to `Off`. A `SAFE.FLAG` on the card or a missing `FWEXT/` also sets it to `Off` and hides the row.
