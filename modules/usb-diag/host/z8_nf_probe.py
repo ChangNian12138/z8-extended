@@ -62,7 +62,9 @@ MAGIC_CTRL    = 0x31464E5A  # "ZNF1"
 MAGIC_BIRD_ANCHOR = 0x31464142  # "BAF1"
 MAGIC_BIRD_PERF   = 0x50465242  # "BRFP": the timing block at the start of struct bird_memory
 BIRD_PERF_NAMES   = ("turn", "track", "rules", "read")
-BIRD_PERF_BYTES   = 112
+BIRD_PERF_OFFSETS = (0x10, 0x28, 0x40, 0x80)  # struct bird_count of each name in version 2; `read` has a cache line of its own
+BIRD_PERF_VERSION = 2
+BIRD_PERF_BYTES   = 152
 BIRD_COUNT_BYTES  = 24           # struct bird_count: n, last, max, pad, sum, in ticks
 MAGIC_FXREG   = 0x47525846  # "FXRG"
 MAGIC_NPTP    = 0x5054504E  # "NPTP"
@@ -532,7 +534,7 @@ def decode_flight_ring(rm: ReadOnlyReader) -> dict:
 
 
 def decode_bird_perf(rm: ReadOnlyReader) -> dict:
-    """Timing of the bird AF worker (CPU 1) and of the focus reading: struct bird_perf, the first 112 B of struct bird_memory."""
+    """Timing of the bird AF worker (CPU 1) and of the focus reading: struct bird_perf, the first 152 B of struct bird_memory."""
     magic, off_flag, mem_ptr = struct.unpack("<IIQ", rm.read(ADDR_BIRD_ANCHOR, 16))
     out = {"anchor_magic": hex(magic), "anchor_ok": magic == MAGIC_BIRD_ANCHOR, "menu_off": off_flag, "mem_ptr": hex(mem_ptr)}
     if magic != MAGIC_BIRD_ANCHOR or not valid_ram(mem_ptr, BIRD_PERF_BYTES):
@@ -540,17 +542,27 @@ def decode_bird_perf(rm: ReadOnlyReader) -> dict:
         return out
     raw = rm.read(mem_ptr, BIRD_PERF_BYTES)
     magic, version, hz = struct.unpack_from("<3I", raw, 0)
-    if magic != MAGIC_BIRD_PERF or hz == 0:
+    if magic != MAGIC_BIRD_PERF:
         out["state"] = "no timing block at the pointer: a build without it"
         return out
-    out["state"] = "ok"
     out["version"] = version
+    if version != BIRD_PERF_VERSION:
+        out["state"] = f"timing block of version {version}: this probe reads version {BIRD_PERF_VERSION}"
+        return out
+    if hz == 0:
+        out["state"] = "timing block with a counter rate of 0: not usable"
+        return out
+    out["state"] = "ok"
     out["counter_hz"] = hz
-    us = lambda ticks: round(ticks * 1e6 / hz, 1)
-    for i, name in enumerate(BIRD_PERF_NAMES):
-        n, last, mx, total = struct.unpack_from("<III4xQ", raw, 16 + BIRD_COUNT_BYTES * i)
+
+    def us(ticks: float) -> float:
+        return round(ticks * 1e6 / hz, 1)
+
+    for name, off in zip(BIRD_PERF_NAMES, BIRD_PERF_OFFSETS):
+        n, last, mx, total = struct.unpack_from("<III4xQ", raw, off)
         out[name] = {"n": n, "ticks": {"last": last, "max": mx, "sum": total},
-                     "last_us": us(last), "max_us": us(mx), "mean_us": (us(total / n) if n else None)}
+                     "last_us": us(last), "max_us": us(mx), "mean_us": (us(total / n) if n else None),
+                     "consistent": last <= mx}      # last above max: the reader caught the count half updated
     return out
 
 
@@ -682,7 +694,7 @@ def main() -> None:
             if b.get("state") == "ok":
                 for name in BIRD_PERF_NAMES:
                     t = b[name]
-                    print(f"{name:6s} n={t['n']:8d} last={t['last_us']:9.1f} us  max={t['max_us']:9.1f} us  mean={t['mean_us']} us")
+                    print(f"{name:6s} n={t['n']:9d} last={t['last_us']:8.1f} us  max={t['max_us']:8.1f} us  mean={t['mean_us']} us" + ("" if t["consistent"] else "  (torn: last above max)"))
             return
 
         if args.cmd == "peek":

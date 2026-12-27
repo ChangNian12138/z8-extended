@@ -6,8 +6,8 @@
 #include "bird.h"
 
 /* A compiler optimisation, not part of what the code does.  OPT_PRESERVE_ALL is clang's preserve_all on AArch64, and nothing
- * with other compilers.  A function marked with it keeps x9 to x15 and v8 to v31 itself, so the callers, which call small
- * helpers in loops, hold more in registers.  The results are the same either way. */
+ * with other compilers.  A function marked with it keeps x19 to x28, x9 to x15 and v8 to v31 itself, all 128 bits of v8 to
+ * v15, so the callers, which call small helpers in loops, hold more in registers.  The results are the same either way. */
 #if defined(__clang__) && defined(__aarch64__)
 #define OPT_PRESERVE_ALL __attribute__((preserve_all))
 #else

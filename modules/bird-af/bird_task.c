@@ -57,7 +57,7 @@ static inline uint32_t bird_hz(void)
 /* One span of the counter more: how many, the last, the largest and the sum, in ticks. */
 static inline void bird_count(struct bird_count *c, uint64_t span)
 {
-    const uint32_t ticks = (uint32_t)span;
+    const uint32_t ticks = span > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)span;          /* a span that long is a fault */
 
     c->n++;
     c->last = ticks;
@@ -100,7 +100,7 @@ static struct bird_memory *bird_ensure_mem(void)
         m->work.planes = whole ? 2 : 1;
         m->exam.task = whole ? 0 : -1;
         m->perf.magic = BIRD_PERF_MAGIC;
-        m->perf.version = 1u;
+        m->perf.version = 2u;
         m->perf.freq = bird_hz();
         __atomic_store_n(&a->mem_ptr, (uint64_t)(uintptr_t)m, __ATOMIC_RELEASE);
         __atomic_store_n(&a->magic, BIRD_ANCHOR_MAGIC, __ATOMIC_RELEASE);
@@ -1386,7 +1386,8 @@ int z8_bird_lens_order(struct bird_memory *m, uintptr_t in, uintptr_t me)
     s->z = to[0];
     s->v = to[1];
     s->t = now;
-    bird_count(&m->perf.read, bird_ticks() - t0);
+    if (t->kind != BIRD_FREE)          /* without a bird held or tried the cells are not looked at: that is no reading */
+        bird_count(&m->perf.read, bird_ticks() - t0);
     if (held && d != BIRD_INVALID && q->started && !q->doubts && mag(q->is.x * 256 - lens) <= q->sharp * 256) {
         s->good = !s->lost && now - s->had < LENS_BLIND ? s->good + now - s->had : 0;
         s->had = now;

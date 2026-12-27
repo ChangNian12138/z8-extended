@@ -26,12 +26,20 @@ class _FakeReader:
         raise AssertionError(f"unexpected read {addr:#x}+{n}")
 
 
-def _perf_block(hz: int = 24_000_000, magic: int = probe.MAGIC_BIRD_PERF) -> bytes:
-    raw = struct.pack("<4I", magic, 1, hz, 0)
-    raw += struct.pack("<III4xQ", 2, 24_000, 48_000, 72_000)      # turn: 1000, 2000 and a mean of 1500 us
-    for _ in range(3):
-        raw += struct.pack("<III4xQ", 0, 0, 0, 0)
-    assert len(raw) == probe.BIRD_PERF_BYTES
+def _count(n: int, last: int, mx: int, total: int) -> bytes:
+    return struct.pack("<III4xQ", n, last, mx, total)
+
+
+def _perf_block(hz: int = 24_000_000, magic: int = probe.MAGIC_BIRD_PERF, version: int = 2,
+                read_at: int = 0x80, read: tuple = (4, 12_000, 96_000, 240_000)) -> bytes:
+    """Version 2 layout: header, turn, track, rules, padding, read on its own cache line.
+    turn: 1000, 2000 us, mean 1500 us.  read: last 500, max 4000, mean 2500 us."""
+    raw = struct.pack("<4I", magic, version, hz, 0)
+    raw += _count(2, 24_000, 48_000, 72_000)
+    raw += _count(0, 0, 0, 0) + _count(0, 0, 0, 0)
+    raw += bytes(read_at - len(raw))
+    raw += _count(*read)
+    raw += bytes(probe.BIRD_PERF_BYTES - len(raw))         # what lies behind is not read
     return raw
 
 
@@ -45,11 +53,19 @@ class BirdPerfDecodeTests(unittest.TestCase):
         out = probe.decode_bird_perf(_FakeReader({probe.ADDR_BIRD_ANCHOR: _anchor(mem), mem: _perf_block()}))
         self.assertEqual(out["state"], "ok")
         self.assertTrue(out["anchor_ok"])
-        self.assertEqual(out["counter_hz"], 24_000_000)
+        self.assertEqual((out["version"], out["counter_hz"]), (2, 24_000_000))
         turn = out["turn"]
         self.assertEqual((turn["n"], turn["last_us"], turn["max_us"], turn["mean_us"]), (2, 1000.0, 2000.0, 1500.0))
-        self.assertEqual((out["track"]["n"], out["rules"]["n"], out["read"]["n"]), (0, 0, 0))
-        self.assertIsNone(out["read"]["mean_us"])
+        read = out["read"]
+        self.assertEqual((read["n"], read["last_us"], read["max_us"], read["mean_us"]), (4, 500.0, 4000.0, 2500.0))
+        self.assertTrue(read["consistent"])
+        self.assertEqual((out["track"]["n"], out["rules"]["n"]), (0, 0))
+        self.assertIsNone(out["track"]["mean_us"])
+
+    def test_read_lies_on_its_own_cache_line(self) -> None:
+        # the worker on CPU 1 writes turn, track and rules; the focus task writes read.  They must not share a 64 B line.
+        self.assertEqual(probe.BIRD_PERF_OFFSETS[3] // 64, 2)
+        self.assertTrue(all(off // 64 < 2 for off in probe.BIRD_PERF_OFFSETS[:3]))
 
     def test_no_memory_published_yet(self) -> None:
         out = probe.decode_bird_perf(_FakeReader({probe.ADDR_BIRD_ANCHOR: _anchor(0, magic=0)}))
@@ -62,6 +78,27 @@ class BirdPerfDecodeTests(unittest.TestCase):
         out = probe.decode_bird_perf(_FakeReader({probe.ADDR_BIRD_ANCHOR: _anchor(mem), mem: _perf_block(magic=0xDEADBEEF)}))
         self.assertNotIn("turn", out)
         self.assertIn("no timing block", out["state"])
+
+    def test_old_version_is_reported_not_decoded(self) -> None:
+        # version 1 (before the cache line fix) has `read` at +0x58: decoding it with the v2 offsets would invent numbers
+        mem = 0xA1000_0000
+        out = probe.decode_bird_perf(_FakeReader({probe.ADDR_BIRD_ANCHOR: _anchor(mem), mem: _perf_block(version=1, read_at=0x58)}))
+        self.assertNotIn("turn", out)
+        self.assertEqual(out["version"], 1)
+        self.assertIn("version 1", out["state"])
+
+    def test_zero_counter_rate_is_rejected(self) -> None:
+        mem = 0xA1000_0000
+        out = probe.decode_bird_perf(_FakeReader({probe.ADDR_BIRD_ANCHOR: _anchor(mem), mem: _perf_block(hz=0)}))
+        self.assertNotIn("turn", out)
+        self.assertIn("counter rate", out["state"])
+
+    def test_torn_snapshot_is_flagged(self) -> None:
+        # the reader can catch a count half updated (last written before max): then last exceeds max
+        mem = 0xA1000_0000
+        out = probe.decode_bird_perf(_FakeReader({probe.ADDR_BIRD_ANCHOR: _anchor(mem), mem: _perf_block(read=(4, 96_000, 48_000, 240_000))}))
+        self.assertFalse(out["read"]["consistent"])
+        self.assertTrue(out["turn"]["consistent"])
 
     def test_pointer_outside_ram_is_not_read(self) -> None:
         out = probe.decode_bird_perf(_FakeReader({probe.ADDR_BIRD_ANCHOR: _anchor(0x4000_0000)}))
