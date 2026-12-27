@@ -29,6 +29,9 @@ EXPECTED_HOOKS = (
 )
 PRED38_ENTRY = 'dx_fx_pred38_entry'
 FRAME_FX_ENTRY = 'dx_fx_frame_fx_entry'
+# The USB sites skip the stock USB block when the switch is on, so their on path goes to the next instruction.
+# Every other branch site goes to the taken target.
+ON_NEXT_PREFIX = 'dx_fx_ptp_'
 
 SITE_LINE = re.compile(r'(?m)^\s*#\s*DXFX_SITE\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*$')
 SECTION_DIRECTIVE = '.section .text.dx_fx_hooks, "ax", %progbits'
@@ -37,7 +40,10 @@ ALLOWED_MNEMONICS = frozenset({'ldr', 'cbz', 'cbnz', 'b', 'mov', 'and', 'ret'})
 # x16 holds the gate word address, w17 the gate word. w8 is the result of the frame-size site.
 # w0 is the result of the predicate function.
 GATE_ONLY_WRITES = frozenset({'x16', 'w17'})
+GATE_LOAD = [['ldr', 'x16', '=dx_fx_gate_va'], ['ldr', 'w17', '[x16]']]
+PRED38_BODY = GATE_LOAD + [['cbz', 'w17', '@5'], ['mov', 'w0', 'wzr'], ['ret'], ['b', 'dx_fx_pred38_stock']]
 LABEL = re.compile(r'^([A-Za-z_.$][\w.$]*|\d+):\s*(.*)$')
+LOCAL_REF = re.compile(r'^(\d+)([fb])$')
 
 
 def _read_asm() -> str:
@@ -56,12 +62,21 @@ def _parse_sites(text: str) -> list[tuple[int, str, str, int, int]]:
     return [(int(m[1], 16), m[2], m[3], int(m[4], 16), int(m[5], 16)) for m in SITE_LINE.finditer(text)]
 
 
-def _expected_entries() -> set[str]:
-    return {sym for _, _, sym, _, _ in DX_FX_HOOKS} | {PRED38_ENTRY}
+def _word(exp: str) -> int:
+    """Return the instruction word from its eight hex digits, in image byte order (little-endian)."""
+    return int.from_bytes(bytes.fromhex(exp), 'little')
 
 
 def _statements(text: str) -> list[str]:
     return [re.sub(r'\s+', ' ', line).strip() for line in text.splitlines() if line.strip()]
+
+
+def _global_symbols(text: str) -> list[str]:
+    declared: list[str] = []
+    for stmt in _statements(text):
+        if stmt.startswith(('.global', '.globl')):
+            declared += [name.strip() for name in stmt.split(None, 1)[1].split(',')]
+    return declared
 
 
 def _labeled_lines(text: str) -> list[tuple[str | None, str]]:
@@ -80,14 +95,96 @@ def _labeled_lines(text: str) -> list[tuple[str | None, str]]:
 
 def _instructions(text: str) -> list[tuple[str, str]]:
     """Return (enclosing entry label, instruction text) for every instruction in the stripped text."""
+    globals_ = set(_global_symbols(text))
     out: list[tuple[str, str]] = []
     owner = ''
     for label, body in _labeled_lines(text):
-        if label and not label.isdigit():
+        if label and label in globals_:
             owner = label
         if body:
             out.append((owner, body))
     return out
+
+
+def _expected_entries() -> set[str]:
+    return {sym for _, _, sym, _, _ in DX_FX_HOOKS} | {PRED38_ENTRY}
+
+
+def _parse_entries(text: str) -> dict[str, list[list[str]]]:
+    """Return the token list of each instruction for every .global entry.
+
+    A reference to a local label (1f, 2b or a name) becomes '@n'. n is the index of the instruction
+    that follows the label definition. A local label is any label that is not declared .global.
+    """
+    globals_ = set(_global_symbols(text))
+    entries: dict[str, list[list[str]]] = {}
+    defs: dict[str, dict[str, list[int]]] = {}
+    pending: list[str] = []
+    owner = ''
+    for label, body in _labeled_lines(text):
+        if label is not None:
+            if label in globals_:
+                owner = label
+                pending = []
+            else:
+                pending.append(label)
+        if body:
+            insns = entries.setdefault(owner, [])
+            for name in pending:
+                defs.setdefault(owner, {}).setdefault(name, []).append(len(insns))
+            pending = []
+            insns.append(body.replace(',', ' ').split())
+    for owner, insns in entries.items():
+        labels = defs.get(owner, {})
+        for index, tokens in enumerate(insns):
+            for k, tok in enumerate(tokens[1:], 1):
+                m = LOCAL_REF.match(tok)
+                target: int | None
+                if m:
+                    positions = labels.get(m.group(1), [])
+                    if m.group(2) == 'f':
+                        target = next((p for p in positions if p > index), None)
+                    else:
+                        target = next((p for p in reversed(positions) if p < index), None)
+                elif tok in labels and len(labels[tok]) == 1:
+                    target = labels[tok][0]
+                else:
+                    continue
+                if target is None:
+                    raise AssertionError(f'{owner or "<top level>"}: unresolved local label {tok!r}')
+                tokens[k] = f'@{target}'
+    return entries
+
+
+def _expected_body(word: int, stem: str) -> list[list[str]]:
+    """Derive the instruction sequence of a code-site trampoline from its stock instruction word.
+
+    The first three instructions read the gate word and go to the off path at index 4 when the gate
+    word is 0. The off path replays the stock instruction. cbz and cbnz reach only +/-1 MB, so the
+    replayed branch goes to a local label at index 6 and a b follows to the stock target.
+    """
+    opcode = word >> 24
+    if opcode in (0x34, 0x35):  # cbz / cbnz wt, label
+        mnemonic = 'cbnz' if opcode == 0x35 else 'cbz'
+        reg = f'w{word & 31}'
+        on = 'next' if stem.startswith(ON_NEXT_PREFIX) else 'target'
+        return GATE_LOAD + [
+            ['cbz', 'w17', '@4'],
+            ['b', f'{stem}_{on}'],
+            [mnemonic, reg, '@6'],
+            ['b', f'{stem}_next'],
+            ['b', f'{stem}_target'],
+        ]
+    if word & 0xFFE0FC00 == 0x0A000000:  # and wd, wn, wm with imm6 = 0 and LSL
+        rd, rn, rm = (f'w{(word >> shift) & 31}' for shift in (0, 5, 16))
+        return GATE_LOAD + [
+            ['cbz', 'w17', '@5'],
+            ['mov', rd, 'wzr'],
+            ['b', f'{stem}_next'],
+            ['and', rd, rn, rm],
+            ['b', f'{stem}_next'],
+        ]
+    raise AssertionError(f'unexpected stock instruction word {word:#010x}')
 
 
 class DxFxHooksTests(unittest.TestCase):
@@ -95,6 +192,8 @@ class DxFxHooksTests(unittest.TestCase):
     def setUpClass(cls):
         cls.raw = _read_asm()
         cls.text = _strip_comments(cls.raw)
+        stock = os.environ.get('Z8_STOCK_MAIN')
+        cls.stock = Path(stock).read_bytes() if stock else None
 
     def test_site_table_matches_asm(self):
         rows = _parse_sites(self.raw)
@@ -120,15 +219,12 @@ class DxFxHooksTests(unittest.TestCase):
         self.assertEqual(stmts[-1], '.ltorg', 'the literal pool goes at the end of the section')
 
     def test_entry_symbols_unique_and_global(self):
-        declared: list[str] = []
-        for stmt in _statements(self.text):
-            if stmt.startswith(('.global', '.globl')):
-                declared += [name.strip() for name in stmt.split(None, 1)[1].split(',')]
+        declared = _global_symbols(self.text)
         expected = _expected_entries()
         self.assertEqual(len(declared), len(set(declared)), 'duplicate .global declaration')
         self.assertEqual(set(declared), expected)
         self.assertEqual(len(declared), len(EXPECTED_HOOKS) + 1)
-        labels = {label for label, _ in _labeled_lines(self.text) if label and not label.isdigit()}
+        labels = {label for label, _ in _labeled_lines(self.text) if label}
         self.assertTrue(expected <= labels, f'entry symbols without a label: {sorted(expected - labels)}')
 
     def test_text_rules(self):
@@ -139,6 +235,8 @@ class DxFxHooksTests(unittest.TestCase):
         for bad in ('bl', 'blr', 'cmp', 'cmn', 'adds', 'subs', 'ands', 'tst'):
             self.assertNotIn(bad, mnemonics)
         self.assertEqual(set(mnemonics) - ALLOWED_MNEMONICS, set())
+        self.assertEqual({owner for owner, body in insns if body.split()[0] == 'and'}, {FRAME_FX_ENTRY}, 'and outside the frame-size trampoline')
+        self.assertEqual({owner for owner, body in insns if body.split()[0] == 'ret'}, {PRED38_ENTRY}, 'ret outside the predicate trampoline')
         for owner, body in insns:
             with self.subTest(insn=body):
                 parts = body.replace(',', ' ').split()
@@ -154,22 +252,26 @@ class DxFxHooksTests(unittest.TestCase):
                         allowed.add('w0')
                     self.assertIn(dest, allowed, 'write outside x16, x17')
 
+    def test_stub_control_flow(self):
+        entries = _parse_entries(self.text)
+        self.assertEqual(set(entries), _expected_entries(), 'one code body per entry, no code outside the entries')
+        for site, exp, sym, _target, _next in _parse_sites(self.raw):
+            with self.subTest(site=hex(site)):
+                self.assertEqual(entries[sym], _expected_body(_word(exp), sym.removesuffix('_entry')))
+        self.assertEqual(entries[PRED38_ENTRY], PRED38_BODY)
+
     def test_gate_va_unused_by_stock(self):
-        path = os.environ.get('Z8_STOCK_MAIN')
-        if not path:
+        if self.stock is None:
             self.skipTest('Z8_STOCK_MAIN is not set')
-        data = Path(path).read_bytes()
-        self.assertEqual(data.find(struct.pack('<Q', DX_FX_GATE_VA)), -1, 'stock image holds the 8-byte gate address')
-        self.assertEqual(data.find(struct.pack('<I', DX_FX_GATE_VA & 0xFFFFFFFF)), -1, 'stock image holds the 4-byte gate address')
+        self.assertEqual(self.stock.find(struct.pack('<Q', DX_FX_GATE_VA)), -1, 'stock image holds the 8-byte gate address')
+        self.assertEqual(self.stock.find(struct.pack('<I', DX_FX_GATE_VA & 0xFFFFFFFF)), -1, 'stock image holds the 4-byte gate address')
 
     def test_stock_sites_when_available(self):
-        path = os.environ.get('Z8_STOCK_MAIN')
-        if not path:
+        if self.stock is None:
             self.skipTest('Z8_STOCK_MAIN is not set')
-        data = Path(path).read_bytes()
         for site, exp, _sym, target, nxt in DX_FX_HOOKS:
             with self.subTest(site=hex(site)):
-                word = struct.unpack_from('<I', data, site - BASE)[0]
+                word = struct.unpack_from('<I', self.stock, site - BASE)[0]
                 self.assertEqual(struct.pack('<I', word).hex(), exp)
                 self.assertEqual(nxt, site + 4)
                 if word >> 24 in (0x34, 0x35):  # cbz / cbnz
@@ -177,7 +279,7 @@ class DxFxHooksTests(unittest.TestCase):
                     if imm & 0x40000:
                         imm -= 0x80000
                     self.assertEqual(site + imm * 4, target)
-        self.assertEqual(struct.unpack_from('<Q', data, DX_FX_PRED38_SLOT - BASE)[0], DX_FX_PRED38_STOCK)
+        self.assertEqual(struct.unpack_from('<Q', self.stock, DX_FX_PRED38_SLOT - BASE)[0], DX_FX_PRED38_STOCK)
 
 
 if __name__ == '__main__':
