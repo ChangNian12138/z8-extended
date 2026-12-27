@@ -28,7 +28,6 @@ enum { AREA_WIDE_S = 3, AREA_WIDE_L = 4, AREA_3D = 5, AREA_AUTO = 6, AREA_TRACKI
 
 extern int z8_fp_bird_snapshot_l0(uint32_t *seq, uint32_t *w, uint32_t *h, uint32_t *cv_fid, int32_t *cv_w, int32_t *cv_h);
 extern int z8_fp_bird_copy_strip_nv12_hd(uint32_t seq, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t dst_w, uint32_t dst_h, int32_t strip_y, int32_t strip_h, uint8_t *out_y, uint8_t *out_uv, uint32_t *hold_us);
-extern uint8_t *z8_fp_bird_get_strip_scratch(void);
 extern uint8_t *z8_fp_bird_get_picture_room(uint32_t bytes);
 extern int m1_rom_civac(void *addr, uint32_t bytes);
 
@@ -124,16 +123,16 @@ static void keep_picture(struct bird_memory *m, struct view *v)
 {
     struct bird_work *t = &m->work;
     const int to = t->planes > 1 && !t->newest;
-    uint8_t *room = room_of(m, to), *colour = z8_fp_bird_get_strip_scratch();
+    uint8_t *room = room_of(m, to);          /* the luma alone: nothing of the bird reads the chroma */
     uint32_t hold;
 
     t->kept[to] = 0;
-    for (int i = 0; colour && i < 3; i++) {
+    for (int i = 0; i < 3; i++) {
         int at = 0;
 
         if (i && !look_up(v))
             continue;
-        while (at < OWN_H && z8_fp_bird_copy_strip_nv12_hd(v->seq, 0, 0, (int)v->w, (int)v->h, OWN_W, OWN_H, at, STRIP, room + at * OWN_W, colour, &hold))
+        while (at < OWN_H && z8_fp_bird_copy_strip_nv12_hd(v->seq, 0, 0, (int)v->w, (int)v->h, OWN_W, OWN_H, at, STRIP, room + at * OWN_W, 0, &hold))
             at += STRIP;
         if (at >= OWN_H) {
             v->y = room;

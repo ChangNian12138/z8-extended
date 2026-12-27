@@ -8250,7 +8250,6 @@ static uint32_t fp_read_l0_source_cv_fid(uint32_t tap_seq, uint64_t y_raw, uint3
     return fallback_fid;
 }
 
-#ifndef Z8_FACEPRIO_HOST_TEST
 /* Split-strip Layer 0 HD copy helpers for Core 2 HD Birds / People / Auto (placed in .core2_hd).
  * In 16:9 Video (pv != 0 && !OpenGate3:2), L0_TAP is 1024x682 / 1280x852 with symmetric top/bottom
  * black letterbox bars (52 px / 66 px); expose the active 16:9 height and offset src_y0 by bar_y so
@@ -8319,6 +8318,8 @@ uint8_t *z8_fp_bird_get_picture_room(uint32_t bytes) {
     return ctx->bird_picture;
 }
 
+/* out_uv: the chroma of the strip, or 0 for the luma alone.  Then no line of the chroma plane is brought in
+ * and no chroma is written, which leaves less to do under the pool lock. */
 __attribute__((section(".core2_hd"), noinline))
 int z8_fp_bird_copy_strip_nv12_hd(
     uint32_t  expect_tap_seq,
@@ -8329,7 +8330,7 @@ int z8_fp_bird_copy_strip_nv12_hd(
     uint32_t *out_hold_us
 ) {
     if (out_hold_us) *out_hold_us = 0u;
-    if (!out_y || !out_uv || src_w <= 0 || src_h <= 0 ||
+    if (!out_y || src_w <= 0 || src_h <= 0 ||
         dst_w < 32u || dst_w > 640u || (dst_w & 1u) != 0u ||
         dst_h < 32u || dst_h > 480u || (dst_h & 1u) != 0u ||
         strip_h <= 0 || strip_h > 64 || (strip_h & 1) != 0 ||
@@ -8350,7 +8351,7 @@ int z8_fp_bird_copy_strip_nv12_hd(
     uint32_t y_stride = tap.y_stride, uv_stride = tap.uv_stride;
     if (w_pool_owns_source((uintptr_t)tap.y_raw) && st->l0_tap.seq == expect_tap_seq) {
         uintptr_t y_cpu  = fp_resolve_cached_plane((uintptr_t)tap.y_raw,  (size_t)fh * (size_t)y_stride);
-        uintptr_t uv_cpu = fp_resolve_cached_plane((uintptr_t)tap.uv_raw, (size_t)(fh >> 1) * (size_t)uv_stride);
+        uintptr_t uv_cpu = out_uv ? fp_resolve_cached_plane((uintptr_t)tap.uv_raw, (size_t)(fh >> 1) * (size_t)uv_stride) : 0u;
         const uint8_t *ys = (const uint8_t *)(y_cpu ? y_cpu : (uintptr_t)tap.y_raw);
         const uint8_t *us = (const uint8_t *)(uv_cpu ? uv_cpu : (uintptr_t)tap.uv_raw);
         int32_t bar_y = 0;
@@ -8359,7 +8360,7 @@ int z8_fp_bird_copy_strip_nv12_hd(
         int32_t sx0 = fp_clamp_i32(src_x0, 0, fw - 2);
         int32_t sw  = fp_clamp_i32(src_w, 2, fw - sx0);
         int32_t dh_i = (int32_t)dst_h;
-        if (y_cpu && uv_cpu) {
+        if (y_cpu && (!out_uv || uv_cpu)) {
             int32_t prev_sy = -1, prev_suy = -1;
             for (int32_t y = 0; y < strip_h; ++y) {
                 int32_t sy = fp_clamp_i32(eff_y0 + ((strip_y0 + y) * src_h) / dh_i, 0, fh - 1);
@@ -8367,7 +8368,7 @@ int z8_fp_bird_copy_strip_nv12_hd(
                     fp_dc_ivac_range_nb(y_cpu + (size_t)sy * (size_t)y_stride + (size_t)sx0, (size_t)sw);
                     prev_sy = sy;
                 }
-                if ((y & 1) == 0) {
+                if (out_uv && (y & 1) == 0) {
                     int32_t suy = sy >> 1;
                     if (suy != prev_suy) {
                         fp_dc_ivac_range_nb(uv_cpu + (size_t)suy * (size_t)uv_stride + (size_t)(sx0 & ~1),
@@ -8402,7 +8403,7 @@ int z8_fp_bird_copy_strip_nv12_hd(
                 }
             }
             prev_sy = sy;
-            if ((y & 1) == 0) {
+            if (out_uv && (y & 1) == 0) {
                 const uint8_t *urow = us + (size_t)(sy >> 1) * (size_t)uv_stride;
                 uint8_t *du = out_uv + (size_t)(y >> 1) * (size_t)dst_w;
                 uint32_t uacc = 0u;
@@ -8424,7 +8425,6 @@ int z8_fp_bird_copy_strip_nv12_hd(
     if (ctx) fp_record_lock_hold(st, ctx, lock_t0, lock_t1, 0);
     return ok;
 }
-#endif
 
 /* ============================================================================
  * 6b. r105 Anti-Occlusion, Dual-Backend Consensus & Safe Auto-Learn Helpers

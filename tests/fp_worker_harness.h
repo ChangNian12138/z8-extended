@@ -45,7 +45,7 @@ z8_faceprio_state_t *z8_ai_host_fp_state = NULL;
  * 1. Programmable Hardware / DMA / D-Cache / DSP / Neural Mock State
  * ============================================================================ */
 
-#define HW463_FRAME_MAX_BYTES (512u * 1024u)
+#define HW463_FRAME_MAX_BYTES (1280u * 852u) /* the live view of the finder: 1,090,560 B, the largest there is */
 #define HW463_MAX_LINES       (HW463_FRAME_MAX_BYTES / 64u)
 #define HW463_ARENA_BYTES     0x30000u /* 192 KiB >= REG2_OUT(0x2A000) + 18432 (0x2E800) */
 #define HW463_MAX_TAGS        6u
