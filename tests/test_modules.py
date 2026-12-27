@@ -124,6 +124,9 @@ class ModuleRegistryTests(unittest.TestCase):
         self.assertNotIn('z8_bird_memory', builder_src)
         self.assertNotIn('z8_bird_pictures', builder_src)
         self.assertNotIn("'-mstrict-align')", builder_src)
+        # The two CPU1 worker units keep no frame records; the EL1 hook units stay as they are.
+        self.assertEqual(builder_src.count("'-fomit-frame-pointer'"), 1)
+        self.assertIn("bird_uflags = ['-Oz', '-ffp-contract=off', '-fno-math-errno', '-fomit-frame-pointer']", builder_src)
 
     @patch('core.pipeline.builder.BIRD_AF_HOOKS', ((BASE + 16, '88f8ff97', 'z8_bird_lens', True),))
     def test_bird_layout_survives_later_overlays(self):
