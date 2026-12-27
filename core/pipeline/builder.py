@@ -227,6 +227,22 @@ BIRD_AF_HOOKS = (
     (0x40E11440, '88f8ff97', 'z8_bird_lens',   True),
 )
 
+DX_FX_PRED38_SLOT = 0x42DEC560      # stock predicate table entry (8 bytes) that holds 0x403A3AC4
+DX_FX_PRED38_STOCK = 0x403A3AC4
+DX_FX_GATE_VA = 0xA116D3488         # DRAM gate word, 1 = a DX lens may use the FX image area
+# (site, stock instruction word, trampoline symbol, stock target when the branch is taken, next instruction).
+# The last two fields are the linker defsyms <symbol minus _entry>_target and <...>_next.
+DX_FX_HOOKS = (
+    (0x40ED91C0, '69000035', 'dx_fx_area_skip_entry',    0x40ED91CC, 0x40ED91C4),
+    (0x40ED9174, '69feff35', 'dx_fx_area_skip_hi_entry', 0x40ED9140, 0x40ED9178),
+    (0x40ED8F9C, '2801080a', 'dx_fx_frame_fx_entry',     0x40ED8FA0, 0x40ED8FA0),
+    (0x405E0560, 'a0000035', 'dx_fx_route_ok_entry',     0x405E0574, 0x405E0564),
+    (0x4067C478, 'c0000034', 'dx_fx_route_skip_entry',   0x4067C490, 0x4067C47C),
+    (0x4081C728, '00020034', 'dx_fx_ptp_a_entry',        0x4081C768, 0x4081C72C),
+    (0x4081CDE4, '60010034', 'dx_fx_ptp_b_entry',        0x4081CE10, 0x4081CDE8),
+    (0x4083FFD4, '20010034', 'dx_fx_ptp_c_entry',        0x4083FFF8, 0x4083FFD8),
+)
+
 
 def _verify_bird_layout(bounds: dict[str, tuple[int, int]], linked: bytes | bytearray, final: bytes) -> None:
     """Later overlays must preserve the three banks and stock call sites."""
