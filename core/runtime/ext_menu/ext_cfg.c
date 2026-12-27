@@ -408,11 +408,11 @@ void ext_fs_cfg_resolve_snapshot_host(Z8FilmSimConfig *out,
     fs_cfg_resolve_snapshot(out, get_rc, rt_cfg, rt_status_flags, cached_cfg);
 }
 
-void ext_cfg_set_vdc(uint8_t raw_proxy_mode, uint8_t std_video_mode) {
+void ext_cfg_set_vdc_host(uint8_t raw_proxy_mode, uint8_t std_video_mode) {
     hw_set_vdc(raw_proxy_mode, std_video_mode);
 }
 
-void ext_cfg_snapshot(ExtSnapshot *out) {
+void ext_cfg_snapshot_vdc_host(ExtSnapshot *out) {
     if (!out) return;
     memset(out, 0, sizeof(*out));
     vdc_snapshot_fill(out);

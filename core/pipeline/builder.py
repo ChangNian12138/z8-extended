@@ -480,7 +480,7 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
         ]
     else:
         req += [
-            r / 'modules/video-dual-card/stub/vdc_stub.c',
+
         ]
     if plan['compat_nfp_enabled']:
         req += [
@@ -1280,7 +1280,7 @@ SECTIONS {
         sq_tables,
         fp_src / 'integration/z8_xm6_c2_probe.c',
         *([] if plan.get('bird_af_enabled') else [REPO_ROOT / 'modules/bird-af/stub/bird_af_stub.c']),
-        *([] if plan.get('video_dual_enabled') else [REPO_ROOT / 'modules/video-dual-card/stub/vdc_stub.c']),
+
     ]
     for src_p in ext_c_srcs:
         o = obj / f'v71nf_ext_{src_p.name}.o'

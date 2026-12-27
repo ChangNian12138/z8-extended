@@ -34,7 +34,7 @@ class VideoDualLinkTests(unittest.TestCase):
         mod = reg['modules']['video-dual-card']
         self.assertTrue(mod['optional'])
         self.assertTrue(mod['default_enabled'])
-        self.assertEqual(mod['stub_source'], 'modules/video-dual-card/stub/vdc_stub.c')
+        self.assertNotIn('stub_source', mod)
 
         for profile in ('full', 'core-no-lut'):
             on = build_plan(profile=profile)

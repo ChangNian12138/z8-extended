@@ -27,9 +27,12 @@ void z8_vdc_decide_session(uint32_t rec_mode,
                            uint32_t std_video_mode,
                            Z8VdcDecision *out);
 
+uint64_t z8_vdc_4gb_limit(uint32_t movie_file_type, uint32_t proxy_stream);
+
 int z8_vdc_should_trigger_4gb_stop(uint32_t need_4gb_stop,
                                    uint32_t already_triggered,
-                                   uint64_t max_pos_after_write);
+                                   uint64_t max_pos_after_write,
+                                   uint64_t limit_bytes);
 
 uint32_t z8_vdc_proxy_chunk_len(uint32_t remaining);
 

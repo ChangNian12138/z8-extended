@@ -68,10 +68,17 @@ void z8_vdc_decide_session(uint32_t rec_mode,
         out->mode = (raw_proxy_mode == (uint32_t)Z8_VDC_PROXY_SECONDARY)
                         ? Z8_VDC_M2_PROXY_SUB_ONLY
                         : Z8_VDC_M3_PROXY_BOTH;
-        if (card_info->slot[pri].is_exfat == 0u ||
-            card_info->slot[sec].is_exfat == 0u) {
-            out->need_4gb_stop  = 1u;
-            out->suppress_split = 1u;
+        /* Stock RAW+Proxy never does 8-segment split (0x40729cb0..0x40729cc8),
+         * so suppress_split stays 0. Primary FAT32 RAW is capped synchronously
+         * by stock 0x40727a94; need_4gb_stop tracks the proxy stream only:
+         * M2 writes proxy only to secondary, M3 writes proxy to both slots. */
+        if (out->mode == (uint32_t)Z8_VDC_M2_PROXY_SUB_ONLY) {
+            if (card_info->slot[sec].is_exfat == 0u) {
+                out->need_4gb_stop = 1u;
+            }
+        } else if (card_info->slot[pri].is_exfat == 0u ||
+                   card_info->slot[sec].is_exfat == 0u) {
+            out->need_4gb_stop = 1u;
         }
         return;
     }
@@ -100,13 +107,27 @@ void z8_vdc_decide_session(uint32_t rec_mode,
     }
 }
 
+uint64_t z8_vdc_4gb_limit(uint32_t movie_file_type, uint32_t proxy_stream) {
+    if (proxy_stream != 0u) {
+        return Z8_VDC_4GB_LIMIT_PROXY;
+    }
+    if (movie_file_type == 1u) {
+        return Z8_VDC_4GB_LIMIT_H264;
+    }
+    if (movie_file_type == 4u) {
+        return Z8_VDC_4GB_LIMIT_PRORES422;
+    }
+    return Z8_VDC_4GB_LIMIT_H265;
+}
+
 int z8_vdc_should_trigger_4gb_stop(uint32_t need_4gb_stop,
                                    uint32_t already_triggered,
-                                   uint64_t max_pos_after_write) {
-    if (need_4gb_stop == 0u || already_triggered != 0u) {
+                                   uint64_t max_pos_after_write,
+                                   uint64_t limit_bytes) {
+    if (need_4gb_stop == 0u || already_triggered != 0u || limit_bytes == 0u) {
         return 0;
     }
-    return (max_pos_after_write >= Z8_VDC_4GB_SAFE_LIMIT) ? 1 : 0;
+    return (max_pos_after_write >= limit_bytes) ? 1 : 0;
 }
 
 uint32_t z8_vdc_proxy_chunk_len(uint32_t remaining) {

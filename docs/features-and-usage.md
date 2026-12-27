@@ -92,6 +92,7 @@ All settings apply instantaneously in EL1 with **zero card I/O on the GUI thread
 │   ├── SCSEL0.CFG / 1.CFG        # Auto dual-slot C64 active selector & proxy (32 B)
 │   ├── SC<08x>.REC               # Auto-managed C10..C64 Custom Picture Control archives
 │   ├── PORT0.CFG / PORT1.CFG     # Auto dual-slot Portrait Video toggle (32 B; 8.3 FAT32-safe, legacy PORTRAIT0/1.CFG read fallback)
+│   ├── FXVDC0.CFG / FXVDC1.CFG   # Auto dual-slot Video Dual-Card config (32 B; RAW Proxy & Standard Video modes)
 │   └── SAFE.FLAG                 # [Optional] Unconditional 0-byte Safe Bypass trigger
 ├── DCIM/100LIVE_/                # Default Apple iOS/macOS direct Live Photo pairs (.JPG + .MOV)
 └── LIVEDATA/                     # In-camera Live Photo manifests (.MAN/.LVP), PAIRQ.BIN/.BAK, LIVELOG.BIN
@@ -114,7 +115,7 @@ On boot, the firmware waits up to `3.0 s` for inserted cards to mount:
 | :---: | :---: | :---: | :---: |
 | ![Setup Menu Row 0](images/v717r25-setup-menu-en.png) | ![Z8 Extensions Root](images/v717r25-ext-root-en.png) | ![Safe Bypass No Card](images/c471-safe-bypass-nocard-en.png) | ![Safe Bypass SAFE.FLAG](images/v717r25-safe-bypass-flag-en.png) |
 
-*(Note: `C 4.71` expands the `Z8 Extensions` root menu from the baseline 8 rows shown above to **10 rows**, adding Row 6 `Face Priority & Reg` and Row 7 `AF Strategy` right above `Diagnostics & Reset`.)*
+*(Note: `C 4.71` expands the `Z8 Extensions` root menu from the baseline 8 rows shown above to **11 rows** when optional `video-dual-card` is enabled, adding Row 6 `Face Priority & Reg`, Row 7 `AF Strategy`, and Row 8 `Video Dual-Card` above `Diagnostics & Reset`.)*
 
 ### 3.1 Entry Point (Setup Menu Page `0x297`, Row 0)
 
@@ -125,11 +126,11 @@ On boot, the firmware waits up to `3.0 s` for inserted cards to mount:
   - **`Safe (No Card)`** — No card with `FWEXT/` detected (`0 B` dormant).
   - **`Safe (SAFE.FLAG)`** — Physical `SAFE.FLAG` bypass active (`0 B` dormant).
 
-- **Full Multi-Line `?` Help Viewer (`Page 0x7`)**: Highlight any row anywhere inside `Z8 Extensions` (`Page 0x5D5`) and press the physical **`?`** button (or tap the top-right **`?`** icon) to open a full scrollable multi-line help sheet covering all **91 menu items** in all 4 languages (`EN / zh-CN / zh-TW / JA`, 0 missing Stage 3 CJK glyphs).
+- **Full Multi-Line `?` Help Viewer (`Page 0x7`)**: Highlight any row anywhere inside `Z8 Extensions` (`Page 0x5D5`) and press the physical **`?`** button (or tap the top-right **`?`** icon) to open a full scrollable multi-line help sheet covering all **98 menu items** in all 4 languages (`EN / zh-CN / zh-TW / JA`, 0 missing Stage 3 CJK glyphs).
 
-### 3.2 Complete `C 4.71` Root Menu (10 Rows Normal / 4 Rows Safe Bypass)
+### 3.2 Complete `C 4.71` Root Menu (11 Rows Normal / 4 Rows Safe Bypass)
 
-**Normal Mode (10 Rows)**:
+**Normal Mode (11 Rows, or 10 Rows if `--disable video-dual-card`)**:
 
 | Row | English Label | Dynamic Right-Side Value | Action on `OK` / Right |
 | :-: | :--- | :--- | :--- |
@@ -141,8 +142,9 @@ On boot, the firmware waits up to `3.0 s` for inserted cards to mount:
 | 5 | `Slow & Quick (S&Q)` | `Off` / `On` / `Slow 24p..60p` / `Fast 2x..30x` | Opens [Slow & Quick (S&Q)](#9-dual-pipeline-slow--quick-motion-sq--video-row-45-g2-row-94--g1-row-39) |
 | 6 | `Face Priority & Reg` | `Off` / `Registered VIP` / `Leftmost Face` / `Rightmost Face` + `(<n>)` | Opens [Face Priority & Reg](#4-vip-face-priority-re-id-24-avatar-grid-photo-enrollment--native-f2-controls) |
 | 7 | `AF Strategy` | `Off` / `Standard` / `Panasonic style` / `Sony style` / `Hybrid` | Opens [AF Strategy](#5-ai-af-strategy-af-strategy-105-menu-core-2-hd-sub-npu-rg45-guard-hook-b1--expeed-7-models) |
-| 8 | `Diagnostics & Reset` | — | Opens [Diagnostics & Reset](#12-diagnostics--reset-z8-extensions--diagnostics--reset) |
-| 9 | `Back` | — | Returns to Setup Menu |
+| 8 | `Video Dual-Card` *(optional)* | `Stock` / `Proxy:... / Std:...` | Opens [Video Dual-Card](#111-video-dual-card-recording-optional-modulesvideo-dual-card) |
+| 9 | `Diagnostics & Reset` | — | Opens [Diagnostics & Reset](#12-diagnostics--reset-z8-extensions--diagnostics--reset) |
+| 10 | `Back` | — | Returns to Setup Menu |
 
 **Safe Bypass Mode (4 Rows)**:
 
@@ -451,6 +453,14 @@ Expands Photo & Video Custom Picture Controls from 9 stock slots (`C-1..C-9`) up
 
 - **Location**: **`Z8 Extensions` Root Row 4 (`Portrait Video: Off / On`)**. Default: **`On`** (disabled automatically in Safe Bypass / No Card).
 - **Behavior**: Pressing `OK` toggles persistent 9:16 portrait video recording immediately (`tkhd` rotation matrix + `NCTG 0x0018` upright metadata, native 90° vertical OSD & histogram alignment, upright in-camera playback & thumbnails, NFP-aware playback aspect fix) and persists across reboots in `FWEXT/PORT0.CFG` / `PORT1.CFG` (8.3 FAT32-safe, with automatic boot-time migration from legacy `PORTRAIT0.CFG` / `PORTRAIT1.CFG` on exFAT).
+
+### 11.1 Video Dual-Card Recording (Optional `modules/video-dual-card`)
+
+- **Location**: **`Z8 Extensions` Root Row 8 (`Video Dual-Card`)**, persisted across reboots in `FWEXT/FXVDC0.CFG` / `FXVDC1.CFG` (omitted when built with `--disable video-dual-card`).
+- **Always-Editable Settings** (matched automatically to the active video format at record start; primary vs secondary slot follows the stock Video Recording Menu `Destination`):
+  - **`RAW Proxy`** (N-RAW / ProRes RAW HQ): `Primary Only` (stock default), `Secondary Only`, `Dual-Card`, or `Off` (omits proxy allocation cleanly). Primary RAW always records to the primary slot only.
+  - **`Standard Video`** (H.264 / H.265 / ProRes 422 HQ): `Primary Only` (stock default) or `Dual-Card` (simultaneous single-segment recording to both slots).
+- **Safety Guarantees**: Pre-checks secondary card readiness, free space via stock remaining-time calculation, and folder/file limits before recording starts; falls back gracefully to single-card recording when only one card is inserted; aborts via stock error handling if either card fails mid-recording while preserving valid `moov` closure on the healthy card; automatically triggers a normal stop before 4 GiB when either active card is `<= 32 GB` FAT32.
 
 ---
 

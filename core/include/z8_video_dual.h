@@ -18,7 +18,17 @@
 #define Z8_VDC_STATE_MAX_BYTES    512u
 #define Z8_VDC_MAGIC              UINT32_C(0x31434456) /* 'VDC1' */
 #define Z8_VDC_VERSION            1u
-#define Z8_VDC_4GB_SAFE_LIMIT     UINT64_C(0xFF000000) /* 4 GiB - 16 MiB */
+/* Per-stream FAT32 4 GiB safe stop thresholds aligned with stock write buffers
+ * (0x40d08fb4 + 0x40726a40: 48 MiB CFexpress buffer, 8 MiB SD/Proxy buffer):
+ *   - Proxy MP4 (8 MiB buf, <= 25 Mbps):        4 GiB - 32 MiB
+ *   - M1 H.264  (48 MiB buf, <= 140 Mbps):      4 GiB - 96 MiB
+ *   - M1 H.265  (48 MiB buf, <= 400 Mbps):      4 GiB - 128 MiB
+ *   - M1 ProRes 422 HQ (48 MiB buf, <= 2060M):  4 GiB - 256 MiB */
+#define Z8_VDC_4GB_LIMIT_PROXY     UINT64_C(0xFE000000)
+#define Z8_VDC_4GB_LIMIT_H264      UINT64_C(0xFA000000)
+#define Z8_VDC_4GB_LIMIT_H265      UINT64_C(0xF8000000)
+#define Z8_VDC_4GB_LIMIT_PRORES422 UINT64_C(0xF0000000)
+#define Z8_VDC_4GB_SAFE_LIMIT      Z8_VDC_4GB_LIMIT_PROXY
 #define Z8_VDC_PROXY_CHUNK_BYTES  UINT32_C(262144)     /* 256 KiB */
 #define Z8_VDC_CARD_ABSENT        1u
 #define Z8_VDC_CARD_READY         5u
@@ -53,7 +63,7 @@ typedef struct {
     uint64_t free_bytes;
     uint32_t cluster_info;
     uint32_t is_exfat;     /* 0 = FAT32 / <=32 GB, non-zero = exFAT */
-    uint32_t max_flag;
+    uint32_t max_flag;     /* remaining DCF file capacity (0x40728bd4 / 0x40729ec0) */
     uint32_t pad1;
 } Z8VdcCardSlotInfo;
 
@@ -99,7 +109,11 @@ typedef struct {
     uint64_t  sec_cur_pos;        /* current tracked write/seek position */
     uint64_t  sec_max_pos;        /* maximum tracked file offset */
     uint64_t  sec_bytes_written;  /* cumulative bytes written to secondary */
-    uint32_t  reserved[4];
+    uint32_t  open_seq;           /* open sequence counter within active session */
+    uint32_t  rescue;             /* 1 while finalizing healthy card after single-card error */
+    uint32_t  fat32_stream_flags; /* per-stream FAT32 tracking flags */
+    uint32_t  pad_session;        /* 8-byte alignment pad */
+    uint64_t  sec_4gb_limit;      /* active FAT32 4 GiB stop threshold for target stream */
 } Z8VdcSessionState;
 
 /* Shared DRAM block at Z8_VIDEO_DUAL_STATE_VA (0xA1171D400, 512 B budget) */

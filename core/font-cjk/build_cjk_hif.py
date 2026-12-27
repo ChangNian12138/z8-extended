@@ -32,7 +32,7 @@ FONT_PTR_TABLE = 0x42DEC310
 FONT_SIZE_TABLE = 0x42DEC3D0
 
 MAX_BLOB_1 = 0x4093E000 - 0x408C6000  # 491,520 B (480 KiB; 0x4093E000..0x4094B000 reserved for bird_af + spaf_core)
-MAX_BLOB_2 = 0x40BFB000 - 0x40B8A000  # 462,848 B pre-compaction budget; compact() shrinks to <= limit2 (0x40BF6000 - 0x40B8A000 = 442,368 B)
+MAX_BLOB_2 = 0x40BFB000 - 0x40B8A000  # 462,848 B pre-compaction budget; compact() shrinks cjk_ext_2.hif to ~438.5 KiB (~3.8 KiB headroom before 0x40BF6000 limit2 = 442,368 B). Lower MAX_BLOB_2 if future glyphs ever exceed limit2.
 
 # Glyph record flags (matching Nikon stock CJK fonts)
 HAS_OUTLINE = 0x0002

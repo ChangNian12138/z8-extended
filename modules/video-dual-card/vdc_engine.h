@@ -28,6 +28,7 @@
 #define Z8_VDC_ERR_PRI_WRITE    UINT32_C(0xE004)
 #define Z8_VDC_ERR_PARTIAL_WR   UINT32_C(0xE005)
 #define Z8_VDC_ERR_SEC_STATE    UINT32_C(0xE006)
+#define Z8_VDC_ERR_SEC_SPACE    UINT32_C(0xE007)
 
 /*
  * Hardware / Stock-Firmware Abstraction Table.
@@ -74,6 +75,14 @@ typedef struct Z8VdcOps {
      * mutations (never held across any stock_* / dcf_* / callback invocation). */
     void (*state_lock)(void);
     void (*state_unlock)(void);
+    /* Stock 0x40729f18 remaining recordable seconds calculator for secondary slot.
+     * proxy_stream: 0 for M1 (movie_cfg+0x00), 1 for M2/M3 proxy (movie_cfg+0x34).
+     * Returns remaining seconds (0 means insufficient free space -> block start). */
+    uint32_t (*calc_remaining_sec)(void *prep_arg,
+                                   uint32_t proxy_stream,
+                                   uint64_t free_bytes,
+                                   uint32_t cluster_size,
+                                   uint32_t is_exfat);
 } Z8VdcOps;
 
 int z8_vdc_prepare_impl(Z8VideoDualState *st,
