@@ -170,6 +170,7 @@ def build_plan(
         'disabled_modules': disabled,
         'lut_3d_enabled': lut_3d_enabled,
         'usb_diag_enabled': 'usb-diag' in enabled,
+        'dx_fx_sim_enabled': 'dx-fx-sim' in enabled,
         'bird_af_enabled': bird_af_enabled,
         'compat_nfp_enabled': with_nfp,
         'compat_spaf_enabled': with_spaf,

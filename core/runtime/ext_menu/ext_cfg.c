@@ -248,6 +248,26 @@ int ext_dxfx_cfg_valid(const ExtDxFxCfg *c) {
 /* Slot file names of the DX-lens FX switch, shared by dxfx_cfg_load() and dxfx_cfg_save(). */
 static const char *const k_dxfx_names[2] = { "DXFX0.CFG", "DXFX1.CFG" };
 
+#if defined(Z8_DXFX_SIM)
+/* DX-lens simulation (module dx-fx-sim, verification builds only; -DZ8_DXFX_SIM=1 also compiles this
+ * parser into the host test). FWEXT/DXLENS.SIM holds the value that property 0x4002D0C reads: one
+ * digit 1, 2 or 3 between optional blanks. A NUL counts as a blank, because dxfx_sim_refresh() reads
+ * the file into a zero-filled buffer. Anything else gives 0, which turns the simulation off. */
+static int dxfx_sim_blank(uint8_t c) {
+    return c == 0u || c == (uint8_t)' ' || (c >= (uint8_t)'\t' && c <= (uint8_t)'\r');
+}
+
+uint32_t dxfx_sim_parse(const uint8_t *p, uint32_t n) {
+    if (!p) return 0u;
+    uint32_t a = 0u, b = n;
+    while (a < b && dxfx_sim_blank(p[a])) a++;
+    while (b > a && dxfx_sim_blank(p[b - 1u])) b--;
+    if (b - a != 1u) return 0u;
+    uint32_t v = (uint32_t)p[a] - (uint32_t)'0';
+    return v <= 3u ? v : 0u;
+}
+#endif
+
 static uint32_t fs_cfg_crc(const Z8FilmSimConfig *c) {
     uint8_t raw[Z8_FILMSIM_CFG_BYTES];
     memcpy(raw, c, sizeof(raw));
@@ -422,6 +442,10 @@ static void hw_set_dx_fx(uint32_t on);
  * through these two, so none of them needs the gate address or a literal-pool entry. */
 static void dxfx_gate_off(void);
 static uint32_t dxfx_gate_on(void);
+#if defined(Z8_DXFX_SIM)
+/* Same for the simulation word of module dx-fx-sim, zeroed here with the gate word. */
+static void dxfx_sim_set(uint32_t v);
+#endif
 
 typedef struct {
     uint32_t magic;
@@ -558,6 +582,9 @@ static ExtCfgCtx *cfg_ctx_get(int create) {
     ExtCfgCtx *ctx = (ExtCfgCtx *)aligned;
     memset(ctx, 0, sizeof(*ctx));
     dxfx_gate_off(); /* gate word is 0 before the card probe; load step 4c sets it from DXFX0/1.CFG */
+#if defined(Z8_DXFX_SIM)
+    dxfx_sim_set(0u); /* same for the simulation word, until the probe reads DXLENS.SIM */
+#endif
     ctx->self_raw = raw;
     ctx->lp_pb_key = 9u;
     fs_cfg_default(&ctx->fs_cfg);
@@ -1055,6 +1082,15 @@ static __attribute__((noinline)) void dxfx_gate_off(void) {
 static __attribute__((noinline)) uint32_t dxfx_gate_on(void) {
     return __atomic_load_n((const volatile uint32_t *)(uintptr_t)Z8_NF_DXFX_GATE_VA, __ATOMIC_ACQUIRE);
 }
+
+#if defined(Z8_DXFX_SIM)
+/* Simulation word of module dx-fx-sim (verification builds only). Same rule as the gate word: only
+ * this function and dxfx_sim_refresh() hold the address, and the shared functions call them. */
+static __attribute__((noinline)) void dxfx_sim_set(uint32_t v) {
+    __atomic_store_n((volatile uint32_t *)(uintptr_t)Z8_NF_DXFX_SIM_VA, v, __ATOMIC_RELEASE);
+    __asm__ volatile("dmb ish" ::: "memory");
+}
+#endif
 
 static void hw_set_c64_limit(uint32_t limit) {
     if (limit != 9u && limit != 32u && limit != 64u) limit = 64u;
@@ -1570,6 +1606,26 @@ static __attribute__((noinline)) int dxfx_cfg_load(ExtCfgCtx *ctx, char drv) {
     hw_set_dx_fx(best.dx_fx_on);
     return found;
 }
+
+#if defined(Z8_DXFX_SIM)
+/* DX-lens simulation (module dx-fx-sim, verification builds only): read FWEXT/DXLENS.SIM from the
+ * active card into the simulation word. A missing or invalid file gives 0, which turns the
+ * simulation off. The word is written and nothing else is called: the capture module caches the
+ * DX lens property and refreshes it on events only, so there is no entry that could be called
+ * safely here. The verification steps switch between photo and movie mode instead. */
+static const char k_dxfx_sim_name[] = "DXLENS.SIM";
+
+static __attribute__((noinline)) void dxfx_sim_refresh(char drv) {
+    uint8_t buf[16];
+    char p[64];
+    uint32_t got = 0u;
+    uint32_t v = 0u;
+    memset(buf, 0, sizeof(buf));
+    make_fen_path(p, drv, k_dxfx_sim_name);
+    if (read_small_file(p, buf, sizeof(buf), &got)) v = dxfx_sim_parse(buf, got);
+    dxfx_sim_set(v);
+}
+#endif
 
 static void load_all_configs(ExtCfgCtx *ctx, char drv) {
     volatile Z8NfControlState *c = z8_nf_ctrl();
@@ -2251,6 +2307,9 @@ static void boot_probe_step(ExtCfgCtx *ctx, uint64_t now) {
         file_exists_raw("B:\\SAFE.FLAG") || file_exists_raw("B:\\FWEXT\\SAFE.FLAG")) {
         hw_set_portrait(0u);
         dxfx_gate_off();
+#if defined(Z8_DXFX_SIM)
+        dxfx_sim_set(0u);
+#endif
         hw_set_c64_limit(9u);
         hw_set_c64_hide_c20(0u, 0);
         z8_sq_runtime_reset_dormant();
@@ -2301,6 +2360,9 @@ static void boot_probe_step(ExtCfgCtx *ctx, uint64_t now) {
         if (!any_phys || all_mounted || timed_out) {
             hw_set_portrait(0u);
             dxfx_gate_off();
+#if defined(Z8_DXFX_SIM)
+            dxfx_sim_set(0u);
+#endif
             hw_set_c64_limit(9u);
             z8_sq_runtime_reset_dormant();
             z8_faceprio_reset_dormant();
@@ -2363,6 +2425,11 @@ static void boot_probe_step(ExtCfgCtx *ctx, uint64_t now) {
 
     /* 5. Load & apply all dual-slot configs + C64 SC*.REC store */
     load_all_configs(ctx, chosen_drv);
+#if defined(Z8_DXFX_SIM)
+    /* 6. DX-lens simulation: FWEXT/DXLENS.SIM. A card change sets Z8_NF_ACT_REPROBE and comes back
+     * through this probe, so the file is read again without card I/O in the dispatch hook. */
+    dxfx_sim_refresh(chosen_drv);
+#endif
 }
 
 void v71nf_ext_cfg_on_card_change(void) {

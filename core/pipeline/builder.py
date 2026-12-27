@@ -244,6 +244,12 @@ DX_FX_HOOKS = (
 )
 DX_FX_PROP_GET_ENTRY = 0x4101553C # stock property lookup entry (mov w8, w0); only the DX lens simulation may replace it
 DX_FX_PROP_GET_STOCK = 'e803002a'
+# dx-fx-sim (optional module, verification builds only): the entry branches to dx_fx_sim_get_entry, which
+# answers property 0x4002D0C from the DRAM simulation word. dx_fx_sim_next is the stock body after the entry.
+DX_FX_SIM_VA = 0xA116D348C
+DX_FX_SIM_NEXT = 0x41015540
+DX_FX_SIM_HOOK = (DX_FX_PROP_GET_ENTRY, DX_FX_PROP_GET_STOCK, 'dx_fx_sim_get_entry', False)
+DX_FX_RESERVE = (0x4094B000, 0x40951000) # reserve_font_a, where the trampolines live
 
 
 def _verify_bird_layout(bounds: dict[str, tuple[int, int]], linked: bytes | bytearray, final: bytes) -> None:
@@ -260,11 +266,13 @@ def _verify_bird_layout(bounds: dict[str, tuple[int, int]], linked: bytes | byte
             raise ValueError(f'{name} call site modified after linking')
 
 
-def _verify_dx_fx_layout(s1_img: bytes | bytearray, final: bytes | bytearray) -> None:
-    """Later overlays must preserve the eight hook sites, the predicate table slot and the stock property lookup.
+def _verify_dx_fx_layout(s1_img: bytes | bytearray, final: bytes | bytearray, sim_enabled: bool = False) -> None:
+    """Later overlays must preserve the eight hook sites, the predicate table slot and the property lookup entry.
 
     The trampolines and the other dx-fx code sit at the end of reserve_font_a (0x4094B000..0x40951000).
     The reserve-bank check after Stage 3 covers their bytes; this function covers what lies outside.
+    A release build keeps the property lookup entry stock. A build with the dx-fx-sim module holds a b
+    from the entry to dx_fx_sim_get_entry in reserve_font_a instead.
     """
     for at, _exp, sym, _target, _next in DX_FX_HOOKS:
         off = at - BASE
@@ -274,8 +282,17 @@ def _verify_dx_fx_layout(s1_img: bytes | bytearray, final: bytes | bytearray) ->
     if final[off:off + 8] != s1_img[off:off + 8]:
         raise ValueError('dx_fx_pred38 table slot modified after linking')
     off = DX_FX_PROP_GET_ENTRY - BASE
-    if final[off:off + 4] != bytes.fromhex(DX_FX_PROP_GET_STOCK):
-        raise ValueError(f'dx-fx: stock property lookup entry {DX_FX_PROP_GET_ENTRY:#x} modified')
+    if not sim_enabled:
+        if final[off:off + 4] != bytes.fromhex(DX_FX_PROP_GET_STOCK):
+            raise ValueError(f'dx-fx: stock property lookup entry {DX_FX_PROP_GET_ENTRY:#x} modified')
+        return
+    if final[off:off + 4] != s1_img[off:off + 4]:
+        raise ValueError(f'dx_fx_sim_get_entry hook site {DX_FX_PROP_GET_ENTRY:#x} modified after linking')
+    word = struct.unpack_from('<I', s1_img, off)[0]
+    target = DX_FX_PROP_GET_ENTRY + (((word & 0x3FFFFFF) ^ 0x2000000) - 0x2000000) * 4
+    if word >> 26 != 0x05 or not DX_FX_RESERVE[0] <= target < DX_FX_RESERVE[1]:
+        raise ValueError(f'dx-fx: property lookup entry {DX_FX_PROP_GET_ENTRY:#x} is not a b to '
+                         'dx_fx_sim_get_entry in reserve_font_a')
 
 
 def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> list[Path]:
@@ -477,6 +494,14 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
     else:
         req += [
             r / 'modules/usb-diag/stub/usb_diag_stub.c',
+        ]
+    if plan.get('dx_fx_sim_enabled'):
+        req += [
+            r / 'modules/dx-fx/src/dx_fx_sim_hooks.S',
+        ]
+    else:
+        req += [
+            r / 'modules/dx-fx/stub/dx_fx_sim_stub.c',
         ]
     if plan.get('bird_af_enabled'):
         req += [r / 'modules/bird-af' / name for name in (*BIRD_AF_UNITS, 'bird_link.h')]
@@ -1289,8 +1314,11 @@ SECTIONS {
         o = obj / f'v71nf_ext_{src_p.name}.o'
         ext_objs.append(o)
         bird = ['-DZ8_BIRD_AF'] if src_p.name == 'ext_menu_ui.c' and plan.get('bird_af_enabled') else []          # the row of modules/bird-af
-        cc_pool.add([live_clang, *ext_flags, *bird, '-c', str(src_p), '-o', str(o)], o)
+        sim = ['-DZ8_DXFX_SIM=1'] if src_p.name == 'ext_cfg.c' and plan.get('dx_fx_sim_enabled') else []           # module dx-fx-sim
+        cc_pool.add([live_clang, *ext_flags, *bird, *sim, '-c', str(src_p), '-o', str(o)], o)
     ext_asm_srcs = [sq_src_dir / 'sq_hooks.S', REPO_ROOT / 'modules/dx-fx/src/dx_fx_hooks.S']
+    if plan.get('dx_fx_sim_enabled'):
+        ext_asm_srcs.append(REPO_ROOT / 'modules/dx-fx/src/dx_fx_sim_hooks.S')
     if plan.get('usb_diag_enabled'):
         ext_asm_srcs.insert(0, ptp_src_dir / 'z8_nf_ptp_trampoline.S')
     for asm_p in ext_asm_srcs:
@@ -1530,6 +1558,8 @@ SECTIONS {
         stem = sym.removesuffix('_entry')
         defs.update({f'{stem}_target': target, f'{stem}_next': nxt})
     defs.update(dx_fx_pred38_stock=DX_FX_PRED38_STOCK, dx_fx_gate_va=DX_FX_GATE_VA)
+    if plan.get('dx_fx_sim_enabled'):
+        defs.update(dx_fx_sim_next=DX_FX_SIM_NEXT, dx_fx_sim_va=DX_FX_SIM_VA)
     excl = (
         '*filmsim_*.o *v71r7_b1_*.o *v71r7_b2_*.o *v71nf_ext_*.o '
         '*v71nf_fpf2_*.o *v71nf_reid_*.o *v71nf_uxgrid_*.o *v71nf_p0ux_*.o '
@@ -1613,14 +1643,16 @@ SECTIONS {{
     *(.reserve_font_a .reserve_font_a.*)
     /* dx-fx (DX-lens FX switch) ends the slot: the trampolines, the DXFX0/1.CFG codec and persistence
      * functions, and their named rodata. .ext_menu has no room for them (design D21). ext_cfg.c and
-     * ext_menu_ui.c name these sections *dx_fx* / *dxfx* on purpose. */
+     * ext_menu_ui.c name these sections *dx_fx* / *dxfx* on purpose. The optional module dx-fx-sim
+     * (verification builds only) adds its trampoline object and the dxfx_sim_* functions here. */
     . = ALIGN(16);
     *v71nf_ext_dx_fx_hooks.S.o(.text*)
-    *v71nf_ext_ext_cfg.c.o(.text.dxfx_* .text.hw_set_dx_fx .text.ext_dxfx_cfg_* .text.ext_cfg_apply_dx_fx .rodata.k_dxfx* .rodata.dxfx*)
+    *v71nf_ext_dx_fx_sim_hooks.S.o(.text*)
+    *v71nf_ext_ext_cfg.c.o(.text.dxfx_* .text.dxfx_sim_* .text.hw_set_dx_fx .text.ext_dxfx_cfg_* .text.ext_cfg_apply_dx_fx .rodata.k_dxfx* .rodata.dxfx*)
     *v71nf_ext_ext_menu_ui.c.o(.rodata.k_r_dx_fx*)
     /* Pure codec functions of ext_cfg.c, placed here by name only (no code change, design D21), so
-     * that .ext_menu ends at or below 0x401E0F80. In this order: ext_lut_cfg_finalize,
-     * ext_lut_cfg_valid, ext_lp_cfg_encode_v2. */
+     * that .ext_menu ends at or below 0x401E0F80. ld.lld keeps the section order of the object file,
+     * not the order of this list: ext_lp_cfg_encode_v2, ext_lut_cfg_finalize, ext_lut_cfg_valid. */
     *v71nf_ext_ext_cfg.c.o(.text.ext_lut_cfg_finalize .text.ext_lut_cfg_valid .text.ext_lp_cfg_encode_v2)
   }}
   ASSERT(SIZEOF(.reserve_font_a) <= 0x6000, "reserve_font_a overflow")
@@ -2114,6 +2146,8 @@ SECTIONS {{
         exports_s1.update({'v71r7_photo_parent_desc', 'v71r7_lut_child_vector', 'v71r7_lut_child_desc'})
     if plan.get('usb_diag_enabled'):
         exports_s1.update({'z8_nf_ptp_lookup', 'z8_nf_ptp_session', 'z8_nf_ptp_operations'})
+    if plan.get('dx_fx_sim_enabled'):
+        exports_s1.add('dx_fx_sim_get_entry') # only the stock property lookup entry branches to it
     if plan.get('bird_af_enabled'):
         exports_s1.update({'z8_bird_hits', 'z8_bird_window', 'z8_bird_lens'})
     defined_g = {
@@ -2471,6 +2505,7 @@ SECTIONS {
         (0x40FF1194, '1f2d0094', 'z8_cv_thresh_s2_trampoline', True),
         *(BIRD_AF_HOOKS if plan.get('bird_af_enabled') else ()),
         *[(at, exp, sym, False) for at, exp, sym, _, _ in DX_FX_HOOKS],
+        *([DX_FX_SIM_HOOK] if plan.get('dx_fx_sim_enabled') else []),
     ]:
         if sname != 'live_writer_wrap':
             assert s1_img[at - BASE:at - BASE + 4].hex() == exp_hex, (hex(at), sname)
@@ -2609,7 +2644,7 @@ SECTIONS {
     if any(main_bytes[guard_lo - BASE:guard_hi - BASE]):
         raise ValueError('NFP Log recording workspace must be zero in final MAIN')
     _verify_bird_layout(bounds, s1_img, main_bytes)
-    _verify_dx_fx_layout(s1_img, main_bytes)
+    _verify_dx_fx_layout(s1_img, main_bytes, sim_enabled=bool(plan.get('dx_fx_sim_enabled')))
     gen_sq.verify_video_parent(main_bytes, stage0_bytes, plan['compat_nfp_enabled'])
     core2_meta = core2.verify(main_bytes, plan['xm6_dsp_enabled'])
     start = CS_PATHS - BASE

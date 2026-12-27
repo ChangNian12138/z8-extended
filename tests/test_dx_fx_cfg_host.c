@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Host ASan+UBSan unit test for the DX-lens FX switch config codec (DXFX0/1.CFG, 'ZDX1'):
- * ext_dxfx_cfg_finalize / ext_dxfx_cfg_valid. Pure codec functions only; nothing
- * here touches the DRAM gate word Z8_NF_DXFX_GATE_VA.
+ * ext_dxfx_cfg_finalize / ext_dxfx_cfg_valid, and for the DX-lens simulation file parser
+ * dxfx_sim_parse (FWEXT/DXLENS.SIM). Pure codec functions only; nothing here touches the DRAM
+ * gate word Z8_NF_DXFX_GATE_VA or the simulation word Z8_NF_DXFX_SIM_VA.
  */
 #include <assert.h>
 #include <stddef.h>
@@ -106,11 +107,38 @@ static void test_crc_covers_payload(void) {
     assert(!ext_dxfx_cfg_valid(&c));
 }
 
+static void test_sim_parse(void) {
+    /* FWEXT/DXLENS.SIM holds one digit, 1, 2 or 3, between optional blanks. Anything else gives 0
+     * (no simulation). A trailing NUL counts as a blank: it ends the strings below and fills the
+     * rest of the 16-byte read buffer on the camera. */
+    const uint8_t t1[] = "1", t2[] = "2\r\n", t3[] = "3 ", t0[] = "0", t4[] = "4", ta[] = "abc", te[] = "";
+    assert(dxfx_sim_parse(t1, 1) == 1u); assert(dxfx_sim_parse(t2, 4) == 2u);
+    assert(dxfx_sim_parse(t3, 2) == 3u); assert(dxfx_sim_parse(t0, 1) == 0u);
+    assert(dxfx_sim_parse(t4, 1) == 0u); assert(dxfx_sim_parse(ta, 3) == 0u);
+    assert(dxfx_sim_parse(te, 0) == 0u); assert(dxfx_sim_parse(NULL, 4) == 0u);
+
+    const uint8_t tb[] = " \t2\r\n";   /* blanks on both sides */
+    const uint8_t tv[] = "\f\v3";        /* form feed and vertical tab are blanks */
+    const uint8_t tx[] = "1x";           /* a second character after the digit */
+    const uint8_t tn[] = "12";           /* two digits */
+    const uint8_t tm[] = "-1";           /* a sign is not a digit */
+    const uint8_t tp[] = "1 2";          /* two values */
+    const uint8_t td[] = "  ";           /* blanks only */
+    assert(dxfx_sim_parse(tb, 5) == 2u);
+    assert(dxfx_sim_parse(tv, 3) == 3u);
+    assert(dxfx_sim_parse(tx, 2) == 0u);
+    assert(dxfx_sim_parse(tn, 2) == 0u);
+    assert(dxfx_sim_parse(tm, 2) == 0u);
+    assert(dxfx_sim_parse(tp, 3) == 0u);
+    assert(dxfx_sim_parse(td, 2) == 0u);
+}
+
 int main(void) {
     test_roundtrip();
     test_finalize_normalizes();
     test_valid_rejects();
     test_crc_covers_payload();
-    printf("PASS: test_dx_fx_cfg_host (ExtDxFxCfg finalize/valid roundtrip, normalize, rejects, CRC coverage)\n");
+    test_sim_parse();
+    printf("PASS: test_dx_fx_cfg_host (ExtDxFxCfg finalize/valid roundtrip, normalize, rejects, CRC coverage; DXLENS.SIM parse)\n");
     return 0;
 }

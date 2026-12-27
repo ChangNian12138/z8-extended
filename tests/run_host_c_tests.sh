@@ -265,8 +265,8 @@ echo "[6/9] Host ASan+UBSan: modules/ai-af + modules/face-priority + core/runtim
   "$ROOT/tests/test_ext_help_host.c" -o "$TMPDIR_TESTS/test_ext_help_host"
 "$TMPDIR_TESTS/test_ext_help_host"
 
-echo "Host ASan+UBSan: DX-lens FX switch config codec (DXFX0/1.CFG, ext_cfg.c pure codec)"
-"$CC" "${ASAN_FLAGS[@]}" ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"} -DV71R7_HOST_TEST=1 \
+echo "Host ASan+UBSan: DX-lens FX switch config codec (DXFX0/1.CFG, ext_cfg.c pure codec) and DXLENS.SIM parser"
+"$CC" "${ASAN_FLAGS[@]}" ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"} -DV71R7_HOST_TEST=1 -DZ8_DXFX_SIM=1 \
   -I"$ROOT/core/include" \
   -I"$ROOT/core/display/include" \
   -I"$ROOT/core/layer0" \

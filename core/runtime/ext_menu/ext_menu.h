@@ -385,5 +385,9 @@ void ext_pt_cfg_finalize(ExtPortraitCfg *c, uint32_t seq);
 int  ext_pt_cfg_valid(const ExtPortraitCfg *c);
 void ext_dxfx_cfg_finalize(ExtDxFxCfg *c, uint32_t seq);
 int  ext_dxfx_cfg_valid(const ExtDxFxCfg *c);
+/* DX-lens simulation (module dx-fx-sim, verification builds only; defined with Z8_DXFX_SIM).
+ * Content of FWEXT/DXLENS.SIM: returns 1, 2 or 3 when the text is that one digit between optional
+ * blanks, else 0 (no simulation). Pure function with no platform call. */
+uint32_t dxfx_sim_parse(const uint8_t *p, uint32_t n);
 
 #endif /* Z8_EXT_MENU_H */

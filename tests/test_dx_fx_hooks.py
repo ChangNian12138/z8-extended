@@ -2,17 +2,25 @@
 """Static checks for the DX-lens image-area trampolines and their table in core/pipeline/builder.py.
 
 The stock image checks read the path in the environment variable Z8_STOCK_MAIN and skip when it is unset.
+The assembled checks of the simulation trampoline take clang from Z8_TEST_CLANG, else clang-21 or clang on
+PATH, with ld.lld from the same directory, and skip when one of them is missing.
 """
 from __future__ import annotations
 
 import os
 import re
+import shutil
 import struct
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
+from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+
 from core.pipeline.builder import BASE, DX_FX_GATE_VA, DX_FX_HOOKS, DX_FX_PRED38_SLOT, DX_FX_PRED38_STOCK
-from core.pipeline.builder import _verify_dx_fx_layout, required_paths_for_plan
+from core.pipeline.builder import DX_FX_PROP_GET_ENTRY, DX_FX_PROP_GET_STOCK, DX_FX_SIM_HOOK, DX_FX_SIM_NEXT, DX_FX_SIM_VA
+from core.pipeline.builder import _verify_dx_fx_layout, check_paths_for_plan, enc_branch, required_paths_for_plan
 from core.pipeline.registry import REPO_ROOT, build_plan, load_registry
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +29,36 @@ HEADER = ROOT / 'core/include/z8_nf_shared.h'
 # The stock property lookup entry (mov w8, w0) stays stock unless the DX lens simulation is linked.
 PROP_GET_ENTRY = 0x4101553C
 PROP_GET_STOCK = bytes.fromhex('e803002a')
+
+# DX-lens simulation (verification builds only, --enable dx-fx-sim).
+SIM_MODULE = 'dx-fx-sim'
+SIM_ASM = ROOT / 'modules/dx-fx/src/dx_fx_sim_hooks.S'
+SIM_STUB = ROOT / 'modules/dx-fx/stub/dx_fx_sim_stub.c'
+SIM_ENTRY = 'dx_fx_sim_get_entry'
+SIM_VA = 0xA116D348C                   # DRAM simulation word: 0 = no simulation, else the value of property 0x4002D0C
+SIM_NEXT = 0x41015540                  # the stock body follows the replaced entry instruction
+SIM_SECTION_DIRECTIVE = '.section .text.dx_fx_sim_hooks, "ax", %progbits'
+SIM_DEFSYMS = {'dx_fx_sim_next': SIM_NEXT, 'dx_fx_sim_va': SIM_VA}
+SIM_LINK_BASE = 0x4094F700             # a stand-in address inside reserve_font_a for the test link
+RESERVE_FONT_A = (0x4094B000, 0x40951000)
+# The trampoline compares the property id with 0x4002D0C before it reads the simulation word. When the
+# word is not 0 it stores the word through x1 and returns 1. Otherwise it replays the stock entry
+# instruction and branches to the stock body.
+# The off path (replay and branch) starts at instruction SIM_OFF_INDEX. Both local branches go there.
+SIM_OFF_INDEX = 10
+SIM_BODY = [
+    ['movz', 'x16', '#0x2d0c'], ['movk', 'x16', '#0x400', 'lsl', '#16'],
+    ['cmp', 'w0', 'w16'], ['b.ne', f'@{SIM_OFF_INDEX}'],
+    ['ldr', 'x16', '=dx_fx_sim_va'], ['ldr', 'w17', '[x16]'],
+    ['cbz', 'w17', f'@{SIM_OFF_INDEX}'],
+    ['str', 'w17', '[x1]'], ['mov', 'w0', '#1'], ['ret'],
+    ['mov', 'w8', 'w0'], ['b', 'dx_fx_sim_next'],
+]
+# Mnemonics of the assembled code as capstone prints them: movz, movn and register moves all print as mov.
+SIM_MNEMONICS = frozenset({'mov', 'movk', 'cmp', 'b.ne', 'ldr', 'cbz', 'str', 'ret', 'b'})
+# A write to wN is a write to xN. The trampoline may clobber x16 and x17 (entry after bl), x8 and w0 (the
+# stock entry moves w0 to w8, the body returns in w0) and NZCV (cmp only).
+SIM_WRITES = frozenset({'x16', 'x17', 'x8', 'x0'})
 
 # (site, stock instruction word, trampoline symbol, stock target when the branch is taken, next instruction)
 EXPECTED_HOOKS = (
@@ -193,6 +231,83 @@ def _expected_body(word: int, stem: str) -> list[list[str]]:
     raise AssertionError(f'unexpected stock instruction word {word:#010x}')
 
 
+def _find_clang() -> str | None:
+    """Return the compiler that assembles the trampolines, or None when there is none."""
+    return os.environ.get('Z8_TEST_CLANG') or shutil.which('clang-21') or shutil.which('clang')
+
+
+def _elf_section(obj: bytes, name: str) -> bytes:
+    """Return the bytes of one section of a little-endian ELF64 file."""
+    shoff = struct.unpack_from('<Q', obj, 0x28)[0]
+    shentsize, shnum, shstrndx = struct.unpack_from('<HHH', obj, 0x3A)
+    headers = [struct.unpack_from('<IIQQQQIIQQ', obj, shoff + i * shentsize) for i in range(shnum)]
+    strtab = headers[shstrndx]
+    names = obj[strtab[4]:strtab[4] + strtab[5]]
+    for h in headers:
+        if names[h[0]:].split(b'\0', 1)[0] == name.encode():
+            return obj[h[4]:h[4] + h[5]]
+    raise AssertionError(f'{name} is not a section of the object')
+
+
+def _assemble_sim(src: Path, clang: str):
+    """Assemble and link one simulation trampoline source as builder.py does with ext_asm_srcs.
+
+    clang makes the object; ld.lld from the same directory links it at SIM_LINK_BASE and resolves the
+    two defsyms. Return ((mnemonic, operands, registers written) per instruction, the 8-byte literal).
+    """
+    lld = Path(clang).parent / 'ld.lld'
+    if not lld.is_file():
+        raise unittest.SkipTest(f'{lld} is not next to the compiler')
+    defs = [f'--defsym={name}={value:#x}' for name, value in SIM_DEFSYMS.items()]
+    with tempfile.TemporaryDirectory() as tmp:
+        obj = Path(tmp) / 'dx_fx_sim_hooks.o'
+        elf = Path(tmp) / 'dx_fx_sim_hooks.elf'
+        run = subprocess.run([clang, '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-c', str(src), '-o', str(obj)],
+                             capture_output=True, text=True)
+        if run.returncode == 127:  # the shell found the compiler, the loader cannot start it
+            raise unittest.SkipTest(f'{clang} does not start: {run.stderr.strip()}')
+        if run.returncode != 0:
+            raise AssertionError(f'{clang} failed on {src}:\n{run.stderr}')
+        link = subprocess.run([str(lld), f'-Ttext={SIM_LINK_BASE:#x}', *defs, str(obj), '-o', str(elf)],
+                              capture_output=True, text=True)
+        if link.returncode != 0:
+            raise AssertionError(f'{lld} failed on {obj}:\n{link.stderr}')
+        section = _elf_section(elf.read_bytes(), '.text')
+    offset = section.find(struct.pack('<Q', SIM_VA))
+    if offset <= 0 or offset % 8:
+        raise AssertionError(f'the {SIM_VA:#x} literal is not 8-byte aligned after the code: {section.hex()}')
+    md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+    md.detail = True
+    insns = []
+    for insn in md.disasm(section[:offset], SIM_LINK_BASE):
+        written = {md.reg_name(reg) for reg in insn.regs_access()[1]}
+        insns.append((insn.mnemonic, insn.op_str, frozenset(written)))
+    if len(insns) * 4 != offset:
+        raise AssertionError(f'{offset - len(insns) * 4} code bytes do not decode as instructions')
+    return insns, section[offset:]
+
+
+def _sim_violations(insns: list[tuple[str, str, frozenset[str]]]) -> list[str]:
+    """Return one reason per assembled instruction of the simulation trampoline that breaks a rule."""
+    found = []
+    for mnemonic, operands, written in insns:
+        text = f'{mnemonic} {operands}'
+        wide = {'x' + reg[1:] if reg[0] == 'w' else reg for reg in written}
+        if mnemonic not in SIM_MNEMONICS:
+            found.append(f'{text} is not on the whitelist')
+        elif 'nzcv' in wide and mnemonic != 'cmp':
+            found.append(f'{text} sets the flags')
+        elif wide - SIM_WRITES - {'nzcv'}:
+            found.append(f'{text} writes {sorted(wide - SIM_WRITES - {"nzcv"})}')
+        elif mnemonic == 'str' and operands != 'w17, [x1]':
+            found.append(f'{text} is not the store through x1')
+        elif re.search(r'(?<![\w])w?sp(?![\w])', operands):
+            found.append(f'{text} uses the stack pointer')
+    if [m for m, _, _ in insns].count('ret') != 1:
+        found.append('exactly one ret is allowed')
+    return found
+
+
 class DxFxHooksTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -334,6 +449,129 @@ class DxFxHooksTests(unittest.TestCase):
                     _verify_dx_fx_layout(s1, final)
                 final[PROP_GET_ENTRY - BASE + i] ^= 1
         _verify_dx_fx_layout(s1, bytes(final))
+
+
+class DxFxSimTests(unittest.TestCase):
+    """The DX-lens simulation module (dx-fx-sim) exists only in verification builds."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.raw = SIM_ASM.read_text(encoding='utf-8') if SIM_ASM.is_file() else ''
+        cls.text = _strip_comments(cls.raw) if cls.raw else ''
+        stock = os.environ.get('Z8_STOCK_MAIN')
+        cls.stock = Path(stock).read_bytes() if stock else None
+
+    def test_sim_off_by_default(self):
+        registry = load_registry()
+        module = registry['modules'][SIM_MODULE]
+        self.assertTrue(module['optional'])
+        self.assertFalse(module['default_enabled'])
+        self.assertEqual(module['depends'], ['core', 'dx-fx'])
+        self.assertEqual(module['banks'], [])
+        self.assertEqual(module['stub_source'], 'modules/dx-fx/stub/dx_fx_sim_stub.c')
+        for profile in registry['profiles']:
+            self.assertNotIn(SIM_MODULE, registry['profiles'][profile]['modules'])
+            with self.subTest(profile=profile):
+                plan = build_plan(profile=profile)
+                self.assertIs(plan['dx_fx_sim_enabled'], False)
+                self.assertIn(SIM_MODULE, plan['disabled_modules'])
+                self.assertNotIn(SIM_MODULE, plan['enabled_modules'])
+                self.assertEqual(check_paths_for_plan(plan), [])
+        self.assertIn(SIM_STUB, required_paths_for_plan(build_plan(profile='full')))
+
+    def test_sim_opt_in(self):
+        plan = build_plan(profile='full', enable=[SIM_MODULE])
+        self.assertIs(plan['dx_fx_sim_enabled'], True)
+        self.assertIn(SIM_MODULE, plan['enabled_modules'])
+        self.assertNotIn(SIM_MODULE, plan['disabled_modules'])
+        self.assertEqual(check_paths_for_plan(plan), [])
+        self.assertIn(SIM_ASM, required_paths_for_plan(plan))
+        self.assertNotIn(SIM_STUB, required_paths_for_plan(plan))
+        # The same banks as the release plan: the simulation lives in the dx-fx area of reserve_font_a.
+        self.assertEqual(plan['banks'], build_plan(profile='full')['banks'])
+
+    def test_sim_constants(self):
+        self.assertEqual((SIM_VA, SIM_NEXT), (0xA116D348C, 0x41015540))
+        self.assertEqual((DX_FX_PROP_GET_ENTRY, DX_FX_PROP_GET_STOCK), (PROP_GET_ENTRY, PROP_GET_STOCK.hex()))
+        self.assertEqual(DX_FX_SIM_HOOK, (PROP_GET_ENTRY, PROP_GET_STOCK.hex(), SIM_ENTRY, False))
+        self.assertNotIn(SIM_VA, (DX_FX_GATE_VA, 0xA116D3480, 0xA116D3484, 0xA116D3490))
+        header = HEADER.read_text(encoding='utf-8')
+        m = re.search(r'#define\s+Z8_NF_DXFX_SIM_VA\s+UINT64_C\(0x([0-9A-Fa-f]+)\)', header)
+        self.assertIsNotNone(m, 'Z8_NF_DXFX_SIM_VA is not defined in z8_nf_shared.h')
+        self.assertEqual(int(m[1], 16), SIM_VA)
+
+    def test_sim_va_unused_by_stock(self):
+        if self.stock is None:
+            self.skipTest('Z8_STOCK_MAIN is not set')
+        self.assertEqual(self.stock.find(struct.pack('<Q', SIM_VA)), -1, 'stock image holds the 8-byte simulation address')
+        self.assertEqual(self.stock.find(struct.pack('<I', SIM_VA & 0xFFFFFFFF)), -1, 'stock image holds the 4-byte simulation address')
+        self.assertEqual(self.stock[PROP_GET_ENTRY - BASE:PROP_GET_ENTRY - BASE + 4], PROP_GET_STOCK, 'stock entry instruction')
+        self.assertEqual(self.stock[SIM_NEXT - BASE:SIM_NEXT - BASE + 4], bytes.fromhex('3f0000b9'), 'stock str wzr, [x1]')
+
+    def test_sim_source_rules(self):
+        self.assertTrue(self.raw, f'missing simulation trampoline source: {SIM_ASM}')
+        stmts = _statements(self.text)
+        sections = [s for s in stmts if s.startswith(('.section', '.pushsection'))]
+        self.assertEqual(sections, [SIM_SECTION_DIRECTIVE])
+        self.assertEqual(stmts[-1], '.ltorg', 'the literal pool goes at the end of the section')
+        self.assertIsNone(re.search(r'(?<![\w])w?sp(?![\w])', self.text), 'stack pointer used')
+        declared = _global_symbols(self.text)
+        self.assertEqual(declared, [SIM_ENTRY])
+        self.assertEqual({owner for owner, _ in _instructions(self.text)}, {SIM_ENTRY}, 'no code outside the entry')
+        entries = _parse_entries(self.text)
+        self.assertEqual(entries, {SIM_ENTRY: SIM_BODY})
+        self.assertEqual(SIM_BODY[SIM_OFF_INDEX], ['mov', 'w8', 'w0'], 'the off path must start at the replay')
+
+    def test_sim_trampoline_whitelist(self):
+        clang = _find_clang()
+        if not clang:
+            self.skipTest('no clang on PATH; set Z8_TEST_CLANG')
+        insns, literal = _assemble_sim(SIM_ASM, clang)
+        self.assertEqual(_sim_violations(insns), [])
+        self.assertEqual(literal, struct.pack('<Q', SIM_VA))
+        self.assertEqual([m for m, _, _ in insns], ['mov' if t == 'movz' else t for t in (b[0] for b in SIM_BODY)])
+        off_path = f'#0x{SIM_LINK_BASE + 4 * SIM_OFF_INDEX:x}'
+        self.assertEqual([i[1].rsplit(', ', 1)[-1] for i in insns if i[0] in ('b.ne', 'cbz')], [off_path] * 2,
+                         'both local branches must go to the off path')
+        self.assertEqual(insns[-1][1], f'#0x{SIM_NEXT:x}', 'the off path must reach the stock body')
+
+    def test_verify_sim_mode(self):
+        # Two synthetic Stage 1 images from BASE to the end of the predicate slot: a release image with
+        # the stock entry, and a simulation image with a b to a trampoline in reserve_font_a.
+        def image(entry: bytes) -> bytearray:
+            img = bytearray(DX_FX_PRED38_SLOT + 8 - BASE)
+            for site, exp, _sym, _target, _nxt in DX_FX_HOOKS:
+                img[site - BASE:site - BASE + 4] = bytes.fromhex(exp)
+            slot = DX_FX_PRED38_SLOT - BASE
+            img[slot:slot + 8] = struct.pack('<Q', DX_FX_PRED38_STOCK)
+            img[PROP_GET_ENTRY - BASE:PROP_GET_ENTRY - BASE + 4] = entry
+            return img
+
+        release = image(PROP_GET_STOCK)
+        entry = RESERVE_FONT_A[0] + 0x700
+        sim = image(enc_branch(PROP_GET_ENTRY, entry, link=False))
+        _verify_dx_fx_layout(release, release)
+        _verify_dx_fx_layout(sim, sim, sim_enabled=True)
+        with self.assertRaisesRegex(ValueError, 'stock property lookup entry'):  # a sim image is not a release image
+            _verify_dx_fx_layout(sim, sim)
+        with self.assertRaisesRegex(ValueError, 'dx_fx_sim_get_entry'):  # and the other way round
+            _verify_dx_fx_layout(release, release, sim_enabled=True)
+        for wrong, why in ((enc_branch(PROP_GET_ENTRY, entry, link=True), 'bl'),
+                           (enc_branch(PROP_GET_ENTRY, RESERVE_FONT_A[1], link=False), 'b outside reserve_font_a'),
+                           (enc_branch(PROP_GET_ENTRY, RESERVE_FONT_A[0] - 4, link=False), 'b below reserve_font_a')):
+            with self.subTest(why):
+                bad = image(wrong)
+                with self.assertRaisesRegex(ValueError, 'dx_fx_sim_get_entry'):
+                    _verify_dx_fx_layout(bad, bad, sim_enabled=True)
+        for i in range(4):
+            with self.subTest(site=hex(PROP_GET_ENTRY), byte=i):
+                final = bytearray(sim)
+                final[PROP_GET_ENTRY - BASE + i] ^= 1
+                with self.assertRaisesRegex(ValueError, 'dx_fx_sim_get_entry'):
+                    _verify_dx_fx_layout(sim, final, sim_enabled=True)
+        final = bytearray(sim)
+        final[0x100] ^= 0xFF  # a byte outside the checked sites is free to change
+        _verify_dx_fx_layout(sim, final, sim_enabled=True)
 
 
 if __name__ == '__main__':

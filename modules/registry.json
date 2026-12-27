@@ -125,6 +125,17 @@
       "banks": [],
       "summary": "Root-page switch that keeps the chosen image area and movie frame size when a DX lens is attached. Nine gated trampolines linked in core ext_menu replay the stock instruction while the switch is off."
     },
+    "dx-fx-sim": {
+      "name": "DX-Lens Simulation for Verification Builds (Default OFF, Not Distributed)",
+      "path": "modules/dx-fx",
+      "license": "GPL-3.0-only",
+      "optional": true,
+      "default_enabled": false,
+      "stub_source": "modules/dx-fx/stub/dx_fx_sim_stub.c",
+      "depends": ["core", "dx-fx"],
+      "banks": [],
+      "summary": "Verification builds only: the stock property lookup entry 0x4101553C branches to a trampoline that answers property 0x4002D0C with the value of FWEXT/DXLENS.SIM (ASCII 1, 2 or 3), so the DX-lens FX switch can be tested without a DX lens. Off by default and in every profile; opt in via --enable dx-fx-sim."
+    },
     "usb-diag": {
       "name": "Optional Read-Only USB PTP Diagnostics & Host Probe (Default OFF)",
       "path": "modules/usb-diag",
