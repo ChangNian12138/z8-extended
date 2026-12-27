@@ -62,7 +62,9 @@
 /* Event flags: wait for any bit of the mask and take it; the second one gives up after `ms` (0). */
 #define fw_wait         FW(uint32_t (*)(uint64_t, uint32_t, volatile uint32_t *), 0x40D2BD34)
 #define fw_wait_ms      FW(uint32_t (*)(uint64_t, uint32_t, volatile uint32_t *, uint32_t), 0x40D2BDAC)
-/* Adds photos to the battery's count (battery information, "No. of shots"). */
+/* Adds photos to the battery's count (battery information, "No. of shots").  The number goes to
+ * the camera's second processor, whose battery task has one byte for it and is away for a while
+ * when it talks to the battery: a number that comes too soon replaces the one before. */
 #define fw_battery_shots FW(void (*)(uint32_t), 0x40EBA4E4)
 #define ENGINE_FLAG     0x38u               /* the event flag in the engine */
 enum { CTX_ENGINE = 0x08, CTX_ABORT = 0x10, CTX_RECORD = 0x18, RECORD_PHOTO = 0x790, JOB_NODE = 0x10, NODE_NEXT = 0x08 };
@@ -104,8 +106,10 @@ typedef struct {
     uint32_t awake;             /* the task of `engine` runs, or sleeps with a time limit */
     uint64_t t_screen;          /* a half-press waits for the shooting screen: last seen without it */
     uint64_t t_half;            /* that half-press */
-    uint32_t reserved2[2];
+    uint32_t shots;             /* photos the battery's count does not have yet */
+    uint32_t shots_ours;        /* the last number came from here, not from the stock camera */
     bp_presses presses;
+    uint64_t t_shots;           /* the last number was sent */
 } bp_state;
 
 #define BP_STATE_VA    UINT64_C(0xA1171D080)

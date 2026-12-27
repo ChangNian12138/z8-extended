@@ -541,7 +541,7 @@ The remaining-shots number at which it stays with `d3` = `1 s`, read on a Z8. It
 | Gate | `0x40EA97D0` | In front of the development: a photo inside a window goes on, one that no press can reach any more leaves through the stock abort path (the buffers are freed, the file number stays used), the others wait |
 | Release | `0x40FD901C`, 50 ms tick | The half-press line has dropped and, at least 150 ms later, its contact is open: the burst ends. A contact that opens late is waited for |
 | Engine | `0x40D16CD4` | The stock engine asks a waiting photo again at once; while only photos of the gate wait, it sleeps until the next tick (50 ms), shutter edge or photo |
-| Battery count | `0x40F8E32C`, `0x40F84448`, `0x40F85180` | "No. of shots" of the battery information: the stock camera adds a photo when it is released; a photo of the session is added by the gate when it is kept |
+| Battery count | `0x40F8E32C`, `0x40F84448`, `0x40F85180` | "No. of shots" of the battery information: the stock camera adds a photo when it is released; a photo of the session is added when it is kept. The kept photos go to the battery processor as one number at most once a second, because it has one byte for it and a number that comes too soon replaces the one before |
 | Pictures | `0x4103A75C`, `0x4103B2D8` | Code behind the photo handles a picture record without data, which a dropped photo leaves, as no picture. Stock until the first pre-capture after power-on |
 
 **Limits**
