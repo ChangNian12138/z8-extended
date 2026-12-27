@@ -518,7 +518,7 @@ Stock firmware `C 3.11` switches the image area to DX as soon as a DX lens with 
 - **`Off`**: Stock behavior. A DX lens forces the DX image area, and the image-area and the movie frame-size options for FX turn gray.
 - **`On`**: The image area and the movie frame size you chose stay in use when a DX lens is attached. `FX` and the other areas stay selectable for photos and movies.
 - **Behavior**: Press `OK` to toggle in place. The new state applies at once without a restart. It persists across reboots in `FWEXT/DXFX0.CFG` / `DXFX1.CFG` (dual slot, `32 B`, CRC32).
-- **With a non-DX lens**: By design, the switch does not change the behavior with a non-DX lens, whether it is `On` or `Off`. On-device confirmation of this point is part of the verification record, not of this guide.
+- **With a non-DX lens**: Non-DX lenses are meant to behave exactly as stock. This has not been verified on a camera yet.
 - **Limits**:
   - A DX lens does not cover the whole FX frame, so the corners of the image may be dark. The module adds no vignetting compensation.
   - The viewfinder frame and the `DX` badge may still follow the DX lens.
