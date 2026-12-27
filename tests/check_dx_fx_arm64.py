@@ -54,7 +54,7 @@ WHITELIST = {name: SITE_MNEMONICS for _, name in SITES}
 WHITELIST.update({
     'dx_fx_frame_fx_entry': SITE_MNEMONICS | {'mov', 'and'},
     PRED38: SITE_MNEMONICS | {'mov', 'ret'},
-    SIM: frozenset({'mov', 'movk', 'cmp', 'b.ne', 'ldr', 'cbz', 'str', 'ret', 'mov', 'b'}),
+    SIM: frozenset({'mov', 'movk', 'sub', 'cmp', 'b.ne', 'ldr', 'cbz', 'tbz', 'str', 'ret', 'b'}),
 })
 SIM_STORE = 'w17, [x1]'
 RET_REQUIRED = {PRED38, SIM}          # the on path of these two returns to the caller: exactly one ret

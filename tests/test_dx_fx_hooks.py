@@ -40,21 +40,23 @@ SIM_SECTION_DIRECTIVE = '.section .text.dx_fx_sim_hooks, "ax", %progbits'
 SIM_DEFSYMS = {'dx_fx_sim_next': SIM_NEXT, 'dx_fx_sim_va': SIM_VA}
 SIM_LINK_BASE = 0x4094F700             # a stand-in address inside reserve_font_a for the test link
 RESERVE_FONT_A = (0x4094B000, 0x40951000)
-# The trampoline compares the property id with 0x4002D0C before it reads the simulation word. When the
-# word is not 0 it stores the word through x1 and returns 1. Otherwise it replays the stock entry
-# instruction and branches to the stock body.
-# The off path (replay and branch) starts at instruction SIM_OFF_INDEX. Both local branches go there.
-SIM_OFF_INDEX = 10
+# The trampoline checks for property 0x4002D0C (DX lens) and 0x4002D13 (FX-area exemption flag) before
+# it reads the simulation word. When the word is not 0, 0x4002D0C stores the word (1..3) and 0x4002D13
+# stores 0 through x1 and returns 1. Otherwise it replays the stock entry and branches to the stock body.
+# The off path (replay and branch) starts at instruction SIM_OFF_INDEX. b.ne and cbz both go there.
+SIM_OFF_INDEX = 14
 SIM_BODY = [
     ['movz', 'x16', '#0x2d0c'], ['movk', 'x16', '#0x400', 'lsl', '#16'],
-    ['cmp', 'w0', 'w16'], ['b.ne', f'@{SIM_OFF_INDEX}'],
+    ['sub', 'w16', 'w0', 'w16'], ['cbz', 'w16', '@6'],
+    ['cmp', 'w16', '#7'], ['b.ne', f'@{SIM_OFF_INDEX}'],
     ['ldr', 'x16', '=dx_fx_sim_va'], ['ldr', 'w17', '[x16]'],
     ['cbz', 'w17', f'@{SIM_OFF_INDEX}'],
+    ['tbz', 'w0', '#0', '@11'], ['mov', 'w17', 'wzr'],
     ['str', 'w17', '[x1]'], ['mov', 'w0', '#1'], ['ret'],
     ['mov', 'w8', 'w0'], ['b', 'dx_fx_sim_next'],
 ]
 # Mnemonics of the assembled code as capstone prints them: movz, movn and register moves all print as mov.
-SIM_MNEMONICS = frozenset({'mov', 'movk', 'cmp', 'b.ne', 'ldr', 'cbz', 'str', 'ret', 'b'})
+SIM_MNEMONICS = frozenset({'mov', 'movk', 'sub', 'cmp', 'b.ne', 'ldr', 'cbz', 'tbz', 'str', 'ret', 'b'})
 # A write to wN is a write to xN. The trampoline may clobber x16 and x17 (entry after bl), x8 and w0 (the
 # stock entry moves w0 to w8, the body returns in w0) and NZCV (cmp only).
 SIM_WRITES = frozenset({'x16', 'x17', 'x8', 'x0'})
@@ -545,8 +547,9 @@ class DxFxSimTests(unittest.TestCase):
         self.assertEqual(literal, struct.pack('<Q', SIM_VA))
         self.assertEqual([m for m, _, _ in insns], ['mov' if t == 'movz' else t for t in (b[0] for b in SIM_BODY)])
         off_path = f'#0x{SIM_LINK_BASE + 4 * SIM_OFF_INDEX:x}'
-        self.assertEqual([i[1].rsplit(', ', 1)[-1] for i in insns if i[0] in ('b.ne', 'cbz')], [off_path] * 2,
-                         'both local branches must go to the off path')
+        self.assertEqual([i[1].rsplit(', ', 1)[-1] for i in insns
+                          if i[0] == 'b.ne' or (i[0] == 'cbz' and i[1].startswith('w17,'))], [off_path] * 2,
+                         'both miss branches must go to the off path')
         self.assertEqual(insns[-1][1], f'#0x{SIM_NEXT:x}', 'the off path must reach the stock body')
 
     def test_verify_sim_mode(self):
