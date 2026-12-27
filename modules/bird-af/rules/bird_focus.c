@@ -18,18 +18,21 @@ static OPT_PRESERVE_ALL int usable(int d) { return d < 1 << 30 && d > -(1 << 30)
 
 static OPT_PRESERVE_ALL struct bird_box on_sensor(struct bird_box b) { return (struct bird_box){ b.x0 * 8256, b.y0 * 5504, b.x1 * 8256, b.y1 * 5504 }; }
 
-/* The part of a cell, or of what is smaller, that lies between two borders. */
-static OPT_PRESERVE_ALL double part(double a, double n, double low, double high)
+/*
+ * The part of a cell, or of what is smaller, that lies between two borders.
+ * The smallest helpers of the reading are inlined by hand: at -Oz it leaves them as calls, once for every cell.
+ */
+static inline __attribute__((always_inline)) double part(double a, double n, double low, double high)
 {
     return max2(min2(a + n, high) - max2(a, low), 0) / min2(n, max2(high - low, 1));
 }
 
-static OPT_PRESERVE_ALL int touch(double a, double n, double low, double high) { return min2(a + n, high) > max2(a, low); }
+static inline __attribute__((always_inline)) int touch(double a, double n, double low, double high) { return min2(a + n, high) > max2(a, low); }
 
-static OPT_PRESERVE_ALL struct bird_point corner(int i) { return (struct bird_point){ LEFT + CELL_W * (i % CELLS_X), ABOVE + CELL_H * (i / CELLS_X) }; }
+static inline __attribute__((always_inline)) struct bird_point corner(int i) { return (struct bird_point){ LEFT + CELL_W * (i % CELLS_X), ABOVE + CELL_H * (i / CELLS_X) }; }
 
 /* The share of a cell that lies in the box b, of which `of` counts. */
-static OPT_PRESERVE_ALL double share_of(struct bird_point p, struct bird_box b, double of)
+static inline __attribute__((always_inline)) double share_of(struct bird_point p, struct bird_box b, double of)
 {
     const struct bird_point a = mid(b);
     const double w = (b.x1 - b.x0) / 2 * of, h = (b.y1 - b.y0) / 2 * of;
@@ -38,7 +41,7 @@ static OPT_PRESERVE_ALL double share_of(struct bird_point p, struct bird_box b, 
 }
 
 /* Cell i touches the box, or lies within so many cells of it. */
-static OPT_PRESERVE_ALL int touches(int i, struct bird_box b, double ring)
+static inline __attribute__((always_inline)) int touches(int i, struct bird_box b, double ring)
 {
     const struct bird_point p = corner(i);
 
@@ -46,9 +49,9 @@ static OPT_PRESERVE_ALL int touches(int i, struct bird_box b, double ring)
 }
 
 /* Whether cell i says anything: its rank is 0 or 1, as the stock firmware wants it.  All of them count alike.  The scatter is measured on them together, and to weigh the better ones more would gain a twentieth. */
-static OPT_PRESERVE_ALL int has_read(const struct bird_map *m, int i) { return m->rank[i] < 2 && usable(m->d[i]); }
+static inline __attribute__((always_inline)) int has_read(const struct bird_map *m, int i) { return m->rank[i] < 2 && usable(m->d[i]); }
 /* It does, and lies on the bird or beside it. */
-static OPT_PRESERVE_ALL int counts(const struct bird_map *m, int i) { return has_read(m, i) && touches(i, m->b, RING); }
+static inline __attribute__((always_inline)) int counts(const struct bird_map *m, int i) { return has_read(m, i) && touches(i, m->b, RING); }
 
 /*
  * The share of cell i that lies on the bird.  What lies on the part that decides
