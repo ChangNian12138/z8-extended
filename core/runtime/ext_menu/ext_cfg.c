@@ -246,7 +246,9 @@ int ext_dxfx_cfg_valid(const ExtDxFxCfg *c) {
 }
 
 /* Slot file names of the DX-lens FX switch, shared by dxfx_cfg_load() and dxfx_cfg_save(). */
+#ifndef V71R7_HOST_TEST
 static const char *const k_dxfx_names[2] = { "DXFX0.CFG", "DXFX1.CFG" };
+#endif
 
 #if defined(Z8_DXFX_SIM)
 /* DX-lens simulation (module dx-fx-sim, verification builds only; -DZ8_DXFX_SIM=1 also compiles this
