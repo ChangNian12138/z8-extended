@@ -88,6 +88,22 @@ typedef struct {
 } ExtPortraitCfg;
 _Static_assert(sizeof(ExtPortraitCfg) == EXT_PT_CFG_BYTES, "ExtPortraitCfg must be 32 B");
 
+/* 32-byte DX-lens FX image-area switch config (DXFX0.CFG / DXFX1.CFG) */
+#define EXT_DXFX_CFG_MAGIC       UINT32_C(0x3158445A) /* 'ZDX1' */
+#define EXT_DXFX_CFG_VERSION     1u
+#define EXT_DXFX_CFG_BYTES       32u
+
+typedef struct {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t bytes;
+    uint32_t seq;
+    uint32_t crc32;
+    uint8_t  dx_fx_on;
+    uint8_t  reserved[15];
+} ExtDxFxCfg;
+_Static_assert(sizeof(ExtDxFxCfg) == EXT_DXFX_CFG_BYTES, "ExtDxFxCfg must be 32 B");
+
 /* ============================================================================
  * 2. Native Menu RO Descriptor Types (matching stock Nikon Z8 C3.11 ABI)
  * ============================================================================ */
@@ -219,6 +235,7 @@ typedef struct {
     V71r7LutIpcState lut_state;
 
     uint32_t portrait_on;
+    uint32_t dx_fx_on;
     uint32_t c64_limit;
     uint32_t c64_hide_c20;
     uint32_t c64_used_slots;
@@ -313,6 +330,7 @@ void ext_cfg_apply_lut(uint8_t master_on, uint8_t preview_on, uint8_t still_on, 
 void ext_cfg_clear_lut(void);
 void ext_cfg_reset_lut_preview(void);
 void ext_cfg_apply_portrait(uint32_t on);
+void ext_cfg_apply_dx_fx(uint32_t on);
 void ext_cfg_apply_sq_master(uint32_t master_on);
 void ext_cfg_apply_sq_mode_mute(uint32_t mode, uint32_t mute_on);
 void ext_cfg_apply_sq_reset_mode(void);
@@ -365,5 +383,7 @@ void ext_lut_cfg_finalize(ExtLutCfg *c, uint32_t seq);
 int  ext_lut_cfg_valid(const ExtLutCfg *c);
 void ext_pt_cfg_finalize(ExtPortraitCfg *c, uint32_t seq);
 int  ext_pt_cfg_valid(const ExtPortraitCfg *c);
+void ext_dxfx_cfg_finalize(ExtDxFxCfg *c, uint32_t seq);
+int  ext_dxfx_cfg_valid(const ExtDxFxCfg *c);
 
 #endif /* Z8_EXT_MENU_H */

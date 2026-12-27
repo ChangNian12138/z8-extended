@@ -9,7 +9,7 @@
  *        - Checks A:\SAFE.FLAG, A:\FENESTRA\SAFE.FLAG, B:\SAFE.FLAG, B:\FENESTRA\SAFE.FLAG.
  *        - Checks A:\FENESTRA and B:\FENESTRA presence (bounded 3s mount wait).
  *        - Under SAFE.FLAG or No-Card/No-FENESTRA: safe_bypass=1, enabled_mask=0,
- *          0 B C64/Live/FilmSim/LUT pool allocated, C64 limit stays stock 9, Portrait=0.
+ *          0 B C64/Live/FilmSim/LUT pool allocated, C64 limit stays stock 9, Portrait=0, DX-lens FX switch=0.
  *   2. 100% Backward-Compatible Dual-Slot CRC32 Persistence (A/B card aware):
  *        - live-z8.0 / live-z8.1       ('FLP1', 64 B)
  *        - FLMSIM0.CFG / FLMSIM1.CFG   ('ZFS1', 64 B)
@@ -17,6 +17,7 @@
  *        - SLTCARD0.CFG / SLTCARD1.CFG ('SCD1', 32 B)
  *        - SCSEL0.CFG / SCSEL1.CFG     ('SCS1', 32 B)
  *        - PORT0.CFG / PORT1.CFG ('ZPT1', 32 B; 8.3 FAT32-safe, legacy PORTRAIT0/1.CFG read fallback)
+ *        - DXFX0.CFG / DXFX1.CFG     ('ZDX1', 32 B)
  *   3. Pure-EL1 C64 Picture Control Store (SC*.REC via slotcard.c):
  *        - Loads extended C10..C64 slots into 0xA1166B080, sets SLOTS_LIMIT_WORD
  *          (0xA116D3400 = 32 or 64), invalidates cache (0x40B53400), publishes
@@ -216,6 +217,34 @@ int ext_pt_cfg_valid(const ExtPortraitCfg *c) {
     return c->crc32 == pt_cfg_crc(c);
 }
 
+static uint32_t dxfx_cfg_crc(const ExtDxFxCfg *c) {
+    uint8_t raw[EXT_DXFX_CFG_BYTES];
+    memcpy(raw, c, sizeof(raw));
+    raw[12] = raw[13] = raw[14] = raw[15] = 0u;
+    return ext_crc32_ieee(raw, EXT_DXFX_CFG_BYTES);
+}
+
+void ext_dxfx_cfg_finalize(ExtDxFxCfg *c, uint32_t seq) {
+    c->magic     = EXT_DXFX_CFG_MAGIC;
+    c->version   = EXT_DXFX_CFG_VERSION;
+    c->bytes     = EXT_DXFX_CFG_BYTES;
+    c->seq       = seq;
+    c->dx_fx_on  = c->dx_fx_on ? 1u : 0u;
+    memset(c->reserved, 0, sizeof(c->reserved));
+    c->crc32 = 0u;
+    c->crc32 = dxfx_cfg_crc(c);
+}
+
+int ext_dxfx_cfg_valid(const ExtDxFxCfg *c) {
+    if (!c) return 0;
+    if (c->magic != EXT_DXFX_CFG_MAGIC || c->version != EXT_DXFX_CFG_VERSION ||
+        c->bytes != EXT_DXFX_CFG_BYTES || c->dx_fx_on > 1u)
+        return 0;
+    for (uint32_t i = 0u; i < sizeof(c->reserved); ++i)
+        if (c->reserved[i] != 0u) return 0;
+    return c->crc32 == dxfx_cfg_crc(c);
+}
+
 static uint32_t fs_cfg_crc(const Z8FilmSimConfig *c) {
     uint8_t raw[Z8_FILMSIM_CFG_BYTES];
     memcpy(raw, c, sizeof(raw));
@@ -384,6 +413,9 @@ void ext_fs_cfg_resolve_snapshot_host(Z8FilmSimConfig *out,
 
 #define EXT_CFG_CTX_MAGIC  UINT32_C(0x3143464E) /* 'NFC1' */
 
+/* Defined in section 3; declared here because cfg_ctx_get() zeroes the gate word first. */
+static void hw_set_dx_fx(uint32_t on);
+
 typedef struct {
     uint32_t magic;
     uint32_t probed;
@@ -427,6 +459,11 @@ typedef struct {
     ExtPortraitCfg pt_cfg;
     uint32_t pt_seq;
     uint8_t  pt_slot;
+
+    /* DX-lens FX image-area switch cached config + dual-slot state */
+    ExtDxFxCfg dxfx_cfg;
+    uint32_t dxfx_seq;
+    uint8_t  dxfx_slot;
 
     /* Slow & Quick Motion (S&Q) cached config + dual-slot state */
     ExtSqCfg sq_cfg;
@@ -513,6 +550,7 @@ static ExtCfgCtx *cfg_ctx_get(int create) {
     uintptr_t aligned = ((uintptr_t)raw + 63u) & ~(uintptr_t)63u;
     ExtCfgCtx *ctx = (ExtCfgCtx *)aligned;
     memset(ctx, 0, sizeof(*ctx));
+    hw_set_dx_fx(0u); /* gate word is 0 before the card probe; load step 4c sets it from DXFX0/1.CFG */
     ctx->self_raw = raw;
     ctx->lp_pb_key = 9u;
     fs_cfg_default(&ctx->fs_cfg);
@@ -525,6 +563,8 @@ static ExtCfgCtx *cfg_ctx_get(int create) {
     sc_sel_finalize(&ctx->sc_sel_cfg, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
     ctx->pt_cfg.portrait_on = 1u;
     ext_pt_cfg_finalize(&ctx->pt_cfg, 0u);
+    ctx->dxfx_cfg.dx_fx_on = 0u; /* default OFF when no valid DXFX0/1.CFG exists */
+    ext_dxfx_cfg_finalize(&ctx->dxfx_cfg, 0u);
     ext_sq_cfg_default(&ctx->sq_cfg);
     ext_fp_cfg_default(&ctx->fp_cfg);
     ext_af_cfg_default(&ctx->af_cfg);
@@ -983,13 +1023,20 @@ ENROLL_WIRE_SECTION static void ext_cfg_export_bmp(char drv) {
 #endif
 
 /* ============================================================================
- * 3. Direct EL1 Portrait & C64 Hardware Access Helpers
+ * 3. Direct EL1 Portrait, DX-lens FX & C64 Hardware Access Helpers
  * ============================================================================ */
 static void hw_set_portrait(uint32_t on) {
     uint32_t v = on ? 1u : 0u;
     __atomic_store_n((volatile uint32_t *)(uintptr_t)Z8_NF_PORTRAIT_GATE_VA, v, __ATOMIC_RELEASE);
     __asm__ volatile("dmb ish" ::: "memory");
     __atomic_store_n(&z8_nf_ctrl()->portrait_on, v, __ATOMIC_RELEASE);
+}
+
+/* No Z8NfControlState mirror: the gate word itself is the only state (0 = stock DX crop). */
+static void hw_set_dx_fx(uint32_t on) {
+    uint32_t v = on ? 1u : 0u;
+    __atomic_store_n((volatile uint32_t *)(uintptr_t)Z8_NF_DXFX_GATE_VA, v, __ATOMIC_RELEASE);
+    __asm__ volatile("dmb ish" ::: "memory");
 }
 
 static void hw_set_c64_limit(uint32_t limit) {
@@ -1619,6 +1666,31 @@ static void load_all_configs(ExtCfgCtx *ctx, char drv) {
         hw_set_portrait(best.portrait_on);
     }
 
+    /* 4c. DX-lens FX image-area switch: DXFX0.CFG / DXFX1.CFG (default OFF when no valid file) */
+    {
+        static const char *const k_dxfx_names[2] = { "DXFX0.CFG", "DXFX1.CFG" };
+        ExtDxFxCfg best;
+        memset(&best, 0, sizeof(best));
+        ext_dxfx_cfg_finalize(&best, 0u);
+        uint32_t best_seq = 0u, best_slot = 0u;
+        int found = 0;
+        for (uint32_t i = 0u; i < 2u; ++i) {
+            char p[64];
+            ExtDxFxCfg tmp;
+            uint32_t got = 0u;
+            make_fen_path(p, drv, k_dxfx_names[i]);
+            if (read_small_file(p, &tmp, sizeof(tmp), &got) && got == sizeof(tmp) &&
+                ext_dxfx_cfg_valid(&tmp) && (!found || tmp.seq > best_seq)) {
+                best = tmp; best_seq = tmp.seq; best_slot = i; found = 1;
+            }
+        }
+        ctx->dxfx_cfg = best;
+        ctx->dxfx_seq = best_seq;
+        ctx->dxfx_slot = (uint8_t)best_slot;
+        if (found) loaded_bits |= Z8_NF_SAVE_DXFX;
+        hw_set_dx_fx(best.dx_fx_on);
+    }
+
     /* 4b. Slow & Quick Motion (S&Q): SQ0.CFG / SQ1.CFG (v2 + seamless v1 migration) */
     {
         ExtSqCfg best;
@@ -1830,6 +1902,7 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
         ext_cfg_apply_lut(1u, 1u, 1u, 1u);
         ext_cfg_clear_lut();
         ext_cfg_apply_portrait(1u);
+        ext_cfg_apply_dx_fx(0u);
         ext_cfg_apply_sq_reset_all();
         ext_cfg_apply_faceprio(Z8_FP_MODE_OFF, 1u, Z8_FP_SENS_STANDARD,
                                Z8_FP_VIP_POLICY_ORDER, Z8_FP_HOTKEY_OFF);
@@ -1850,8 +1923,8 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
         ext_cfg_apply_c64_limit(64u);
         ext_cfg_apply_c64_hide_c20(0u);
         dirty |= Z8_NF_SAVE_LIVEPHOTO | Z8_NF_SAVE_FILMSIM | Z8_NF_SAVE_LUT |
-                 Z8_NF_SAVE_PORTRAIT | Z8_NF_SAVE_SQ | Z8_NF_SAVE_FACEPRIO |
-                 Z8_NF_SAVE_AFOPT | Z8_NF_SAVE_SLTCARD | Z8_NF_ACT_C64_SYNC;
+                 Z8_NF_SAVE_PORTRAIT | Z8_NF_SAVE_DXFX | Z8_NF_SAVE_SQ |
+                 Z8_NF_SAVE_FACEPRIO | Z8_NF_SAVE_AFOPT | Z8_NF_SAVE_SLTCARD | Z8_NF_ACT_C64_SYNC;
     }
 
     if (dirty & Z8_NF_SAVE_LIVEPHOTO) {
@@ -1905,6 +1978,19 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
         make_fen_path(p, drv, ns ? "PORT1.CFG" : "PORT0.CFG");
         if (write_small_file(ctx, p, &ctx->pt_cfg, sizeof(ctx->pt_cfg))) {
             ctx->pt_slot = (uint8_t)ns;
+            __atomic_fetch_add(&c->cfg_saves_ok, 1u, __ATOMIC_RELAXED);
+        } else {
+            __atomic_fetch_add(&c->cfg_saves_err, 1u, __ATOMIC_RELAXED);
+        }
+    }
+
+    if (dirty & Z8_NF_SAVE_DXFX) {
+        uint32_t ns = ctx->dxfx_slot ^ 1u;
+        ctx->dxfx_seq++;
+        ext_dxfx_cfg_finalize(&ctx->dxfx_cfg, ctx->dxfx_seq);
+        make_fen_path(p, drv, ns ? "DXFX1.CFG" : "DXFX0.CFG");
+        if (write_small_file(ctx, p, &ctx->dxfx_cfg, sizeof(ctx->dxfx_cfg))) {
+            ctx->dxfx_slot = (uint8_t)ns;
             __atomic_fetch_add(&c->cfg_saves_ok, 1u, __ATOMIC_RELAXED);
         } else {
             __atomic_fetch_add(&c->cfg_saves_err, 1u, __ATOMIC_RELAXED);
@@ -2137,6 +2223,7 @@ static void boot_probe_step(ExtCfgCtx *ctx, uint64_t now) {
     if (file_exists_raw("A:\\SAFE.FLAG") || file_exists_raw("A:\\FWEXT\\SAFE.FLAG") ||
         file_exists_raw("B:\\SAFE.FLAG") || file_exists_raw("B:\\FWEXT\\SAFE.FLAG")) {
         hw_set_portrait(0u);
+        hw_set_dx_fx(0u);
         hw_set_c64_limit(9u);
         hw_set_c64_hide_c20(0u, 0);
         z8_sq_runtime_reset_dormant();
@@ -2186,6 +2273,7 @@ static void boot_probe_step(ExtCfgCtx *ctx, uint64_t now) {
         int timed_out = (now - ctx->probe_start_us >= UINT64_C(3000000));
         if (!any_phys || all_mounted || timed_out) {
             hw_set_portrait(0u);
+            hw_set_dx_fx(0u);
             hw_set_c64_limit(9u);
             z8_sq_runtime_reset_dormant();
             z8_faceprio_reset_dormant();
@@ -2356,6 +2444,8 @@ void ext_cfg_snapshot(ExtSnapshot *out) {
     out->c64_status     = __atomic_load_n(&c->c64_status, __ATOMIC_ACQUIRE);
     out->portrait_on    = __atomic_load_n((const volatile uint32_t *)(uintptr_t)Z8_NF_PORTRAIT_GATE_VA,
                                           __ATOMIC_ACQUIRE) ? 1u : 0u;
+    out->dx_fx_on     = __atomic_load_n((const volatile uint32_t *)(uintptr_t)Z8_NF_DXFX_GATE_VA,
+                                        __ATOMIC_ACQUIRE) ? 1u : 0u;
     out->xm6_diag_state = __atomic_load_n(&c->xm6_diag_state, __ATOMIC_ACQUIRE);
     out->xm6_diag_mask  = __atomic_load_n(&c->xm6_diag_mask, __ATOMIC_ACQUIRE);
     out->cfg_saves_ok   = __atomic_load_n(&c->cfg_saves_ok, __ATOMIC_ACQUIRE);
@@ -2622,6 +2712,14 @@ void ext_cfg_apply_portrait(uint32_t on) {
     ExtCfgCtx *ctx = cfg_ctx_get(0);
     if (ctx) ctx->pt_cfg.portrait_on = (uint8_t)v;
     ext_cfg_request_action(Z8_NF_SAVE_PORTRAIT);
+}
+
+void ext_cfg_apply_dx_fx(uint32_t on) {
+    uint32_t v = on ? 1u : 0u;
+    hw_set_dx_fx(v);
+    ExtCfgCtx *ctx = cfg_ctx_get(0);
+    if (ctx) ctx->dxfx_cfg.dx_fx_on = (uint8_t)v;
+    ext_cfg_request_action(Z8_NF_SAVE_DXFX);
 }
 
 void ext_cfg_apply_sq_master(uint32_t master_on) {
