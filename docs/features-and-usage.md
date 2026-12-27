@@ -491,7 +491,10 @@ Default public builds install **zero USB PTP ROM hooks** (the stub reports `USB:
 python3 modules/usb-diag/host/z8_nf_probe.py info
 python3 modules/usb-diag/host/z8_nf_probe.py selftest-ro
 python3 modules/usb-diag/host/z8_nf_probe.py snap --count 5 --interval 1.0 --out z8.json
+python3 modules/usb-diag/host/z8_nf_probe.py bird
 ```
+
+`bird` prints the time that the bird AF takes: a turn of its worker, and in it the picture taken, the cut and the find of the patch, and the rest, then a focus reading. Each comes as a count, the last, the largest and the mean, in microseconds. The command needs a build with `bird-af` enabled.
 
 ---
 
