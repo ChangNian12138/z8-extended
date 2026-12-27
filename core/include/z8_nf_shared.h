@@ -160,6 +160,7 @@ _Static_assert(Z8_NF_FP_F2_STATE_VA + 256u <= Z8_NF_C2L3_STATE_VA, "FPF2 overlap
 #define Z8_NF_SLOTS_LIMIT_VA       UINT64_C(0xA116D3400)
 #define Z8_NF_SLOTS_HIDE_C20_VA    UINT64_C(0xA116D3404)
 #define Z8_NF_PORTRAIT_GATE_VA     UINT64_C(0xA116D3480)
+/* The two words at 0xA116D3488 and 0xA116D348C sit in the page the stock boot code clears, between the portrait gate (0xA116D3480) and the font-cache word at 0xA116D3490. */
 #define Z8_NF_DXFX_GATE_VA         UINT64_C(0xA116D3488) /* DX-lens FX switch; keep equal to DX_FX_GATE_VA in core/pipeline/builder.py */
 #define Z8_NF_DXFX_SIM_VA          UINT64_C(0xA116D348C) /* DX-lens simulation, verification builds only; keep equal to DX_FX_SIM_VA in core/pipeline/builder.py */
 #define Z8_NF_SLOTS_INVALIDATE     UINT64_C(0x40B53400)

@@ -127,7 +127,7 @@ On boot, the firmware waits up to `3.0 s` for inserted cards to mount:
   - **`Safe (No Card)`** — No card with `FWEXT/` detected (`0 B` dormant).
   - **`Safe (SAFE.FLAG)`** — Physical `SAFE.FLAG` bypass active (`0 B` dormant).
 
-- **Full Multi-Line `?` Help Viewer (`Page 0x7`)**: Highlight any row anywhere inside `Z8 Extensions` (`Page 0x5D5`) and press the physical **`?`** button (or tap the top-right **`?`** icon) to open a full scrollable multi-line help sheet covering all **91 menu items** in all 4 languages (`EN / zh-CN / zh-TW / JA`, 0 missing Stage 3 CJK glyphs).
+- **Full Multi-Line `?` Help Viewer (`Page 0x7`)**: Highlight any row anywhere inside `Z8 Extensions` (`Page 0x5D5`) and press the physical **`?`** button (or tap the top-right **`?`** icon) to open a full scrollable multi-line help sheet covering all **96 menu items** in all 4 languages (`EN / zh-CN / zh-TW / JA`, 0 missing Stage 3 CJK glyphs).
 
 ### 3.2 Complete `C 4.71` Root Menu (11 Rows Normal / 4 Rows Safe Bypass)
 

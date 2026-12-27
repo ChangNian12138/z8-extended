@@ -33,7 +33,7 @@
  *    functions (from 0x405DFF60, 0x4067C438, 0x4081C700, 0x4081CDD4 and 0x4083FF80) do not use
  *    x16 or x17.
  *  - Sites 1 to 3 are in the leaf functions 0x40ED90D0 and 0x40ED8F74. Both have no stack frame
- *    and use only w0 to w15 and x11. All 24 and 26 calls enter them with bl.
+ *    and use only x0 to x15 (never x16 or x17). All 24 and 26 calls enter them with bl.
  *  - No site replaces a b.cond, and the code after sites 1 to 3 sets the flags again before it
  *    reads them. The trampolines do not set NZCV.
  *  - x16 and x17 hold no live value at any site. The trampolines write only x16, w17, and the

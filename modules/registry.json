@@ -123,7 +123,7 @@
       "default_enabled": true,
       "depends": ["core"],
       "banks": [],
-      "summary": "Root-page switch that keeps the chosen image area and movie frame size when a DX lens is attached. The nine gated trampolines that replay the stock instruction while the switch is off, the DXFX0/1.CFG persistence code and the root-page title sit at the tail of reserve_font_a (0x4094B000..0x40951000). .ext_menu only gains the row code."
+      "summary": "Root-page switch that keeps the chosen image area and movie frame size when a DX lens is attached. The nine gated trampolines that replay the stock instruction while the switch is off, the DXFX0/1.CFG persistence code and the root-page title sit at the tail of reserve_font_a (0x4094B000..0x40951000), together with the traditional-Chinese and Japanese help strings of the row. .ext_menu only gains the row code."
     },
     "dx-fx-sim": {
       "name": "DX-Lens Simulation for Verification Builds (Default OFF, Not Distributed)",
