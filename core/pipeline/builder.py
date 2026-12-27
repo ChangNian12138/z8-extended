@@ -261,7 +261,11 @@ def _verify_bird_layout(bounds: dict[str, tuple[int, int]], linked: bytes | byte
 
 
 def _verify_dx_fx_layout(s1_img: bytes | bytearray, final: bytes | bytearray) -> None:
-    """Later overlays must preserve the eight hook sites, the predicate table slot and the stock property lookup."""
+    """Later overlays must preserve the eight hook sites, the predicate table slot and the stock property lookup.
+
+    The trampolines and the other dx-fx code sit at the end of reserve_font_a (0x4094B000..0x40951000).
+    The reserve-bank check after Stage 3 covers their bytes; this function covers what lies outside.
+    """
     for at, _exp, sym, _target, _next in DX_FX_HOOKS:
         off = at - BASE
         if final[off:off + 4] != s1_img[off:off + 4]:
@@ -1607,8 +1611,20 @@ SECTIONS {{
     *filmsim_02-z8_hdf_kernels.c.o(.rodata.hdf_srgb_lin_lo .rodata.hdf_srgb_lin_hi)
     *v71nf_ext_ext_menu_ui.c.o(.menu_help.index)
     *(.reserve_font_a .reserve_font_a.*)
+    /* dx-fx (DX-lens FX switch) ends the slot: the trampolines, the DXFX0/1.CFG codec and persistence
+     * functions, and their named rodata. .ext_menu has no room for them (design D21). ext_cfg.c and
+     * ext_menu_ui.c name these sections *dx_fx* / *dxfx* on purpose. */
+    . = ALIGN(16);
+    *v71nf_ext_dx_fx_hooks.S.o(.text*)
+    *v71nf_ext_ext_cfg.c.o(.text.dxfx_* .text.hw_set_dx_fx .text.ext_dxfx_cfg_* .text.ext_cfg_apply_dx_fx .rodata.k_dxfx* .rodata.dxfx*)
+    *v71nf_ext_ext_menu_ui.c.o(.rodata.k_r_dx_fx*)
+    /* Pure codec functions of ext_cfg.c, placed here by name only (no code change, design D21), so
+     * that .ext_menu ends at or below 0x401E0F80. In this order: ext_lut_cfg_finalize,
+     * ext_lut_cfg_valid, ext_lp_cfg_encode_v2. */
+    *v71nf_ext_ext_cfg.c.o(.text.ext_lut_cfg_finalize .text.ext_lut_cfg_valid .text.ext_lp_cfg_encode_v2)
   }}
   ASSERT(SIZEOF(.reserve_font_a) <= 0x6000, "reserve_font_a overflow")
+  ASSERT(. <= 0x40951000, "reserve_font_a exhausted")
 
   .reserve_lang_a 0x40acfb00 : {{
     *v71nf_reid_p0_reid_fsm.c.o(.text* .face_reid_p0* .rodata*)
@@ -2147,7 +2163,7 @@ SECTIONS {{
     shstrs = elf_bytes[hdrs[shstrndx][4]:hdrs[shstrndx][4] + hdrs[shstrndx][5]]
     sec_names = [shstrs[h[0]:].split(b'\0', 1)[0].decode() for h in hdrs]
     bounds = {
-        **reserve,
+        **reserve,     # the nine reserve_* banks of the registry; reserve_font_a (0x4094B000..0x40951000) also holds the dx-fx code
         'core2_hd':     (0x4018E000, 0x40195000),
         'shutter':      (0x4019F020, 0x4019FF40),
         'ai_core':      (0x401A3000, 0x401B0000),

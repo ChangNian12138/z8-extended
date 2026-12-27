@@ -22,10 +22,11 @@
  * dx_fx_pred38_entry is the ninth entry. It replaces the predicate table pointer at 0x42DEC560
  * (stock 0x403A3AC4, passed as dx_fx_pred38_stock). The last defsym is dx_fx_gate_va.
  *
- * Off path. The trampolines link into .ext_menu (0x401B0000 to 0x401E1000). The nearest stock
- * address is the predicate 0x403A3AC4, about 2.0 MB from 0x401B0000. The farthest is 0x40ED91CC,
- * about 13.8 MB. Both are outside the +/-1 MB range of cbz and cbnz. Each off path therefore
- * branches to a local label and then uses b (+/-128 MB) to reach the stock target.
+ * Off path. The linker script places the trampolines at the end of reserve_font_a (0x4094B000 to
+ * 0x40951000), because .ext_menu is full. The stock addresses lie from the predicate 0x403A3AC4,
+ * about 5.9 MB below the slot, to 0x40ED91CC, about 5.8 MB above it. Both distances are outside
+ * the +/-1 MB range of cbz and cbnz and inside the +/-128 MB range of b. Each off path therefore
+ * branches to a local label and then uses b to reach the stock target.
  *
  * Register audit of the stock image.
  *  - Sites 4 to 8 follow a bl, so x16, x17 and NZCV are already clobbered by the call. The five
