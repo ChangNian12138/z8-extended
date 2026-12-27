@@ -1635,6 +1635,7 @@ SECTIONS {{
     *filmsim_02-z8_hdf_kernels.c.o(.rodata.hdf_srgb_lin_lo .rodata.hdf_srgb_lin_hi)
     *v71nf_ext_ext_menu_ui.c.o(.menu_help.index)
     *v71nf_ext_ext_cfg.c.o(.text.ext_cfg_snapshot .text.ext_cfg_set_vdc .text.ext_vdc_cfg_finalize .text.ext_vdc_cfg_valid)
+    *v71nf_ext_z8_nf_ptp.c.o(.text.z8_nf_ptp_init .text.z8_nf_ptp_disconnect .text.z8_nf_ptp_enable .text.z8_nf_ptp_hello .text.z8_nf_ptp_submit .text.z8_nf_ptp_fetch .text.z8_nf_ptp_control .text.z8_nf_ptp_extend_operations .rodata*)
     *(.reserve_font_a .reserve_font_a.*)
   }}
   ASSERT(SIZEOF(.reserve_font_a) <= 0x6000, "reserve_font_a overflow")
@@ -1719,7 +1720,6 @@ SECTIONS {{
     *v71nf_uxgrid_z8_face_inspector.c.o(.text.z8_face_insp_is_active)
     *v71nf_reid_p0_reid_body_fsm.c.o(.face_c2_zoom.text.p0b_shadow_anchor_xy)
     *filmsim_14-filmsim_runtime.c.o(.r463_ext.stillbusy)
-    *v71nf_ext_z8_nf_ptp.c.o(.text.z8_nf_ptp_init .text.z8_nf_ptp_disconnect .text.z8_nf_ptp_enable .text.z8_nf_ptp_hello .text.z8_nf_ptp_submit .text.z8_nf_ptp_fetch .text.z8_nf_ptp_control .text.z8_nf_ptp_extend_operations .rodata*)
     *(.menu_aux.c2vid .menu_aux.c2vid.*)
     *(.menu_aux.mp .menu_aux.mp.*)
   }}
