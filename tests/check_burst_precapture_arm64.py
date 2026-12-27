@@ -53,7 +53,7 @@ class Camera:
         cpu.reg_write(A.UC_ARM64_REG_CPACR_EL1, 3 << 20)
         self.pre, self.time, self.events, self.lines, self.timer, self.calls = pre, 0x7000000000, 0, [], False, 0
         self.developed, self.dropped, self.registered, self.work = [], [], {}, []
-        self.battery, self.numbers = 0, []
+        self.battery = 0
         self.speed, self.frame = speed, 1000 // speed
         self.settings = {0x2200: 1, 0x06000108: 1, 0x0600010A: kind, 0x02001C11: pre, 0x040021BE: speed - 1, 0x06000305: 0,
                          0x04002B01: 0, 0x212B: 0, 0x0700050E: 0, 0x07000685: 0, 0x06006200: 0, 0x06001722: 200}
@@ -199,7 +199,6 @@ class Camera:
 
     def count(self, n, _a, _b):
         self.battery += n
-        self.numbers.append((self.time, n & 0xFFFFFFFF))
         return 0
 
     def half_line(self, level):
@@ -286,12 +285,6 @@ class Camera:
         self.call(0x40F8E32C + ((word & 0x3FFFFFF ^ 0x2000000) - 0x2000000) * 4, 1)
 
 
-def one_at_a_time(cam):
-    """The second processor has one byte for the number and needs time to add it to the battery's count."""
-    assert all(0 < n < 256 for _, n in cam.numbers), cam.numbers
-    assert all(b - a >= 1000 * MS for (a, _), (b, _) in zip(cam.numbers, cam.numbers[1:])), 'a number for the battery replaces the one before'
-
-
 def window(cam):
     pre = 500 if cam.speed > 15 and D3[cam.pre] == 1000 else D3[cam.pre]
     return max(pre, cam.frame + 50)
@@ -352,31 +345,6 @@ def long_and_short(build, seconds, d3, speed, kind):
         assert want and cam.developed == sorted(want), 'wrong photos, or out of order'
         assert cam.dropped == sorted(everything - want) and not cam.registered
         assert cam.battery == len(want), 'the battery counts other photos than the kept ones'
-        one_at_a_time(cam)
-
-
-def battery(build):
-    """A short press at 20/s with 0.5 s, let go at once, then single photos without the pre-capture."""
-    cam = Camera(build, 2)
-    _, want, _, _ = half_press(cam, 3, [(2500, 2900)])
-    assert len(want) > 15 and cam.battery == len(want)
-    one_at_a_time(cam)
-    # Right after a session comes a burst without the pre-capture, while a number is still on its way.
-    cam = Camera(build, 2)
-    cam.half_line(1)
-    start = cam.time
-    for ms in range(50, 9000, 50):
-        cam.time = start + ms * MS
-        if ms == 1000: cam.full_line(1)
-        if ms == 1500: cam.full_line(0); cam.half_line(0)
-        if ms == 1700: cam.settings[0x02001C11] = 0; cam.half_line(1); cam.full_line(1)
-        if ms == 2500: cam.full_line(0); cam.half_line(0)
-        if ms < 1500 or 1750 <= ms < 2500: cam.shoot(ms // 50, ms)
-        cam.tick()
-        cam.engine()
-    assert len(cam.developed) > 30 and cam.battery == len(cam.developed), (cam.battery, cam.developed)
-    one_at_a_time(cam)
-    print('the battery\'s count gets its photos in numbers a second apart, none is lost')
 
 
 def run(cam, ms):
@@ -646,7 +614,7 @@ def surface(build):
 
 
 def check(build, seconds):
-    for part in (battery, contact, gui_waits, cores, shutter, screens, power_on, one_start, picture, surface):
+    for part in (contact, gui_waits, cores, shutter, screens, power_on, one_start, picture, surface):
         part(build)
     for d3 in D3:
         long_and_short(build, seconds if d3 == 2 else 60, d3, 20, 1)

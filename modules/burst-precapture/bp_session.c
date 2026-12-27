@@ -15,8 +15,7 @@
  *            keep = go on, drop = the stock abort path (it frees the buffers;
  *            the file number stays used), hold = "not ready yet"
  *   shots    the battery's count (battery information, "No. of shots") gets a
- *            photo of the session when it is kept, not when it is released: added
- *            up, one number every SHOTS_APART, the photos come in bunches
+ *            photo of the session when it is kept, not when it is released
  *   repost   the stock engine asks a stage that is not ready again at once;
  *            while nothing but held photos waits it sleeps until the next
  *            shutter edge or photo, TICK_MS at most
@@ -34,8 +33,6 @@
 #define SCREEN_WAIT     (int64_t)BP_MS(1000)    /* for a review or an unknown view that stays */
 #define TICK_LOST       (int64_t)BP_MS(2000)
 #define TAIL            (int64_t)BP_MS(2000)    /* photos under way when the session ends */
-#define SHOTS_APART     (int64_t)BP_MS(1000)    /* between two numbers for the battery's count */
-#define SHOTS_MOST      200u                    /* the number is a byte */
 #define CLOCK_SLACK     (int64_t)BP_MS(1000)    /* further back than this, the counter has started again */
 
 /* `then` can be a little later than `now`: another core may have written it since
@@ -301,43 +298,10 @@ uint32_t bp_submit(uint64_t job)
     return fw_submit(job);
 }
 
-/* Photos for the battery's count; the engine's task sends them, see bp_wait(). */
-static void add_shots(uint32_t n)
-{
-    uint32_t have;
-
-    do have = S->shots; while (!swap(&S->shots, have, have + n));
-    fw_engine_event(S->engine, STAGE_EVENT);
-}
-
-static void send_shots(uint64_t now)
-{
-    uint32_t have = S->shots, n = have < SHOTS_MOST ? have : SHOTS_MOST;
-    int64_t gone = since(now, S->t_shots);
-
-    if (!n || (gone > -CLOCK_SLACK && gone < SHOTS_APART)) return;
-    if (!swap(&S->shots, have, have - n)) return;       /* one more just now: next time */
-    S->t_shots = now;
-    S->shots_ours = 1;
-    fw_battery_shots(n);
-}
-
-/* A photo is released: the battery's count gets those of a session from the gate.
- * Others are counted as in the stock camera, unless a number from here is still
- * on its way: then they go with the next one. */
+/* A photo is released: the battery's count gets those of a session from the gate. */
 void bp_shots(uint32_t n)
 {
-    uint64_t now;
-
-    if (!S->t_start) { fw_battery_shots(n); return; }
-    now = now_ticks();
-    if (of_session(now)) return;
-    if (S->shots || (S->shots_ours && since(now, S->t_shots) > -CLOCK_SLACK && since(now, S->t_shots) < SHOTS_APART)) {
-        add_shots(n);
-        return;
-    }
-    S->shots_ours = 0;
-    S->t_shots = now;
+    if (S->t_start && of_session(now_ticks())) return;
     fw_battery_shots(n);
 }
 
@@ -371,8 +335,7 @@ uint32_t bp_gate(uint64_t ctx)
             break;
         default:
             S->n_keep++;
-            S->engine = R64(ctx + CTX_ENGINE);
-            add_shots(1);
+            fw_battery_shots(1);
             break;
         }
     }
@@ -398,9 +361,9 @@ void bp_repost(uint64_t engine, uint32_t event, uint64_t node, uint64_t list)
 }
 
 /* The wait at the top of the engine's task (the other tasks that share this loop
- * pass through).  During a session, with a photo held, and with photos for the
- * battery's count, it ends after TICK_MS and lane 0 is looked at again.  `awake`
- * tells bp_repost(), which may run in a worker, that the engine comes back by itself. */
+ * pass through).  During a session, and with a photo held, it ends after TICK_MS
+ * and lane 0 is looked at again.  `awake` tells bp_repost(), which may run in a
+ * worker, that the engine comes back by itself. */
 uint32_t bp_wait(uint64_t flag, uint32_t mask, volatile uint32_t *events)
 {
     uint64_t engine = flag - ENGINE_FLAG, now;
@@ -410,8 +373,7 @@ uint32_t bp_wait(uint64_t flag, uint32_t mask, volatile uint32_t *events)
     if (S->engine == engine) {
         S->awake = 0;
         BP_BARRIER();                                   /* pairs with bp_repost() */
-        send_shots(now_ticks());
-        if (S->held || S->shots || live(now_ticks())) {
+        if (S->held || live(now_ticks())) {
             S->awake = 1;
             if (!(fw_wait_ms(flag, mask, events, TICK_MS) & 1u)) *events = 0;
             S->held = 0;                                /* the gate sets it again */
