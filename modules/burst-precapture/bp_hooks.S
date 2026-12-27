@@ -56,6 +56,7 @@
         THUNK bp_tick_entry, bp_tick
         THUNK bp_submit_entry, bp_submit
         THUNK bp_icon_entry, bp_icon
+        THUNK bp_shots_entry, bp_shots
 
 /* 0x40EA97D0, x0 = context.  Hold leaves the ready function through its end
  * with "not ready" in w21, which that function has saved. */

@@ -53,6 +53,7 @@ class Camera:
         cpu.reg_write(A.UC_ARM64_REG_CPACR_EL1, 3 << 20)
         self.pre, self.time, self.events, self.lines, self.timer, self.calls = pre, 0x7000000000, 0, [], False, 0
         self.developed, self.dropped, self.registered, self.work = [], [], {}, []
+        self.battery = 0
         self.speed, self.frame = speed, 1000 // speed
         self.settings = {0x2200: 1, 0x06000108: 1, 0x0600010A: kind, 0x02001C11: pre, 0x040021BE: speed - 1, 0x06000305: 0,
                          0x04002B01: 0, 0x212B: 0, 0x0700050E: 0, 0x07000685: 0, 0x06006200: 0, 0x06001722: 200}
@@ -69,6 +70,7 @@ class Camera:
             0x40D2D654: lambda *a: 0,                                        # 2 ms at the end of a round
             0x40D2BC8C: self.set_event, 0x403D7084: self.start_timer, 0x40FD9350: self.line,
             0x41012C84: lambda *a: (self.settings_hook or self.setting)(*a), 0x41012D68: self.block, 0x40D17514: self.queue_stage, FINISHED: self.finished,
+            0x40EBA4E4: self.count,                                          # the battery's number of shots
             0x40D162B0: lambda *a: 1, 0x40D15E2C: lambda *a: 1,              # hardware units are free
         }.items():
             cpu.hook_add(UC_HOOK_CODE, self.native, call, at, at)
@@ -195,6 +197,10 @@ class Camera:
         cpu.emu_start(self.sym['bp_event_entry'], 0x40FA884C, count=3000000)
         assert cpu.reg_read(A.UC_ARM64_REG_PC) == 0x40FA884C and cpu.reg_read(A.UC_ARM64_REG_X0) == ident
 
+    def count(self, n, _a, _b):
+        self.battery += n
+        return 0
+
     def half_line(self, level):
         self.half = level
         self.poke(LINES, level << 4)
@@ -270,7 +276,13 @@ class Camera:
         self.write(info, bytes(0x2700))
         self.write(record + 0x790, struct.pack('<Q', info))
         self.registered[ctx] = photo
+        self.release()
         self.call(self.sym['bp_submit_entry'], base)
+
+    def release(self):
+        """The stock call that counts a photo for the battery, when it is released."""
+        word = self.peek(0x40F8E32C)
+        self.call(0x40F8E32C + ((word & 0x3FFFFFF ^ 0x2000000) - 0x2000000) * 4, 1)
 
 
 def window(cam):
@@ -310,6 +322,7 @@ def long_and_short(build, seconds, d3, speed, kind):
     pre, name = window(cam), f"{('CL', 'CH')[kind]} {speed}/s, d3 {D3[d3]} ms"
     everything, want, most, rounds = half_press(cam, seconds, [])
     assert not want and set(cam.dropped) == everything and not cam.developed and not cam.registered
+    assert cam.battery == 0, f'{cam.battery} dropped photos are in the battery\'s count'
     assert most <= pre / cam.frame + 2 and most <= 17, most
     assert rounds < 5 * len(everything) + 45 * seconds, 'the engine is asked too often'
     assert cam.lines[-2:] == [(FULL, 0), (HALF, 0)], cam.lines
@@ -321,7 +334,7 @@ def long_and_short(build, seconds, d3, speed, kind):
     first = max(everything) + 1
     for seed in range(4):
         cam.time += rng.randrange(1000, 90000) * MS
-        cam.developed.clear(); cam.dropped.clear()
+        cam.developed.clear(); cam.dropped.clear(); cam.battery = 0
         presses, ms = [], rng.randrange(1200, 4000)
         while ms < 19000:
             up = ms + rng.randrange(30, 3000)
@@ -331,6 +344,7 @@ def long_and_short(build, seconds, d3, speed, kind):
         first = max(everything) + 1
         assert want and cam.developed == sorted(want), 'wrong photos, or out of order'
         assert cam.dropped == sorted(everything - want) and not cam.registered
+        assert cam.battery == len(want), 'the battery counts other photos than the kept ones'
 
 
 def run(cam, ms):
@@ -607,7 +621,7 @@ def check(build, seconds):
     for speed, kind in ((1, 0), (3, 0), (5, 0), (10, 0), (10, 1), (15, 1)):
         for d3 in D3:
             long_and_short(build, 60, d3, speed, kind)
-    print('half-presses with full presses kept the right photos, in order')
+    print('half-presses with full presses kept the right photos, in order; the battery counts these alone')
 
     # No session, the pipeline is stock.
     def on(ident, value=1): return lambda c: c.settings.__setitem__(ident, value)
@@ -629,7 +643,7 @@ def check(build, seconds):
         cam.full_line(0)
         cam.half_line(0)
         assert cam.lines == [(HALF, 1), (FULL, 1), (FULL, 0), (HALF, 0)] and not cam.timer
-        assert cam.developed == list(range(20)) and not cam.dropped
+        assert cam.developed == list(range(20)) and not cam.dropped and cam.battery == 20
         assert cam.call(cam.sym['bp_max_shots_entry'], 0x06001722, 0, 0) == 200
         print(f'{name}: stock lines, 20 photos developed at once')
 
@@ -670,7 +684,7 @@ def check(build, seconds):
     cam.full_line(1)
     cam.shoot(first + 3, 3)
     cam.engine()
-    assert cam.developed == [3] and not cam.registered
+    assert cam.developed == [3] and not cam.registered and cam.battery == 1
     print('photos submitted after the release: dropped until the next press')
 
     # 1/8 s: the photo that is being exposed when the button is let go is kept.
@@ -690,7 +704,7 @@ def check(build, seconds):
         else:
             cam.full_line(what == 'down')
         cam.engine()
-    assert cam.developed == [1100, 1300] and cam.dropped == [1450]
+    assert cam.developed == [1100, 1300] and cam.dropped == [1450] and cam.battery == 2
     print('1/8 s: the last exposure of a press is kept')
 
     # Bouncing half-press line with the contact closed: the session goes on; a dead tick ends it.

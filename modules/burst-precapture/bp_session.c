@@ -14,6 +14,8 @@
  *   gate     ready check of the pipeline stage in front of the development:
  *            keep = go on, drop = the stock abort path (it frees the buffers;
  *            the file number stays used), hold = "not ready yet"
+ *   shots    the battery's count (battery information, "No. of shots") gets a
+ *            photo of the session when it is kept, not when it is released
  *   repost   the stock engine asks a stage that is not ready again at once;
  *            while nothing but held photos waits it sleeps until the next
  *            shutter edge or photo, TICK_MS at most
@@ -67,6 +69,9 @@ static int trailing(uint64_t now)
 
     return gone > -CLOCK_SLACK && gone < TAIL;
 }
+
+/* A photo released or submitted now belongs to the session. */
+static int of_session(uint64_t now) { return live(now) || (S->tail && trailing(now)); }
 
 static int timer(void)
 {
@@ -287,10 +292,17 @@ uint32_t bp_submit(uint64_t job)
         uint64_t now = now_ticks();
         uint32_t key = key_of(R64(job));
 
-        if (live(now) || (S->tail && trailing(now))) bp_stamp_put(STAMPS, key, now - BP_EXPOSURE);
+        if (of_session(now)) bp_stamp_put(STAMPS, key, now - BP_EXPOSURE);
         else bp_stamp_drop(STAMPS, key);
     }
     return fw_submit(job);
+}
+
+/* A photo is released: the battery's count gets those of a session from the gate. */
+void bp_shots(uint32_t n)
+{
+    if (S->t_start && of_session(now_ticks())) return;
+    fw_battery_shots(n);
 }
 
 /* The abort check at the top of the stage's ready function: 0 = go on, 1 = the
@@ -323,6 +335,7 @@ uint32_t bp_gate(uint64_t ctx)
             break;
         default:
             S->n_keep++;
+            fw_battery_shots(1);
             break;
         }
     }

@@ -17,6 +17,9 @@ CALLS = (
     (0x40E9CCF4, 0x40D16950, 'bp_submit_entry',     True),    # still pipeline: submit
     (0x40D16CD4, 0x40C00348, 'bp_repost_entry',     True),    # still pipeline: a stage was not ready
     (0x40C00328, 0x40D2BD34, 'bp_wait_entry',       True),    # still pipeline: the engine's task waits for events
+    (0x40F8E32C, 0x40EBA4E4, 'bp_shots_entry',      True),    # release in CL and CH: one more photo for the battery's count
+    (0x40F84448, 0x40EBA4E4, 'bp_shots_entry',      True),    # the same in the other two release sequences
+    (0x40F85180, 0x40EBA4E4, 'bp_shots_entry',      True),
     (0x40F6D074, 0x40F9B780, 'bp_dark_entry',       True),    # release indicator of a photo
     (0x403EC2DC, 0x40FBA274, 'bp_icon_entry',       True),    # PRE icon
     (0x40FD3A0C, 0x40FDE5EC, 'bp_area_entry',       True),    # AF-area hand-off

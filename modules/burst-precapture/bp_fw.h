@@ -62,6 +62,8 @@
 /* Event flags: wait for any bit of the mask and take it; the second one gives up after `ms` (0). */
 #define fw_wait         FW(uint32_t (*)(uint64_t, uint32_t, volatile uint32_t *), 0x40D2BD34)
 #define fw_wait_ms      FW(uint32_t (*)(uint64_t, uint32_t, volatile uint32_t *, uint32_t), 0x40D2BDAC)
+/* Adds photos to the battery's count (battery information, "No. of shots"). */
+#define fw_battery_shots FW(void (*)(uint32_t), 0x40EBA4E4)
 #define ENGINE_FLAG     0x38u               /* the event flag in the engine */
 enum { CTX_ENGINE = 0x08, CTX_ABORT = 0x10, CTX_RECORD = 0x18, RECORD_PHOTO = 0x790, JOB_NODE = 0x10, NODE_NEXT = 0x08 };
 

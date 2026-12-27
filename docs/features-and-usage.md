@@ -541,10 +541,12 @@ The remaining-shots number at which it stays with `d3` = `1 s`, read on a Z8. It
 | Gate | `0x40EA97D0` | In front of the development: a photo inside a window goes on, one that no press can reach any more leaves through the stock abort path (the buffers are freed, the file number stays used), the others wait |
 | Release | `0x40FD901C`, 50 ms tick | The half-press line has dropped and, at least 150 ms later, its contact is open: the burst ends. A contact that opens late is waited for |
 | Engine | `0x40D16CD4` | The stock engine asks a waiting photo again at once; while only photos of the gate wait, it sleeps until the next tick (50 ms), shutter edge or photo |
+| Battery count | `0x40F8E32C`, `0x40F84448`, `0x40F85180` | "No. of shots" of the battery information: the stock camera adds a photo when it is released; a photo of the session is added by the gate when it is kept |
 | Pictures | `0x4103A75C`, `0x4103B2D8` | Code behind the photo handles a picture record without data, which a dropped photo leaves, as no picture. Stock until the first pre-capture after power-on |
 
 **Limits**
 
+- A dropped photo is not in the battery's "No. of shots", but it is in the camera's total number of shots (`ShutterCount` in the photos), which numbers the photos.
 - A dropped photo has used a file number, about 1,200 a minute at 20 frames per second, so the numbers have gaps and a new folder starts every 8 minutes or so.
 - The sensor, the readout and the autofocus work as in a burst while the button is half-pressed, so battery use and heat are those of a burst. With `d3` on this is the case for every half-press in `CL` and `CH`; `AF-ON` alone does not start it.
 
