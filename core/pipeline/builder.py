@@ -242,6 +242,8 @@ DX_FX_HOOKS = (
     (0x4081CDE4, '60010034', 'dx_fx_ptp_b_entry',        0x4081CE10, 0x4081CDE8),
     (0x4083FFD4, '20010034', 'dx_fx_ptp_c_entry',        0x4083FFF8, 0x4083FFD8),
 )
+DX_FX_PROP_GET_ENTRY = 0x4101553C # stock property lookup entry (mov w8, w0); only the DX lens simulation may replace it
+DX_FX_PROP_GET_STOCK = 'e803002a'
 
 
 def _verify_bird_layout(bounds: dict[str, tuple[int, int]], linked: bytes | bytearray, final: bytes) -> None:
@@ -256,6 +258,20 @@ def _verify_bird_layout(bounds: dict[str, tuple[int, int]], linked: bytes | byte
         off = va - BASE
         if final[off:off + 4] != linked[off:off + 4]:
             raise ValueError(f'{name} call site modified after linking')
+
+
+def _verify_dx_fx_layout(s1_img: bytes | bytearray, final: bytes | bytearray) -> None:
+    """Later overlays must preserve the eight hook sites, the predicate table slot and the stock property lookup."""
+    for at, _exp, sym, _target, _next in DX_FX_HOOKS:
+        off = at - BASE
+        if final[off:off + 4] != s1_img[off:off + 4]:
+            raise ValueError(f'{sym} hook site modified after linking')
+    off = DX_FX_PRED38_SLOT - BASE
+    if final[off:off + 8] != s1_img[off:off + 8]:
+        raise ValueError('dx_fx_pred38 table slot modified after linking')
+    off = DX_FX_PROP_GET_ENTRY - BASE
+    if final[off:off + 4] != bytes.fromhex(DX_FX_PROP_GET_STOCK):
+        raise ValueError(f'dx-fx: stock property lookup entry {DX_FX_PROP_GET_ENTRY:#x} modified')
 
 
 def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> list[Path]:
@@ -334,6 +350,7 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
         r / 'modules/sq-video/src/sq_native_ui.c',
         r / 'modules/sq-video/src/sq_hooks.S',
         r / 'modules/sq-video/src/gen_sq_native_tables.py',
+        r / 'modules/dx-fx/src/dx_fx_hooks.S',
         # AI AF & VIP Face Priority modules (C 4.64)
         r / 'modules/ai-af/include/z8_subject_select_abi.h',
         r / 'modules/ai-af/include/z8_async_af_telem.h',
@@ -1269,7 +1286,7 @@ SECTIONS {
         ext_objs.append(o)
         bird = ['-DZ8_BIRD_AF'] if src_p.name == 'ext_menu_ui.c' and plan.get('bird_af_enabled') else []          # the row of modules/bird-af
         cc_pool.add([live_clang, *ext_flags, *bird, '-c', str(src_p), '-o', str(o)], o)
-    ext_asm_srcs = [sq_src_dir / 'sq_hooks.S']
+    ext_asm_srcs = [sq_src_dir / 'sq_hooks.S', REPO_ROOT / 'modules/dx-fx/src/dx_fx_hooks.S']
     if plan.get('usb_diag_enabled'):
         ext_asm_srcs.insert(0, ptp_src_dir / 'z8_nf_ptp_trampoline.S')
     for asm_p in ext_asm_srcs:
@@ -1504,6 +1521,11 @@ SECTIONS {
         m1_rom_alloc=0x40D2C408, m1_rom_free=0x40D2C448, m1_rom_arm2dsp=0x40CB6B50,
         z8_faceprio_commit_resume=0x40FF8174, z8_enroll_s2_full_req_stock=0x40FB875C,
     )
+    # dx-fx: each code site takes its stock target and next instruction, the predicate its stock function
+    for _at, _exp, sym, target, nxt in DX_FX_HOOKS:
+        stem = sym.removesuffix('_entry')
+        defs.update({f'{stem}_target': target, f'{stem}_next': nxt})
+    defs.update(dx_fx_pred38_stock=DX_FX_PRED38_STOCK, dx_fx_gate_va=DX_FX_GATE_VA)
     excl = (
         '*filmsim_*.o *v71r7_b1_*.o *v71r7_b2_*.o *v71nf_ext_*.o '
         '*v71nf_fpf2_*.o *v71nf_reid_*.o *v71nf_uxgrid_*.o *v71nf_p0ux_*.o '
@@ -2048,6 +2070,8 @@ SECTIONS {{
         'z8_ipu_snap_trampoline', 'z8_route_b_pre_slot29_hook', 'z8_hook_b1_trampoline', 'z8_hook_l4_copy_trampoline',
         'z8_hook_ipu_is_ready', 'z8_fp_plane3_clut_hook', 'z8_fp_plane3_box_entry',
         'z8_enroll_s2_hook_entry', 'z8_cv_thresh_s1_trampoline', 'z8_cv_thresh_s2_trampoline',
+        # DX-lens FX switch trampolines (only the stock image branches to them)
+        *(sym for _, _, sym, _, _ in DX_FX_HOOKS), 'dx_fx_pred38_entry',
         # RAM-init Menu tables (Setup Ext + Native S&Q + Native Photo f2 + optional Photo LUT)
         'ext_menu_page_lookup', 'v71nf_setup_parent_desc', 'v71nf_ext_child_vector', 'v71nf_ext_child_desc',
         'v71nf_video_parent_desc', 'v71nf_sq_video_child_vector', 'v71nf_sq_video_child_desc',
@@ -2430,10 +2454,15 @@ SECTIONS {
         (0x40FF033C, '327d8052', 'z8_cv_thresh_s1_trampoline', True),
         (0x40FF1194, '1f2d0094', 'z8_cv_thresh_s2_trampoline', True),
         *(BIRD_AF_HOOKS if plan.get('bird_af_enabled') else ()),
+        *[(at, exp, sym, False) for at, exp, sym, _, _ in DX_FX_HOOKS],
     ]:
         if sname != 'live_writer_wrap':
             assert s1_img[at - BASE:at - BASE + 4].hex() == exp_hex, (hex(at), sname)
         s1_img[at - BASE:at - BASE + 4] = enc_branch(at, symbols[sname], link=is_call)
+    # dx-fx: predicate table entry 38 now points to its trampoline
+    slot = DX_FX_PRED38_SLOT - BASE
+    assert bytes(s1_img[slot:slot + 8]) == struct.pack('<Q', DX_FX_PRED38_STOCK), 'dx-fx predicate slot preimage'
+    s1_img[slot:slot + 8] = struct.pack('<Q', symbols['dx_fx_pred38_entry'])
 
     evf_ptr_at = s0_syms['fx_native_display_profile'] + 0x100
     s1_img[evf_ptr_at - BASE:evf_ptr_at - BASE + 8] = struct.pack('<Q', symbols['live_ui_evf_submit'])
@@ -2564,6 +2593,7 @@ SECTIONS {
     if any(main_bytes[guard_lo - BASE:guard_hi - BASE]):
         raise ValueError('NFP Log recording workspace must be zero in final MAIN')
     _verify_bird_layout(bounds, s1_img, main_bytes)
+    _verify_dx_fx_layout(s1_img, main_bytes)
     gen_sq.verify_video_parent(main_bytes, stage0_bytes, plan['compat_nfp_enabled'])
     core2_meta = core2.verify(main_bytes, plan['xm6_dsp_enabled'])
     start = CS_PATHS - BASE

@@ -12,9 +12,15 @@ import unittest
 from pathlib import Path
 
 from core.pipeline.builder import BASE, DX_FX_GATE_VA, DX_FX_HOOKS, DX_FX_PRED38_SLOT, DX_FX_PRED38_STOCK
+from core.pipeline.builder import _verify_dx_fx_layout, required_paths_for_plan
+from core.pipeline.registry import REPO_ROOT, build_plan, load_registry
 
 ROOT = Path(__file__).resolve().parents[1]
 ASM = ROOT / 'modules/dx-fx/src/dx_fx_hooks.S'
+HEADER = ROOT / 'core/include/z8_nf_shared.h'
+# The stock property lookup entry (mov w8, w0) stays stock unless the DX lens simulation is linked.
+PROP_GET_ENTRY = 0x4101553C
+PROP_GET_STOCK = bytes.fromhex('e803002a')
 
 # (site, stock instruction word, trampoline symbol, stock target when the branch is taken, next instruction)
 EXPECTED_HOOKS = (
@@ -280,6 +286,54 @@ class DxFxHooksTests(unittest.TestCase):
                         imm -= 0x80000
                     self.assertEqual(site + imm * 4, target)
         self.assertEqual(struct.unpack_from('<Q', self.stock, DX_FX_PRED38_SLOT - BASE)[0], DX_FX_PRED38_STOCK)
+
+    def test_dx_fx_in_all_profiles(self):
+        for profile in load_registry()['profiles']:
+            with self.subTest(profile=profile):
+                self.assertIn('dx-fx', build_plan(profile=profile)['enabled_modules'])
+
+    def test_required_paths_include_asm(self):
+        self.assertIn(REPO_ROOT / 'modules/dx-fx/src/dx_fx_hooks.S', required_paths_for_plan(build_plan(profile='full')))
+
+    def test_gate_va_matches_header(self):
+        header = HEADER.read_text(encoding='utf-8')
+        m = re.search(r'#define\s+Z8_NF_DXFX_GATE_VA\s+UINT64_C\(0x([0-9A-Fa-f]+)\)', header)
+        self.assertIsNotNone(m, 'Z8_NF_DXFX_GATE_VA is not defined in z8_nf_shared.h')
+        self.assertEqual(int(m[1], 16), DX_FX_GATE_VA)
+
+    def test_verify_rejects_tampering(self):
+        # Synthetic image pair from BASE to the end of the predicate slot, with the stock content at every
+        # checked site.
+        s1 = bytearray(DX_FX_PRED38_SLOT + 8 - BASE)
+        for site, exp, _sym, _target, _nxt in DX_FX_HOOKS:
+            s1[site - BASE:site - BASE + 4] = bytes.fromhex(exp)
+        slot = DX_FX_PRED38_SLOT - BASE
+        s1[slot:slot + 8] = struct.pack('<Q', DX_FX_PRED38_STOCK)
+        s1[PROP_GET_ENTRY - BASE:PROP_GET_ENTRY - BASE + 4] = PROP_GET_STOCK
+        _verify_dx_fx_layout(s1, s1)
+        final = bytearray(s1)
+        final[0x100] ^= 0xFF  # a byte outside the checked sites is free to change
+        _verify_dx_fx_layout(s1, final)
+        for site, _exp, sym, _target, _nxt in DX_FX_HOOKS:
+            for i in range(4):
+                with self.subTest(site=hex(site), byte=i):
+                    final[site - BASE + i] ^= 1
+                    with self.assertRaisesRegex(ValueError, sym):
+                        _verify_dx_fx_layout(s1, final)
+                    final[site - BASE + i] ^= 1
+        for i in range(8):
+            with self.subTest(slot=hex(DX_FX_PRED38_SLOT), byte=i):
+                final[slot + i] ^= 1
+                with self.assertRaisesRegex(ValueError, 'dx_fx_pred38'):
+                    _verify_dx_fx_layout(s1, final)
+                final[slot + i] ^= 1
+        for i in range(4):
+            with self.subTest(site=hex(PROP_GET_ENTRY), byte=i):
+                final[PROP_GET_ENTRY - BASE + i] ^= 1
+                with self.assertRaisesRegex(ValueError, 'property lookup entry 0x4101553c'):
+                    _verify_dx_fx_layout(s1, final)
+                final[PROP_GET_ENTRY - BASE + i] ^= 1
+        _verify_dx_fx_layout(s1, bytes(final))
 
 
 if __name__ == '__main__':
