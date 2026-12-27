@@ -222,6 +222,7 @@ static uint32_t vdc_cfg_crc(const ExtVideoDualCfg *c) {
 }
 
 void ext_vdc_cfg_finalize(ExtVideoDualCfg *c, uint32_t seq) {
+    if (!c) return;
     c->magic          = EXT_VDC_CFG_MAGIC;
     c->version        = EXT_VDC_CFG_VERSION;
     c->bytes          = EXT_VDC_CFG_BYTES;

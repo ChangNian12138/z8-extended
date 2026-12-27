@@ -227,6 +227,21 @@ static void test_fat32_4gb_flag_either_card(void) {
         assert(d.block_start == 0u);
         assert(d.need_4gb_stop == cases[i].expect_flag);
         assert(d.suppress_split == cases[i].expect_flag);
+
+        /* M2 and M3 for both ProRes RAW (5) and N-RAW (6) across all 4 (pri, sec) exFAT combos */
+        const uint32_t raw_types[2] = { 5u, 6u };
+        const uint32_t proxy_modes[2] = { Z8_VDC_PROXY_SECONDARY, Z8_VDC_PROXY_BOTH };
+        const uint32_t expected_modes[2] = { Z8_VDC_M2_PROXY_SUB_ONLY, Z8_VDC_M3_PROXY_BOTH };
+        for (size_t r = 0; r < 2u; ++r) {
+            for (size_t m = 0; m < 2u; ++m) {
+                z8_vdc_decide_session(0u, raw_types[r], &ci, proxy_modes[m],
+                                      Z8_VDC_STD_PRIMARY, &d);
+                assert(d.mode == expected_modes[m]);
+                assert(d.block_start == 0u);
+                assert(d.need_4gb_stop == cases[i].expect_flag);
+                assert(d.suppress_split == cases[i].expect_flag);
+            }
+        }
     }
 }
 
@@ -733,10 +748,13 @@ static void test_engine_m1_std_both_happy_path(void) {
     st.std_video_mode = Z8_VDC_STD_BOTH;
 
     Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, 1u, Z8_VDC_CARD_READY, 1u);
-    uint32_t file_count = 1u;
+    uint32_t file_count = 8u;
     assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 3u, &ci, &file_count) == 1);
     assert(st.session.active == 1u);
     assert(st.session.mode == Z8_VDC_M1_STD_BOTH);
+    assert(st.session.suppress_split == 0u);
+    assert(file_count == 1u); /* M1 unconditionally forces single-segment count */
+    assert(st.session.sec_dcf_type == 5u); /* H.265 10-bit MOV -> DCF type 5 */
     assert(g_mock.dcf_alloc_calls == 1);
     assert(g_mock.stock_prepare_calls == 0);
 
@@ -1464,6 +1482,180 @@ static void test_engine_m2_m3_primary_fat32_raw_4gb_stop(void) {
     }
 }
 
+static void test_engine_m2_m3_primary_exfat_secondary_fat32_4gb(void) {
+    /* Real-world Z8 pairing: Primary exFAT CFexpress + Secondary 32 GB FAT32 SD.
+     * Primary RAW (fd = 100) crossing 4 GiB must NOT trigger 4 GiB stop;
+     * Secondary Proxy (fd = 101) reaching 0xFF000000 MUST trigger single-shot stop. */
+    const uint32_t proxy_modes[2] = { Z8_VDC_PROXY_SECONDARY, Z8_VDC_PROXY_BOTH };
+    const uint32_t expected_smodes[2] = { Z8_VDC_M2_PROXY_SUB_ONLY, Z8_VDC_M3_PROXY_BOTH };
+    const uint32_t raw_types[2] = { 5u, 6u };
+    static uint8_t chunk[4096];
+    fill_pattern(chunk, sizeof(chunk), 0x6Bu);
+
+    for (size_t i = 0; i < 2u; ++i) {
+        mock_reset();
+        g_mock.raw_mode_fds = 1;
+        Z8VideoDualState st;
+        memset(&st, 0, sizeof(st));
+        st.magic = Z8_VDC_MAGIC;
+        st.version = Z8_VDC_VERSION;
+        st.raw_proxy_mode = proxy_modes[i];
+
+        /* Primary is exFAT (1), Secondary is FAT32 (0) */
+        Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, 1u, Z8_VDC_CARD_READY, 0u);
+        uint32_t file_count = 8u;
+        assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, raw_types[i], &ci, &file_count) == 1);
+        assert(st.session.mode == expected_smodes[i]);
+        assert(file_count == 1u);
+        assert(st.session.need_4gb_stop == 1u);
+        assert(st.session.suppress_split == 1u);
+        assert(st.session.sec_dcf_type == 7u);
+
+        int fd_raw = z8_vdc_open_impl(&st, &g_mock_ops, "RAW.NEV", 1u);
+        int fd_proxy = z8_vdc_open_impl(&st, &g_mock_ops, "RAW.MP4", 1u);
+        assert(fd_raw == 100 && fd_proxy == 101);
+
+        /* Primary RAW (fd = 100) seeks & writes well past 4 GiB -> NO stop */
+        uint32_t out_n = 0u;
+        assert(z8_vdc_seek_impl(&st, &g_mock_ops, fd_raw, (int64_t)UINT64_C(0x100000000), 0u) == 0);
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd_raw, chunk, sizeof(chunk), &out_n) == 0);
+        assert(out_n == sizeof(chunk));
+        assert(z8_vdc_seek_impl(&st, &g_mock_ops, fd_raw, (int64_t)UINT64_C(0x180000000), 0u) == 0);
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd_raw, chunk, sizeof(chunk), &out_n) == 0);
+        assert(g_mock.normal_stop_calls == 0);
+        assert(st.session.stop_4gb_triggered == 0u);
+        assert(st.diag_4gb_stops == 0u);
+
+        /* Secondary Proxy (fd = 101) approaches then crosses 0xFF000000 -> single-shot stop */
+        assert(z8_vdc_seek_impl(&st, &g_mock_ops, fd_proxy, (int64_t)UINT64_C(0xFEFFF000), 0u) == 0);
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd_proxy, chunk, 4095u, &out_n) == 0);
+        assert(out_n == 4095u);
+        assert(g_mock.normal_stop_calls == 0);
+        assert(st.session.stop_4gb_triggered == 0u);
+
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd_proxy, chunk, 1u, &out_n) == 0);
+        assert(out_n == 1u);
+        assert(st.session.stop_4gb_triggered == 1u);
+        assert(g_mock.normal_stop_calls == 1);
+        assert(st.diag_4gb_stops == 1u);
+
+        /* Subsequent writes on both streams do not re-trigger */
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd_proxy, chunk, 512u, &out_n) == 0);
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd_raw, chunk, 512u, &out_n) == 0);
+        assert(g_mock.normal_stop_calls == 1);
+        assert(st.diag_4gb_stops == 1u);
+
+        assert(z8_vdc_flush_impl(&st, &g_mock_ops, fd_raw) == 0);
+        assert(z8_vdc_flush_impl(&st, &g_mock_ops, fd_proxy) == 0);
+        assert(z8_vdc_close_impl(&st, &g_mock_ops, fd_raw) == 0);
+        assert(z8_vdc_close_impl(&st, &g_mock_ops, fd_proxy) == 0);
+        z8_vdc_finalize_impl(&st, &g_mock_ops, NULL);
+        assert(g_mock.playback_db_reg_calls == 1);
+    }
+}
+
+static void test_engine_m2_vs_m3_primary_fat32_proxy_4gb(void) {
+    /* Primary=FAT32 + Secondary=exFAT:
+     * - M2: Proxy (fd = 101) writes ONLY to Secondary exFAT -> crossing 4 GiB must NOT stop.
+     * - M3: Proxy (fd = 101) mirrors to Primary FAT32 + Secondary exFAT -> 0xFF000000 MUST stop. */
+    static uint8_t chunk[4096];
+    fill_pattern(chunk, sizeof(chunk), 0x7Cu);
+    uint32_t out_n = 0u;
+
+    /* M2: Proxy on Secondary exFAT crosses 4 GiB without stopping */
+    {
+        mock_reset();
+        g_mock.raw_mode_fds = 1;
+        Z8VideoDualState st;
+        memset(&st, 0, sizeof(st));
+        st.magic = Z8_VDC_MAGIC;
+        st.version = Z8_VDC_VERSION;
+        st.raw_proxy_mode = Z8_VDC_PROXY_SECONDARY;
+
+        Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, 0u, Z8_VDC_CARD_READY, 1u);
+        uint32_t file_count = 8u;
+        assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 6u, &ci, &file_count) == 1);
+        assert(st.session.mode == Z8_VDC_M2_PROXY_SUB_ONLY);
+        assert(st.session.need_4gb_stop == 1u);
+
+        int fd_raw = z8_vdc_open_impl(&st, &g_mock_ops, "RAW.NEV", 1u);
+        int fd_proxy = z8_vdc_open_impl(&st, &g_mock_ops, "RAW.MP4", 1u);
+        assert(fd_raw == 100 && fd_proxy == 101);
+
+        assert(z8_vdc_seek_impl(&st, &g_mock_ops, fd_proxy, (int64_t)UINT64_C(0x100000000), 0u) == 0);
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd_proxy, chunk, sizeof(chunk), &out_n) == 0);
+        assert(out_n == sizeof(chunk));
+        assert(g_mock.normal_stop_calls == 0);
+        assert(st.session.stop_4gb_triggered == 0u);
+        assert(st.diag_4gb_stops == 0u);
+
+        assert(z8_vdc_flush_impl(&st, &g_mock_ops, fd_raw) == 0);
+        assert(z8_vdc_flush_impl(&st, &g_mock_ops, fd_proxy) == 0);
+        assert(z8_vdc_close_impl(&st, &g_mock_ops, fd_raw) == 0);
+        assert(z8_vdc_close_impl(&st, &g_mock_ops, fd_proxy) == 0);
+        z8_vdc_finalize_impl(&st, &g_mock_ops, NULL);
+    }
+
+    /* M3: Proxy mirrors to Primary FAT32 -> crossing 0xFF000000 triggers single-shot stop */
+    {
+        mock_reset();
+        g_mock.raw_mode_fds = 1;
+        Z8VideoDualState st;
+        memset(&st, 0, sizeof(st));
+        st.magic = Z8_VDC_MAGIC;
+        st.version = Z8_VDC_VERSION;
+        st.raw_proxy_mode = Z8_VDC_PROXY_BOTH;
+
+        Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, 0u, Z8_VDC_CARD_READY, 1u);
+        uint32_t file_count = 8u;
+        assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 6u, &ci, &file_count) == 1);
+        assert(st.session.mode == Z8_VDC_M3_PROXY_BOTH);
+        assert(st.session.need_4gb_stop == 1u);
+
+        int fd_raw = z8_vdc_open_impl(&st, &g_mock_ops, "RAW.NEV", 1u);
+        int fd_proxy = z8_vdc_open_impl(&st, &g_mock_ops, "RAW.MP4", 1u);
+        assert(fd_raw == 100 && fd_proxy == 101);
+
+        /* Keep Primary RAW small while Proxy hits 0xFF000000 */
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd_raw, chunk, sizeof(chunk), &out_n) == 0);
+        assert(z8_vdc_seek_impl(&st, &g_mock_ops, fd_proxy, (int64_t)UINT64_C(0xFEFFF000), 0u) == 0);
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd_proxy, chunk, 4095u, &out_n) == 0);
+        assert(g_mock.normal_stop_calls == 0);
+
+        assert(z8_vdc_write_impl(&st, &g_mock_ops, fd_proxy, chunk, 1u, &out_n) == 0);
+        assert(st.session.stop_4gb_triggered == 1u);
+        assert(g_mock.normal_stop_calls == 1);
+        assert(st.diag_4gb_stops == 1u);
+
+        /* Also verify M1 H.264 MP4 maps sec_dcf_type -> 7u */
+        assert(z8_vdc_close_impl(&st, &g_mock_ops, fd_raw) == 0);
+        assert(z8_vdc_close_impl(&st, &g_mock_ops, fd_proxy) == 0);
+        z8_vdc_finalize_impl(&st, &g_mock_ops, NULL);
+    }
+
+    /* M1 H.264 (movie_file_type = 1) maps sec_dcf_type -> 7u; ProRes 422 (4) -> 5u */
+    {
+        mock_reset();
+        Z8VideoDualState st;
+        memset(&st, 0, sizeof(st));
+        st.magic = Z8_VDC_MAGIC;
+        st.version = Z8_VDC_VERSION;
+        st.std_video_mode = Z8_VDC_STD_BOTH;
+        Z8VdcCardInfo ci = make_cards(0u, Z8_VDC_CARD_READY, 1u, Z8_VDC_CARD_READY, 1u);
+        uint32_t file_count = 8u;
+        assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 1u, &ci, &file_count) == 1);
+        assert(file_count == 1u);
+        assert(st.session.sec_dcf_type == 7u);
+        z8_vdc_finalize_impl(&st, &g_mock_ops, NULL);
+
+        file_count = 8u;
+        assert(z8_vdc_prepare_impl(&st, &g_mock_ops, NULL, 4u, &ci, &file_count) == 1);
+        assert(file_count == 1u);
+        assert(st.session.sec_dcf_type == 5u);
+        z8_vdc_finalize_impl(&st, &g_mock_ops, NULL);
+    }
+}
+
 static void test_engine_read_syncs_secondary_offset(void) {
     uint8_t init_data[128], patch1[16], patch2[16], rbuf[24];
     fill_pattern(init_data, sizeof(init_data), 0x10u);
@@ -1854,6 +2046,9 @@ static void test_vdc_cfg_encode_decode_roundtrip(void) {
         assert(clamped.std_video_mode == Z8_VDC_STD_PRIMARY);
         assert(ext_vdc_cfg_valid(&clamped) == 1);
     }
+
+    /* NULL pointer guard in ext_vdc_cfg_finalize */
+    ext_vdc_cfg_finalize(NULL, 1u);
 }
 
 static void test_vdc_cfg_default_and_mirror_sync(void) {
@@ -1923,6 +2118,8 @@ int main(void) {
     test_engine_fat32_4gb_stop_both_orientations();
     test_engine_timelapse_and_stale_state_reset();
     test_engine_m2_m3_primary_fat32_raw_4gb_stop();
+    test_engine_m2_m3_primary_exfat_secondary_fat32_4gb();
+    test_engine_m2_vs_m3_primary_fat32_proxy_4gb();
     test_engine_read_syncs_secondary_offset();
     test_engine_finalize_commit_failure();
     test_engine_state_lock_balance_and_null_ops();

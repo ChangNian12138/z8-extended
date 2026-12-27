@@ -9,6 +9,8 @@
 #include "vdc_engine.h"
 
 #define VDC_DCF_TYPE_PROXY_MP4 UINT32_C(7)
+#define VDC_4GB_FLAG_PRI       (1u << 0) /* Primary RAW stream limited by FAT32 */
+#define VDC_4GB_FLAG_SEC       (1u << 1) /* Target/Secondary stream limited by FAT32 */
 
 #ifndef V71R7_HOST_TEST
 #define VDC_TEXT   __attribute__((section(".video_dual")))
@@ -20,6 +22,17 @@
 
 VDC_TEXT static int vdc_dcf_ok(int rc) {
     return ((uint32_t)rc == Z8_VDC_DCF_OK) ? 1 : 0;
+}
+
+/* Map stock MovieFileType (0..6) -> DCF file type (matches stock C3.11 0x440d16f0 table) */
+VDC_TEXT static uint32_t vdc_map_dcf_type(uint32_t movie_file_type) {
+    if (movie_file_type == 1u) {
+        return 7u; /* H.264 MP4 */
+    }
+    if (movie_file_type == 6u) {
+        return 6u; /* N-RAW NEV */
+    }
+    return 5u; /* H.265 / ProRes 422 HQ / ProRes RAW HQ / fallback MOV */
 }
 
 VDC_TEXT static void vdc_state_lock(const Z8VdcOps *ops) {
@@ -80,7 +93,7 @@ VDC_TEXT static void vdc_reset_session(Z8VdcSessionState *s) {
     s->reserved[0]        = 0u; /* open_seq counter within active session */
     s->reserved[1]        = 0u; /* pri_cur_pos (saturating u32 for M2/M3 RAW 4 GB) */
     s->reserved[2]        = 0u; /* pri_max_pos (saturating u32 for M2/M3 RAW 4 GB) */
-    s->reserved[3]        = 0u;
+    s->reserved[3]        = 0u; /* per-stream 4 GiB FAT32 flags (VDC_4GB_FLAG_PRI/SEC) */
 }
 
 VDC_TEXT static int vdc_is_passthrough(const Z8VideoDualState *st) {
@@ -102,7 +115,8 @@ VDC_TEXT static int vdc_is_target_fd(const Z8VideoDualState *st, int fd) {
 }
 
 VDC_TEXT static int vdc_track_primary_4gb(const Z8VideoDualState *st) {
-    if (!st || !st->session.active || st->session.need_4gb_stop == 0u) {
+    if (!st || !st->session.active ||
+        (st->session.reserved[3] & VDC_4GB_FLAG_PRI) == 0u) {
         return 0;
     }
     return (st->session.mode == (uint32_t)Z8_VDC_M2_PROXY_SUB_ONLY ||
@@ -125,10 +139,11 @@ VDC_TEXT static uint64_t vdc_apply_seek_offset(uint64_t base, int64_t off) {
 
 VDC_TEXT static void vdc_maybe_trigger_4gb_stop_pos(Z8VideoDualState *st,
                                            const Z8VdcOps *ops,
+                                           uint32_t stream_need_4gb,
                                            uint64_t max_pos) {
     int should_trigger = 0;
     vdc_state_lock(ops);
-    if (z8_vdc_should_trigger_4gb_stop(st->session.need_4gb_stop,
+    if (z8_vdc_should_trigger_4gb_stop(stream_need_4gb,
                                        st->session.stop_4gb_triggered,
                                        max_pos)) {
         st->session.stop_4gb_triggered = 1u;
@@ -142,7 +157,8 @@ VDC_TEXT static void vdc_maybe_trigger_4gb_stop_pos(Z8VideoDualState *st,
 }
 
 VDC_TEXT static void vdc_maybe_trigger_4gb_stop(Z8VideoDualState *st, const Z8VdcOps *ops) {
-    vdc_maybe_trigger_4gb_stop_pos(st, ops, st->session.sec_max_pos);
+    uint32_t sec_need = ((st->session.reserved[3] & VDC_4GB_FLAG_SEC) != 0u) ? 1u : 0u;
+    vdc_maybe_trigger_4gb_stop_pos(st, ops, sec_need, st->session.sec_max_pos);
 }
 
 VDC_TEXT static int vdc_write_secondary(Z8VideoDualState *st,
@@ -344,8 +360,10 @@ VDC_TEXT int z8_vdc_prepare_impl(Z8VideoDualState *st,
         return 1;
     }
 
-    /* M1 / M2 / M3: suppress stock 8-segment split when either card is FAT32 */
-    if (dec.suppress_split != 0u && io_file_count != NULL) {
+    /* M1 always uses single-segment allocation (ctrl_file_count = 1);
+     * M2 / M3 also suppress stock 8-segment split when either card is FAT32. */
+    if ((dec.mode == (uint32_t)Z8_VDC_M1_STD_BOTH || dec.suppress_split != 0u) &&
+        io_file_count != NULL) {
         *io_file_count = 1u;
     }
 
@@ -370,8 +388,30 @@ VDC_TEXT int z8_vdc_prepare_impl(Z8VideoDualState *st,
         return 0;
     }
 
-    if (dec.suppress_split != 0u && io_file_count != NULL) {
+    if ((dec.mode == (uint32_t)Z8_VDC_M1_STD_BOTH || dec.suppress_split != 0u) &&
+        io_file_count != NULL) {
         *io_file_count = 1u;
+    }
+
+    uint32_t stream_4gb_flags = 0u;
+    if (card_info != NULL) {
+        uint32_t pri_fat32 = (card_info->slot[dec.primary_slot].is_exfat == 0u) ? 1u : 0u;
+        uint32_t sec_fat32 = (card_info->slot[dec.secondary_slot].is_exfat == 0u) ? 1u : 0u;
+        if ((dec.mode == (uint32_t)Z8_VDC_M2_PROXY_SUB_ONLY ||
+             dec.mode == (uint32_t)Z8_VDC_M3_PROXY_BOTH) &&
+            pri_fat32 != 0u) {
+            stream_4gb_flags |= VDC_4GB_FLAG_PRI;
+        }
+        if (dec.mode == (uint32_t)Z8_VDC_M2_PROXY_SUB_ONLY) {
+            if (sec_fat32 != 0u) {
+                stream_4gb_flags |= VDC_4GB_FLAG_SEC;
+            }
+        } else if (dec.mode == (uint32_t)Z8_VDC_M1_STD_BOTH ||
+                   dec.mode == (uint32_t)Z8_VDC_M3_PROXY_BOTH) {
+            if (pri_fat32 != 0u || sec_fat32 != 0u) {
+                stream_4gb_flags |= VDC_4GB_FLAG_SEC;
+            }
+        }
     }
 
     st->session.active          = 1u;
@@ -383,9 +423,10 @@ VDC_TEXT int z8_vdc_prepare_impl(Z8VideoDualState *st,
     st->session.suppress_split  = dec.suppress_split;
     st->session.sec_dcf_id      = sec_id;
     st->session.sec_dcf_type    = (dec.mode == (uint32_t)Z8_VDC_M1_STD_BOTH)
-                                      ? movie_file_type
+                                      ? vdc_map_dcf_type(movie_file_type)
                                       : VDC_DCF_TYPE_PROXY_MP4;
     st->session.sec_dcf_handle  = (uintptr_t)sec_handle;
+    st->session.reserved[3]     = stream_4gb_flags;
     if (dec.mode == (uint32_t)Z8_VDC_M2_PROXY_SUB_ONLY ||
         dec.mode == (uint32_t)Z8_VDC_M3_PROXY_BOTH) {
         st->session.target_fd = (uint32_t)Z8_VDC_FD_RAW_PROXY;
@@ -880,8 +921,9 @@ VDC_TEXT int z8_vdc_write_impl(Z8VideoDualState *st,
                 st->session.reserved[2] = st->session.reserved[1];
             }
             uint64_t tracked_max = (uint64_t)st->session.reserved[2];
+            uint32_t pri_need = ((st->session.reserved[3] & VDC_4GB_FLAG_PRI) != 0u) ? 1u : 0u;
             vdc_state_unlock(ops);
-            vdc_maybe_trigger_4gb_stop_pos(st, ops, tracked_max);
+            vdc_maybe_trigger_4gb_stop_pos(st, ops, pri_need, tracked_max);
         }
         return rc;
     }
@@ -1116,17 +1158,6 @@ VDC_TEXT int z8_vdc_flush_impl(Z8VideoDualState *st,
 #define VDC_PLAYBACK_DB_OK         UINT32_C(0x04250080)
 #define VDC_DCF_CREATE_MOVIE_MODE  5u
 #define VDC_STOP_EVENT_NORMAL      UINT32_C(0x4000)
-
-/* Stock C3.11 0x440d16f0 table mapping MovieFileType (0..6) -> DCF file type */
-VDC_RODATA static const uint32_t k_vdc_dcf_type_tbl[7] = {
-    5u, /* 0: fallback MOV */
-    7u, /* 1: H.264 MP4 */
-    5u, /* 2: H.265 8-bit MOV */
-    5u, /* 3: H.265 10-bit MOV */
-    5u, /* 4: ProRes 422 HQ MOV */
-    5u, /* 5: ProRes RAW HQ MOV */
-    6u  /* 6: N-RAW NEV */
-};
 
 VDC_RODATA static const char k_vdc_m4_placeholder_path[16] = "NULL_PROXY.MP4";
 
@@ -1463,7 +1494,7 @@ VDC_TEXT static int bm_dcf_dual_allocate(uint32_t primary_slot,
     vdc_zero_bytes(&res, (uint32_t)sizeof(res));
 
     pack_fn_t pack_id = (pack_fn_t)(uintptr_t)VDC_ROM_DCF_PACK_ID;
-    uint32_t dcf_type = k_vdc_dcf_type_tbl[movie_file_type];
+    uint32_t dcf_type = vdc_map_dcf_type(movie_file_type);
 
     if (mode == (uint32_t)Z8_VDC_M1_STD_BOTH) {
         spec.count = 1u;
@@ -1714,8 +1745,7 @@ VDC_TEXT int z8_vdc_bm_prepare(void *prep_arg) {
     /* Caller at 0x4071f8d4 re-reads movie_cfg+0xc8 for standard movie segment count */
     if (ok != 0 && movie_cfg != NULL &&
         st->session.active != 0u &&
-        st->session.mode == (uint32_t)Z8_VDC_M1_STD_BOTH &&
-        st->session.suppress_split != 0u) {
+        st->session.mode == (uint32_t)Z8_VDC_M1_STD_BOTH) {
         *(uint32_t *)(movie_cfg + 0xc8) = 1u;
     }
     return ok;
