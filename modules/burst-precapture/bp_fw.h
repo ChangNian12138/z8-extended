@@ -59,6 +59,10 @@
 #define fw_submit       FW(uint32_t (*)(uint64_t), 0x40D16950)
 #define fw_aborted      FW(uint32_t (*)(uint64_t), 0x40EA6A2C)
 #define fw_engine_event FW(void (*)(uint64_t, uint32_t), 0x40C00348)
+/* Event flags: wait for any bit of the mask and take it; the second one gives up after `ms` (0). */
+#define fw_wait         FW(uint32_t (*)(uint64_t, uint32_t, volatile uint32_t *), 0x40D2BD34)
+#define fw_wait_ms      FW(uint32_t (*)(uint64_t, uint32_t, volatile uint32_t *, uint32_t), 0x40D2BDAC)
+#define ENGINE_FLAG     0x38u               /* the event flag in the engine */
 enum { CTX_ENGINE = 0x08, CTX_ABORT = 0x10, CTX_RECORD = 0x18, RECORD_PHOTO = 0x790, JOB_NODE = 0x10, NODE_NEXT = 0x08 };
 
 /* ---- shooting display, sound, buttons ---- */
@@ -95,7 +99,7 @@ typedef struct {
     uint32_t waiting;           /* photos may be waiting for a wake-up */
     uint32_t n_keep, n_drop, n_unknown, n_wake;
     uint32_t tail;              /* photos of the last session may still be submitted */
-    uint32_t reserved;
+    uint32_t awake;             /* the task of `engine` runs, or sleeps with a time limit */
     uint64_t t_screen;          /* a half-press waits for the shooting screen: last seen without it */
     uint64_t t_half;            /* that half-press */
     uint32_t reserved2[2];

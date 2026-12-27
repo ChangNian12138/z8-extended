@@ -3,7 +3,7 @@
  * What the camera shows, sounds and allows while CL or CH buffers.
  *
  * Derived from Born2Ski/NikonFirmwarePatch photo-tools v18.3 (z8nvme/nvme.c,
- * GPL-3.0), changed for this module on 2026-12-25 and 2026-12-26.  Before the
+ * GPL-3.0), changed for this module on 2026-12-25 to 2026-12-27.  Before the
  * first full press a session looks like the pre-capture of the C modes: no
  * shutter sound, no release indicator, the PRE icon.
  */

@@ -5,7 +5,7 @@
  *
  * The burst from the half-press (shutter lines, release check, GUI tick) is
  * derived from Born2Ski/NikonFirmwarePatch photo-tools v18.3 (z8nvme/nvme.c,
- * GPL-3.0), changed for this module on 2026-12-25 and 2026-12-26.  There a photo
+ * GPL-3.0), changed for this module on 2026-12-25 to 2026-12-27.  There a photo
  * goes through the whole image processing and is dropped when its file is about
  * to be written, so the buffer drains during a long half-press.  Here the
  * decision comes before the image processing:
@@ -16,16 +16,26 @@
  *            the file number stays used), hold = "not ready yet"
  *   repost   the stock engine asks a stage that is not ready again at once;
  *            while nothing but held photos waits it sleeps until the next
- *            tick, shutter edge or photo
+ *            shutter edge or photo, TICK_MS at most
+ *
+ * The GUI tick alone must not keep a session going: the GUI task can wait for the
+ * still pipeline (a key that opens the playback or the menu right after the
+ * release), and then the ticks stop.  So the engine's task looks after the session
+ * as well.
  */
 #include "bp_fw.h"
 
-#define RELEASE_CHECK   BP_MS(150)     /* the contact follows a real release by 42..110 ms */
+#define RELEASE_CHECK   (int64_t)BP_MS(150)    /* the contact follows a real release by 42..110 ms */
 #define TICK_MS         50u
-#define SCREEN_BACK     BP_MS(400)      /* the live view has to run again */
-#define SCREEN_WAIT     BP_MS(1000)    /* for a review or an unknown view that stays */
-#define TICK_LOST       BP_MS(2000)
-#define TAIL            BP_MS(2000)    /* photos under way when the session ends */
+#define SCREEN_BACK     (int64_t)BP_MS(400)    /* the live view has to run again */
+#define SCREEN_WAIT     (int64_t)BP_MS(1000)    /* for a review or an unknown view that stays */
+#define TICK_LOST       (int64_t)BP_MS(2000)
+#define TAIL            (int64_t)BP_MS(2000)    /* photos under way when the session ends */
+#define CLOCK_SLACK     (int64_t)BP_MS(1000)    /* further back than this, the counter has started again */
+
+/* `then` can be a little later than `now`: another core may have written it since
+ * this one read the counter. */
+static int64_t since(uint64_t now, uint64_t then) { return (int64_t)(now - then); }
 
 extern void bp_tick_entry(void);
 #define STAGE_EVENT     1u              /* engine event: look at the waiting photos of lane 0 */
@@ -45,10 +55,18 @@ static int marked(uint32_t state) { return (state & 0xFFFF0000u) == BP_MAGIC; }
  * while it is active, and the counter has not started again since. */
 static int ours(uint64_t now)
 {
-    return (R32(CSC_FULL) & 1u) && now >= S->t_start && now >= S->t_tick;
+    return (R32(CSC_FULL) & 1u) && since(now, S->t_start) > -CLOCK_SLACK && since(now, S->t_tick) > -CLOCK_SLACK;
 }
 
 static int live(uint64_t now) { return marked(S->state) && ours(now); }
+
+/* The last photos of a session are still on their way. */
+static int trailing(uint64_t now)
+{
+    int64_t gone = since(now, S->t_end);
+
+    return gone > -CLOCK_SLACK && gone < TAIL;
+}
 
 static int timer(void)
 {
@@ -105,7 +123,7 @@ void bp_line(uint64_t pin, uint64_t level)
     }
     now = now_ticks();
     if (!ours(now)) { fw_line(pin, level); return; }
-    if (now - S->t_tick > TICK_LOST) {
+    if (since(now, S->t_tick) > TICK_LOST) {
         stop(state, now);
         if (level) S->tail = 0;
         fw_line(pin, level);
@@ -133,11 +151,12 @@ static void start(void)
     pre = bp_pre_ms(&exposure);
     if (!pre || !swap(&S->state, state, BP_STARTING)) return;
     now = now_ticks();
-    if (S->t_start > now || S->t_end > now) {           /* the counter has started again */
+    if (since(now, S->t_start) < -CLOCK_SLACK || since(now, S->t_end) < -CLOCK_SLACK) {           /* the counter has started again */
         for (uint32_t k = 0; k < BP_STAMPS; k++) STAMPS->at[k].key = 0;
         S->presses.open = 0;
         S->presses.count = 0;
         S->waiting = 0;
+        S->held = 0;
     }
     S->pre_ms = pre;
     S->exposure_ms = exposure;
@@ -145,7 +164,6 @@ static void start(void)
     S->t_end = 0;
     S->tail = 0;
     S->pressed = 0;
-    S->held = 0;
     bp_release(&S->presses, now);                      /* a window left open by a stop */
     if (!timer()) { S->state = 0; return; }             /* without the tick nothing would end the session */
     BP_BARRIER();
@@ -184,13 +202,13 @@ static void from_screen(uint64_t now)
 {
     int on;
 
-    if (marked(S->state) || now < S->t_screen || !(R32(LINES) >> 4 & 1u) || !(R32(CSC_HALF) & 1u) || (R32(CSC_FULL) & 1u)) {
+    if (marked(S->state) || since(now, S->t_screen) < -CLOCK_SLACK || !(R32(LINES) >> 4 & 1u) || !(R32(CSC_HALF) & 1u) || (R32(CSC_FULL) & 1u)) {
         S->t_screen = 0;
         return;
     }
     on = screen();
-    if (bp_too_early() || on == SCREEN_AWAY || (on == SCREEN_CHANGES && now - S->t_half < SCREEN_WAIT)) S->t_screen = now;
-    else if (now - S->t_screen >= SCREEN_BACK) {
+    if (bp_too_early() || on == SCREEN_AWAY || (on == SCREEN_CHANGES && since(now, S->t_half) < SCREEN_WAIT)) S->t_screen = now;
+    else if (since(now, S->t_screen) >= SCREEN_BACK) {
         S->t_screen = 0;
         start();
         return;
@@ -198,28 +216,33 @@ static void from_screen(uint64_t now)
     timer();
 }
 
+/* Of a live session, from the GUI, the capture state control or the engine. */
+static void look_after(uint64_t now)
+{
+    uint32_t state = S->state;
+
+    S->t_tick = now;
+    if (state == BP_ACTIVE && !(R32(LINES) >> 4 & 1u)) {
+        S->t_release = now;                             /* let go of while the session was starting */
+        swap(&S->state, state, BP_RELEASING);
+    } else if (state == BP_RELEASING && since(now, S->t_release) >= RELEASE_CHECK
+            && !(R32(CONTACTS) >> 31 & 1u) && swap(&S->state, state, 0)) {
+        ended(now);
+        fw_line(PIN_FULL, 0);
+        fw_line(PIN_HALF, 0);
+    }
+}
+
 static void step(void)
 {
-    uint32_t state = S->state, exposure;
+    uint32_t exposure;
     uint64_t now = now_ticks();
 
     if (live(now)) {
-        S->t_tick = now;
         exposure = bp_exposure_ms();
         if (exposure) S->exposure_ms = exposure;       /* the light has changed */
-        if (state == BP_ACTIVE && !(R32(LINES) >> 4 & 1u)) {
-            S->t_release = now;                         /* let go of while the session was starting */
-            swap(&S->state, state, BP_RELEASING);
-        } else if (state == BP_RELEASING && now - S->t_release >= RELEASE_CHECK
-                && !(R32(CONTACTS) >> 31 & 1u) && swap(&S->state, state, 0)) {
-            ended(now);
-            fw_line(PIN_FULL, 0);
-            fw_line(PIN_HALF, 0);
-        }
+        look_after(now);
         wake();
-        timer();
-    } else if (S->t_end && now >= S->t_end && now - S->t_end < TAIL) {
-        wake();                                         /* the last photos of the session */
         timer();
     }
     if (S->t_screen) from_screen(now);
@@ -261,10 +284,10 @@ static uint32_t key_of(uint64_t ctx)
 uint32_t bp_submit(uint64_t job)
 {
     if (S->t_start) {                                   /* no session since power-on: stock */
-        uint64_t now = now_ticks(), end = S->t_end;
+        uint64_t now = now_ticks();
         uint32_t key = key_of(R64(job));
 
-        if (live(now) || (S->tail && now >= end && now - end < TAIL)) bp_stamp_put(STAMPS, key, now - BP_EXPOSURE);
+        if (live(now) || (S->tail && trailing(now))) bp_stamp_put(STAMPS, key, now - BP_EXPOSURE);
         else bp_stamp_drop(STAMPS, key);
     }
     return fw_submit(job);
@@ -284,7 +307,7 @@ uint32_t bp_gate(uint64_t ctx)
     r = fw_aborted(ctx);
     if (!(r & 1u)) {
         /* A photo of an earlier session cannot get a press any more. */
-        int may = live(now) && now - S->t_tick < TICK_LOST && t + BP_EXPOSURE >= S->t_start;
+        int may = live(now) && since(now, S->t_tick) < TICK_LOST && t + BP_EXPOSURE >= S->t_start;
 
         switch (bp_verdict(&S->presses, t, BP_MS(S->exposure_ms), now, BP_MS(S->pre_ms), may)) {
         case BP_HOLD:
@@ -318,9 +341,38 @@ void bp_repost(uint64_t engine, uint32_t event, uint64_t node, uint64_t list)
     if (held && S->engine == engine && R64(list + NODE_NEXT) == node && key_of(R64(node - JOB_NODE)) == held) {
         uint64_t now = now_ticks();
 
-        if (live(now) && now - S->t_tick < TICK_LOST) return;
+        BP_BARRIER();                                   /* pairs with bp_wait() */
+        if (S->awake && live(now) && since(now, S->t_tick) < TICK_LOST) return;
     }
     fw_engine_event(engine, event);
+}
+
+/* The wait at the top of the engine's task (the other tasks that share this loop
+ * pass through).  During a session, and with a photo held, it ends after TICK_MS
+ * and lane 0 is looked at again.  `awake` tells bp_repost(), which may run in a
+ * worker, that the engine comes back by itself. */
+uint32_t bp_wait(uint64_t flag, uint32_t mask, volatile uint32_t *events)
+{
+    uint64_t engine = flag - ENGINE_FLAG, now;
+    uint32_t r;
+
+    if (!S->t_start) return fw_wait(flag, mask, events);
+    if (S->engine == engine) {
+        S->awake = 0;
+        BP_BARRIER();                                   /* pairs with bp_repost() */
+        if (S->held || live(now_ticks())) {
+            S->awake = 1;
+            if (!(fw_wait_ms(flag, mask, events, TICK_MS) & 1u)) *events = 0;
+            S->held = 0;                                /* the gate sets it again */
+            *events |= STAGE_EVENT;
+            now = now_ticks();
+            if (live(now)) look_after(now);
+            return 1;
+        }
+    }
+    r = fw_wait(flag, mask, events);
+    if (S->engine == engine) S->awake = 1;
+    return r;
 }
 
 /* 0 = no session, 1 = buffering, 2 = the full press is held. */

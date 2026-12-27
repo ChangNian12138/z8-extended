@@ -18,6 +18,7 @@ from unicorn import arm64_const as A
 BASE = 0x40160000
 STOP, FINISHED = 0x30000000, 0x30000800
 STACK, ENGINE, TABLE, JOBS = 0x20100000, 0x21000000, 0x21010000, 0xA50000000
+TASK, WAIT, WAIT_MS = 0x20108000, 0x40D2BD34, 0x40D2BDAC     # the engine's stack; its two ways to sleep
 STATE, STAMPS, CTRL = 0xA1171D080, 0xA1171D3A0, 0xA1171B090
 LINES, CONTACTS, CSC_FULL, CSC_HALF = 0x0D15100C, 0xA0320169C, 0xA03BD0560, 0xA03BD055C
 TIMER = 0xA032B4860 + 0x2E * 32
@@ -28,6 +29,8 @@ HALF, FULL = 0x3B, 0x3C
 MS = 24000                                              # cntvct ticks
 D3 = {1: 300, 2: 500, 3: 1000}
 JOB_SIZE, JOB_COUNT = 0x4000, 200                       # a job's memory is used again, as in the camera
+
+SAVED = [A.UC_ARM64_REG_X18, *range(A.UC_ARM64_REG_X19, A.UC_ARM64_REG_X28 + 1), A.UC_ARM64_REG_X29, A.UC_ARM64_REG_LR, A.UC_ARM64_REG_SP]
 
 
 class Camera:
@@ -43,6 +46,8 @@ class Camera:
         cpu.mem_map(BASE, (len(main) + 4095) & ~4095)
         cpu.mem_write(BASE, main)
         cpu.mem_map(STACK - 0x10000, 0x20000)
+        cpu.hook_add(UC_HOOK_CODE, self.sleeps, None, WAIT, WAIT)
+        cpu.hook_add(UC_HOOK_CODE, self.sleeps, None, WAIT_MS, WAIT_MS)
         cpu.mem_map(STOP, 4096)
         cpu.hook_add(UC_HOOK_MEM_UNMAPPED, self.unmapped)
         cpu.reg_write(A.UC_ARM64_REG_CPACR_EL1, 3 << 20)
@@ -61,6 +66,7 @@ class Camera:
                 cpu.hook_add(UC_HOOK_CODE, self.clock, w & 31, lo + at, lo + at)
         for at, call in {
             0x40D2C674: lambda *a: 0, 0x40D2C660: lambda *a: 0,              # mutex
+            0x40D2D654: lambda *a: 0,                                        # 2 ms at the end of a round
             0x40D2BC8C: self.set_event, 0x403D7084: self.start_timer, 0x40FD9350: self.line,
             0x41012C84: lambda *a: (self.settings_hook or self.setting)(*a), 0x41012D68: self.block, 0x40D17514: self.queue_stage, FINISHED: self.finished,
             0x40D162B0: lambda *a: 1, 0x40D15E2C: lambda *a: 1,              # hardware units are free
@@ -71,6 +77,8 @@ class Camera:
         self.write(ENGINE, bytes(0x600))
         for at in [*range(0x58, 0x58 + 11 * 24, 24), *range(0x160, 0x160 + 11 * 24, 24), *range(0x370, 0x370 + 12 * 24, 24)]:
             self.call(0x40C7A888, ENGINE + at)
+        self.write(ENGINE + 0x48, struct.pack('<QI', 0x40D16808, 0x070007FF))    # its event handler and mask
+        self.asleep = self.limit = None                 # the registers of the sleeping task; when it wakes by itself
         self.write(TABLE, bytes(0x1000) + struct.pack('<20Q', 1, 0, 0, 0, 0, 0, 0, 0, 0, 1,
                                                       1, 0, 0, 0, 0x40EA97C4, 0, 0, 0, 0, 0))
         self.write(TABLE, struct.pack('<2Q', TABLE + 0x1000, TABLE + 0x1050))
@@ -206,17 +214,47 @@ class Camera:
             self.write(TIMER, b'\0')
             self.call(self.sym['bp_tick_entry'])
 
+    def sleeps(self, cpu, pc, size, _):
+        flag, mask, to, ms = (cpu.reg_read(A.UC_ARM64_REG_X0 + k) for k in range(4))
+        assert flag == ENGINE + 0x38 and mask & 0xFFFFFFFF == 0x070007FF
+        self.limit = self.time + (ms & 0xFFFFFFFF) * MS if pc == WAIT_MS else None
+        self.asleep = {reg: cpu.reg_read(reg) for reg in SAVED}, to
+        cpu.reg_write(A.UC_ARM64_REG_PC, STOP)
+
+    def engine_task(self):
+        """The stock task of the engine from one sleep to the next."""
+        cpu = self.cpu
+        if self.asleep:
+            registers, to = self.asleep
+            for reg, value in registers.items():
+                cpu.reg_write(reg, value)
+            self.write(to, struct.pack('<I', 1 if self.events else 0))
+            cpu.reg_write(A.UC_ARM64_REG_X0, 1 if self.events or self.limit is None else 0)
+            for k in range(1, 18):
+                cpu.reg_write(A.UC_ARM64_REG_X0 + k, 0xDEAD0000 + k)
+            self.events = 0
+            at = registers[A.UC_ARM64_REG_LR]
+        else:
+            cpu.reg_write(A.UC_ARM64_REG_X0, ENGINE)
+            cpu.reg_write(A.UC_ARM64_REG_X18, 0x1818)
+            cpu.reg_write(A.UC_ARM64_REG_SP, TASK)
+            at = 0x40C00308
+        self.asleep = None
+        cpu.emu_start(at, STOP, count=3000000)
+        assert self.asleep and cpu.reg_read(A.UC_ARM64_REG_X18) == 0x1818
+
     def engine(self):
         """The engine and its workers until they sleep.  Returns the rounds it took."""
         rounds = 0
-        while self.events or self.work:
+        if not self.asleep:
+            self.engine_task()
+        while self.work or self.events or (self.limit is not None and self.time >= self.limit):
             if self.work:                               # a worker has done the steps of a stage
                 item = self.work.pop(0)
                 done, job, code = (*struct.unpack('<Q16xQ', self.cpu.mem_read(item + 0x18, 32)), self.peek(item + 0x3C))
                 self.call(done, code, job)
             else:
-                self.events = 0
-                self.call(0x40D16D30, ENGINE, 0)
+                self.engine_task()
             rounds += 1
             assert rounds < 50, 'the engine spins'
         return rounds
@@ -273,7 +311,7 @@ def long_and_short(build, seconds, d3, speed, kind):
     everything, want, most, rounds = half_press(cam, seconds, [])
     assert not want and set(cam.dropped) == everything and not cam.developed and not cam.registered
     assert most <= pre / cam.frame + 2 and most <= 17, most
-    assert rounds < 5 * len(everything) + 25 * seconds, 'the engine is asked too often'
+    assert rounds < 5 * len(everything) + 45 * seconds, 'the engine is asked too often'
     assert cam.lines[-2:] == [(FULL, 0), (HALF, 0)], cam.lines
     assert not cam.timer, 'the tick outlives the session'
     print(f'{name}: {pre} ms are kept; {len(everything)} photos of a half-press dropped before the image processing, '
@@ -348,6 +386,61 @@ def contact(build):
     run(cam, 3000)
     assert cam.lines == [(HALF, 1), (HALF, 0), (FULL, 1), (FULL, 0), (HALF, 0)] and not cam.timer, cam.lines
     print('a release without its edge, or with a late contact, ends the session')
+
+
+def gui_waits(build):
+    """The GUI task waits for the still pipeline, so there are no ticks: the engine alone has to
+    let the photos go, or both wait for ever."""
+    for held in (True, False):                          # from the release on; from the first photo on
+        cam = Camera(build, 2)
+        cam.half_line(1)
+        first = cam.time
+        for n in range(60):
+            cam.time = first + (80 + n * cam.frame) * MS
+            if held: cam.tick()
+            if n < 40:
+                cam.shoot(n, n)
+            cam.engine()
+            if n == 39 and held:
+                assert len(cam.registered) > 5
+                cam.half_line(0)
+                cam.time += 1 * MS
+            held = held and n < 39
+        cam.half_line(0)
+        for _ in range(12):
+            cam.time += 25 * MS
+            cam.engine()
+        assert cam.dropped == list(range(40)) and not cam.registered, (len(cam.dropped), len(cam.registered))
+        assert not cam.peek(STATE) >> 16 == 0x4250 and cam.peek(CSC_FULL) == 0, 'the session goes on'
+        assert cam.limit is None, 'the engine still looks for photos'
+        run(cam, 3000)
+        # the next session is an ordinary one
+        cam.dropped.clear()
+        _, want, _, _ = half_press(cam, 5, [(3000, 3500)], first=100)
+        assert cam.developed == sorted(want) and want and not cam.registered
+    print('no GUI ticks: the engine drops the photos and ends the session by itself')
+
+
+def cores(build):
+    """Another core writes the times of the session between a reading of the counter and its use:
+    they are a little later than `now`, and the photo still belongs to the session."""
+    for field, over in ((0x10, False), (0x20, True)):   # t_tick, t_end
+        cam = Camera(build, 2)
+        cam.half_line(1)
+        run(cam, 500)
+        if over:
+            cam.half_line(0)
+            run(cam, 250)
+            assert cam.peek(CSC_FULL) == 0
+        cam.write(STATE + field, struct.pack('<Q', (cam.time >> 4) + 300))
+        cam.shoot(0, 0)
+        cam.engine()
+        cam.half_line(0)
+        for _ in range(30):
+            run(cam, 50)
+            cam.engine()
+        assert cam.dropped == [0] and not cam.developed, 'a photo of the half-press is kept'
+    print('times written by another core: the photo stays with its session')
 
 
 def shutter(build):
@@ -507,7 +600,7 @@ def surface(build):
 
 
 def check(build, seconds):
-    for part in (contact, shutter, screens, power_on, one_start, picture, surface):
+    for part in (contact, gui_waits, cores, shutter, screens, power_on, one_start, picture, surface):
         part(build)
     for d3 in D3:
         long_and_short(build, seconds if d3 == 2 else 60, d3, 20, 1)

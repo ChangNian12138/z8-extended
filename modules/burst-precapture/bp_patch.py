@@ -16,6 +16,7 @@ CALLS = (
     (0x40EA97D0, 0x40EA6A2C, 'bp_gate_entry',       True),    # still pipeline: abort check in front of the development
     (0x40E9CCF4, 0x40D16950, 'bp_submit_entry',     True),    # still pipeline: submit
     (0x40D16CD4, 0x40C00348, 'bp_repost_entry',     True),    # still pipeline: a stage was not ready
+    (0x40C00328, 0x40D2BD34, 'bp_wait_entry',       True),    # still pipeline: the engine's task waits for events
     (0x40F6D074, 0x40F9B780, 'bp_dark_entry',       True),    # release indicator of a photo
     (0x403EC2DC, 0x40FBA274, 'bp_icon_entry',       True),    # PRE icon
     (0x40FD3A0C, 0x40FDE5EC, 'bp_area_entry',       True),    # AF-area hand-off

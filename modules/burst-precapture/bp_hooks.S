@@ -74,6 +74,8 @@
         CALL bp_repost
         ret
 
+        THUNK bp_wait_entry, bp_wait
+
 /* The capture state control's event handler, x0 = event. */
         ENTRY bp_event_entry
         SAVE
