@@ -245,7 +245,10 @@ echo "[5/9] Host ASan+UBSan: modules/filmsim-hdf HDA1 Async Burst & Fault-Inject
 "$TMPDIR_TESTS/test_hdf_async_burst"
 
 echo "[6/9] Host ASan+UBSan: modules/ai-af + modules/face-priority + core/runtime/ext_menu (C 4.71)"
-# No V71R7_HOST_TEST here: the test also calls format_row(), which the UI controller defines.
+# No V71R7_HOST_TEST here: the test includes ext_menu_ui.c and calls format_row(), which the UI
+# controller defines. The .menu_render render code is compiled with it; nothing calls it, so
+# "${GC_LD_FLAGS[@]}" (--gc-sections) drops it together with its ROM_* references. Add a stub to
+# test_ext_help_host.c when .menu_render code gains a new external reference and the test reaches it.
 "$CC" "${ASAN_FLAGS[@]}" ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"} "${GC_LD_FLAGS[@]}" \
   -I"$ROOT/core/include" \
   -I"$ROOT/core/display/include" \

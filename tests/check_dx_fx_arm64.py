@@ -234,15 +234,15 @@ def check(main_path, elf_path, stage1_path, sim):
         report(word == PROP_GET_STOCK, f'property lookup entry {PROP_GET_ENTRY:#x} = {word.hex()},'
                                        f' expected {PROP_GET_STOCK.hex()}')
 
-    # dx-fx used to sit in reserve_slot_d (design D20). The slot must hold what Stage 1 put there,
-    # and no dx_fx or dxfx symbol may lie inside it.
+    # dx-fx does not sit in reserve_slot_d, so this range must equal the Stage 1 image there, and no
+    # dx_fx or dxfx symbol may lie inside it.
     if not stage1_path.is_file():
         report(False, f'Stage 1 image not found: {stage1_path}')
     else:
         stage1 = stage1_path.read_bytes()
         lo, hi = SLOT_D[0] - BASE, SLOT_D[1] - BASE
         stray = sorted((a, n) for n, hits in symbols.items() for a, kind in hits
-                       if (n.startswith('dx_fx') or 'dxfx' in n) and SLOT_D[0] <= a < SLOT_D[1])
+                       if ('dx_fx' in n or 'dxfx' in n) and SLOT_D[0] <= a < SLOT_D[1])
         report(main[lo:hi] == stage1[lo:hi] and not stray,
                f'reserve_slot_d {SLOT_D[0]:#x}..{SLOT_D[1]:#x} in main.main equals the Stage 1 image'
                + (f', but holds {[hex(a) + " " + n for a, n in stray]}' if stray else ''))

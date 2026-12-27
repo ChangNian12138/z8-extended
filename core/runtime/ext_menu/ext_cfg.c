@@ -251,8 +251,10 @@ static const char *const k_dxfx_names[2] = { "DXFX0.CFG", "DXFX1.CFG" };
 #if defined(Z8_DXFX_SIM)
 /* DX-lens simulation (module dx-fx-sim, verification builds only; -DZ8_DXFX_SIM=1 also compiles this
  * parser into the host test). FWEXT/DXLENS.SIM holds the value that property 0x4002D0C reads: one
- * digit 1, 2 or 3 between optional blanks. A NUL counts as a blank, because dxfx_sim_refresh() reads
- * the file into a zero-filled buffer. Anything else gives 0, which turns the simulation off. */
+ * digit 1, 2 or 3 between optional blanks. A NUL counts as a blank. The host test parses "2\r\n"
+ * with a length of 4, so the closing NUL of that string lies inside the length. On the camera the
+ * count that read_small_file() returns does not include the zero fill of the buffer. Anything else
+ * gives 0, which turns the simulation off. */
 static int dxfx_sim_blank(uint8_t c) {
     return c == 0u || c == (uint8_t)' ' || (c >= (uint8_t)'\t' && c <= (uint8_t)'\r');
 }
@@ -581,7 +583,7 @@ static ExtCfgCtx *cfg_ctx_get(int create) {
     uintptr_t aligned = ((uintptr_t)raw + 63u) & ~(uintptr_t)63u;
     ExtCfgCtx *ctx = (ExtCfgCtx *)aligned;
     memset(ctx, 0, sizeof(*ctx));
-    dxfx_gate_off(); /* gate word is 0 before the card probe; load step 4c sets it from DXFX0/1.CFG */
+    dxfx_gate_off(); /* gate word is 0 before the card probe; load step 4a sets it from DXFX0/1.CFG */
 #if defined(Z8_DXFX_SIM)
     dxfx_sim_set(0u); /* same for the simulation word, until the probe reads DXLENS.SIM */
 #endif
@@ -1766,7 +1768,7 @@ static void load_all_configs(ExtCfgCtx *ctx, char drv) {
         hw_set_portrait(best.portrait_on);
     }
 
-    /* 4c. DX-lens FX image-area switch: DXFX0.CFG / DXFX1.CFG (default OFF when no valid file) */
+    /* 4a. DX-lens FX image-area switch: DXFX0.CFG / DXFX1.CFG (default OFF when no valid file) */
     if (dxfx_cfg_load(ctx, drv)) loaded_bits |= Z8_NF_SAVE_DXFX;
 
     /* 4b. Slow & Quick Motion (S&Q): SQ0.CFG / SQ1.CFG (v2 + seamless v1 migration) */
@@ -2538,7 +2540,7 @@ void ext_cfg_snapshot(ExtSnapshot *out) {
     out->c64_status     = __atomic_load_n(&c->c64_status, __ATOMIC_ACQUIRE);
     out->portrait_on    = __atomic_load_n((const volatile uint32_t *)(uintptr_t)Z8_NF_PORTRAIT_GATE_VA,
                                           __ATOMIC_ACQUIRE) ? 1u : 0u;
-    out->dx_fx_on     = dxfx_gate_on() ? 1u : 0u;
+    out->dx_fx_on       = dxfx_gate_on() ? 1u : 0u;
     out->xm6_diag_state = __atomic_load_n(&c->xm6_diag_state, __ATOMIC_ACQUIRE);
     out->xm6_diag_mask  = __atomic_load_n(&c->xm6_diag_mask, __ATOMIC_ACQUIRE);
     out->cfg_saves_ok   = __atomic_load_n(&c->cfg_saves_ok, __ATOMIC_ACQUIRE);

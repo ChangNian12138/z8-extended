@@ -1642,17 +1642,19 @@ SECTIONS {{
     *v71nf_ext_ext_menu_ui.c.o(.menu_help.index)
     *(.reserve_font_a .reserve_font_a.*)
     /* dx-fx (DX-lens FX switch) ends the slot: the trampolines, the DXFX0/1.CFG codec and persistence
-     * functions, and their named rodata. .ext_menu has no room for them (design D21). ext_cfg.c and
-     * ext_menu_ui.c name these sections *dx_fx* / *dxfx* on purpose. The optional module dx-fx-sim
-     * (verification builds only) adds its trampoline object and the dxfx_sim_* functions here. */
+     * functions, and their named rodata. .ext_menu on the C 4.71 main has no room for them, so they
+     * take the free space at the end of reserve_font_a. ext_cfg.c and ext_menu_ui.c name these
+     * sections *dx_fx* / *dxfx* on purpose. The optional module dx-fx-sim (verification builds only)
+     * adds its trampoline object and the dxfx_sim_* functions here. */
     . = ALIGN(16);
     *v71nf_ext_dx_fx_hooks.S.o(.text*)
     *v71nf_ext_dx_fx_sim_hooks.S.o(.text*)
     *v71nf_ext_ext_cfg.c.o(.text.dxfx_* .text.dxfx_sim_* .text.hw_set_dx_fx .text.ext_dxfx_cfg_* .text.ext_cfg_apply_dx_fx .rodata.k_dxfx* .rodata.dxfx*)
     *v71nf_ext_ext_menu_ui.c.o(.rodata.k_r_dx_fx*)
-    /* Pure codec functions of ext_cfg.c, placed here by name only (no code change, design D21), so
-     * that .ext_menu ends at or below 0x401E0F80. ld.lld keeps the section order of the object file,
-     * not the order of this list: ext_lp_cfg_encode_v2, ext_lut_cfg_finalize, ext_lut_cfg_valid. */
+    /* Pure codec functions of ext_cfg.c, placed here by name only (no code change): .ext_menu on the
+     * C 4.71 main has no room for the dx-fx code above, and these three make .ext_menu end at or below
+     * 0x401E0F80. ld.lld keeps the section order of the object file, not the order of this list:
+     * ext_lp_cfg_encode_v2, ext_lut_cfg_finalize, ext_lut_cfg_valid. */
     *v71nf_ext_ext_cfg.c.o(.text.ext_lut_cfg_finalize .text.ext_lut_cfg_valid .text.ext_lp_cfg_encode_v2)
   }}
   ASSERT(SIZEOF(.reserve_font_a) <= 0x6000, "reserve_font_a overflow")
