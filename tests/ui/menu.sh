@@ -63,6 +63,18 @@ case "${1:-}" in
       "${ui[@]}" "${overlay[@]}" "${crosshair[@]}" \
       "-I$ROOT/plugins/extensions" "$ROOT/plugins/extensions/z8_extensions.c" -o "$OUT/test_registry"
     "$OUT/test_registry"
+    "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_plugin_settings.c" \
+      "$ROOT/core/ui/z8_plugin_settings.c" -o "$OUT/test_plugin_settings"
+    "$OUT/test_plugin_settings"
+    "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_slate.c" "${ui[@]}" \
+      "-I$ROOT/plugins/slate" "$ROOT/plugins/slate/z8_slate.c" -o "$OUT/test_slate"
+    "$OUT/test_slate"
+    # The opt-in build exercises the real native menu controller and its
+    # simulator with a two-slot memory card. Keep the default snapshot intact.
+    "${CC:-clang}" "${FLAGS[@]}" -DZ8_UI_PLUGIN_MANAGER "$ROOT/tests/ui/test_plugin_menu.c" \
+      "${SOURCES[@]}" "$ROOT/core/runtime/ext_menu/ext_menu_ro_tables.c" \
+      "$ROOT/core/ui/z8_plugin_settings.c" "$ROOT/core/ui/z8_plugin_store.c" -o "$OUT/test_plugin_menu"
+    "$OUT/test_plugin_menu"
     "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_focus_plugin.c" \
       "${ui[@]}" "${overlay[@]}" -o "$OUT/test_focus_plugin"
     "$OUT/test_focus_plugin"

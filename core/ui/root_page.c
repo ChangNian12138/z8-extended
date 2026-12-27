@@ -80,6 +80,11 @@ static void show_af(const ExtSnapshot *s, Z8UiLine *l) {
     z8ui_put(l, s->af_master_on ? &k_af_strategy[s->af_b1_feat_mask >> Z8_AF_STRATEGY_SHIFT] : &z8ui_off);
 }
 
+#ifdef Z8_UI_PLUGIN_MANAGER
+static const Z8UiText plugins = LABEL4("UI Plugins", "UI 插件管理", "UI 插件管理", "UI プラグイン");
+Z8UI_HELP(h_plugins, "Choose UI plugins for the\nmonitor and viewfinder.\nSave to keep your changes.", "分别设置背屏和取景器的\n插件。选择保存配置，重启\n后继续使用。", "分別設定螢幕和觀景窗的\n插件。儲存設定後，重新\n啟動時繼續使用。", "モニターとファインダーの\n表示を個別に設定します。\n設定を保存してください。");
+#endif
+
 static const Z8UiRow rows[] = {
     Z8UI_LINK(live, h_live, LIVE, Z8UI_FIELD(live_req), .state = when_awake),
     Z8UI_LINK(film, h_film, FILMSIM, .value = show_film, .state = when_awake),
@@ -89,6 +94,9 @@ static const Z8UiRow rows[] = {
     Z8UI_LINK(sq, h_sq, SQ, .value = show_sq, .state = when_awake),
     Z8UI_LINK(face, h_face, FACEPRIO, .value = show_face, .state = when_awake),
     Z8UI_LINK(af, h_af, AF_OPT, .value = show_af, .state = when_awake),
+#ifdef Z8_UI_PLUGIN_MANAGER
+    Z8UI_LINK(plugins, h_plugins, PLUGINS, .state = when_awake),
+#endif
     Z8UI_INFO(asleep, h_safe, .state = when_asleep),
     Z8UI_INFO(delete_flag, h_flag, .state = when_flag),
     Z8UI_ACTION(make_folder, h_folder, run_make_folder, .state = when_no_folder),

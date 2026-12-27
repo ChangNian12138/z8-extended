@@ -15,6 +15,8 @@ typedef struct {
     int (*match)(uint16_t page);
     const ZpPlugin *plugin;
     const void *overlay;
+    /* Optional human-readable name for the native UI chooser. */
+    const uint16_t *name;
 } ZpRegistration;
 
 /* One registry per host. Serialize updates and dispatch on the owner thread.
@@ -25,6 +27,9 @@ typedef struct {
     uint32_t available, menus;
     uint32_t enabled[2], revision[2];
 } ZpRegistry;
+
+/* The opt-in native chooser reads the host registration table here. */
+const ZpRegistry *zp_menu_registry(void);
 
 int zp_registry_init(ZpRegistry *, const ZpRegistration *table, unsigned count);
 /* Replace one output's entire mask. Unknown bits reject the update. */

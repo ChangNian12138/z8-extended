@@ -22,3 +22,10 @@ Z8UI_LEGACY(AF_MORE,     11)
 Z8UI_LEGACY(PHOTO_SOURCE, 12)
 Z8UI_LEGACY(C64_DEL,     13)
 Z8UI_PAGE(LIVE_FORMAT,   14, live_format, "modules/live-photo/ui/live_page.c")
+#ifdef Z8_UI_PLUGIN_MANAGER
+Z8UI_PAGE(PLUGINS,       15, plugins,     "core/ui/plugin_page.c")
+Z8UI_PAGE(PLUGIN_LCD,    16, plugin_lcd,  "core/ui/plugin_page.c")
+Z8UI_PAGE(PLUGIN_EVF,    17, plugin_evf,  "core/ui/plugin_page.c")
+Z8UI_PAGE(PICK_LCD,      18, pick_lcd,    "core/ui/plugin_page.c")
+Z8UI_PAGE(PICK_EVF,      19, pick_evf,    "core/ui/plugin_page.c")
+#endif
