@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Static checks for the DX-lens image-area trampolines and their table in core/pipeline/builder.py.
 
-The stock image checks read the path in the environment variable Z8_STOCK_MAIN and skip when it is unset.
+The stock image checks read the path in the environment variable Z8_STOCK_MAIN and skip when it is unset
+or the file cannot be read.
 The assembled checks of the simulation trampoline take clang from Z8_TEST_CLANG, else clang-21 or clang on
 PATH, with ld.lld from the same directory, and skip when one of them is missing.
 """
@@ -231,6 +232,17 @@ def _expected_body(word: int, stem: str) -> list[list[str]]:
     raise AssertionError(f'unexpected stock instruction word {word:#010x}')
 
 
+def _read_stock_image() -> tuple[bytes | None, str]:
+    """Return the stock image, and the reason when it is not available (variable unset, file unreadable)."""
+    stock = os.environ.get('Z8_STOCK_MAIN')
+    if not stock:
+        return None, 'Z8_STOCK_MAIN is not set'
+    try:
+        return Path(stock).read_bytes(), ''
+    except OSError as e:
+        return None, f'cannot read Z8_STOCK_MAIN {stock}: {e}'
+
+
 def _find_clang() -> str | None:
     """Return the compiler that assembles the trampolines, or None when there is none."""
     return os.environ.get('Z8_TEST_CLANG') or shutil.which('clang-21') or shutil.which('clang')
@@ -270,6 +282,8 @@ def _assemble_sim(src: Path, clang: str):
             raise AssertionError(f'{clang} failed on {src}:\n{run.stderr}')
         link = subprocess.run([str(lld), f'-Ttext={SIM_LINK_BASE:#x}', *defs, str(obj), '-o', str(elf)],
                               capture_output=True, text=True)
+        if link.returncode == 127:  # the linker is there, the loader cannot start it
+            raise unittest.SkipTest(f'{lld} does not start: {link.stderr.strip()}')
         if link.returncode != 0:
             raise AssertionError(f'{lld} failed on {obj}:\n{link.stderr}')
         section = _elf_section(elf.read_bytes(), '.text')
@@ -313,8 +327,7 @@ class DxFxHooksTests(unittest.TestCase):
     def setUpClass(cls):
         cls.raw = _read_asm()
         cls.text = _strip_comments(cls.raw)
-        stock = os.environ.get('Z8_STOCK_MAIN')
-        cls.stock = Path(stock).read_bytes() if stock else None
+        cls.stock, cls.stock_skip = _read_stock_image()
 
     def test_site_table_matches_asm(self):
         rows = _parse_sites(self.raw)
@@ -383,13 +396,13 @@ class DxFxHooksTests(unittest.TestCase):
 
     def test_gate_va_unused_by_stock(self):
         if self.stock is None:
-            self.skipTest('Z8_STOCK_MAIN is not set')
+            self.skipTest(self.stock_skip)
         self.assertEqual(self.stock.find(struct.pack('<Q', DX_FX_GATE_VA)), -1, 'stock image holds the 8-byte gate address')
         self.assertEqual(self.stock.find(struct.pack('<I', DX_FX_GATE_VA & 0xFFFFFFFF)), -1, 'stock image holds the 4-byte gate address')
 
     def test_stock_sites_when_available(self):
         if self.stock is None:
-            self.skipTest('Z8_STOCK_MAIN is not set')
+            self.skipTest(self.stock_skip)
         for site, exp, _sym, target, nxt in DX_FX_HOOKS:
             with self.subTest(site=hex(site)):
                 word = struct.unpack_from('<I', self.stock, site - BASE)[0]
@@ -458,8 +471,7 @@ class DxFxSimTests(unittest.TestCase):
     def setUpClass(cls):
         cls.raw = SIM_ASM.read_text(encoding='utf-8') if SIM_ASM.is_file() else ''
         cls.text = _strip_comments(cls.raw) if cls.raw else ''
-        stock = os.environ.get('Z8_STOCK_MAIN')
-        cls.stock = Path(stock).read_bytes() if stock else None
+        cls.stock, cls.stock_skip = _read_stock_image()
 
     def test_sim_off_by_default(self):
         registry = load_registry()
@@ -502,7 +514,7 @@ class DxFxSimTests(unittest.TestCase):
 
     def test_sim_va_unused_by_stock(self):
         if self.stock is None:
-            self.skipTest('Z8_STOCK_MAIN is not set')
+            self.skipTest(self.stock_skip)
         self.assertEqual(self.stock.find(struct.pack('<Q', SIM_VA)), -1, 'stock image holds the 8-byte simulation address')
         self.assertEqual(self.stock.find(struct.pack('<I', SIM_VA & 0xFFFFFFFF)), -1, 'stock image holds the 4-byte simulation address')
         self.assertEqual(self.stock[PROP_GET_ENTRY - BASE:PROP_GET_ENTRY - BASE + 4], PROP_GET_STOCK, 'stock entry instruction')
