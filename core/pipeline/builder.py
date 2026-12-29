@@ -464,8 +464,199 @@ def ui_page_sources() -> list[str]:
     return list(dict.fromkeys(re.findall(r'^Z8UI_PAGE\(.*"([^"]+)"\)$', text, re.M)))
 
 
-def check_paths_for_plan(plan: dict) -> list[str]:
-    return [str(p.relative_to(REPO_ROOT)) for p in required_paths_for_plan(plan) if not p.is_file()]
+Z8UI_EXPECTED_LVGL_VERSION = (9, 6, 1)
+Z8UI_REQUIRED_DIRS = ('lvgl', 'port', 'draw_openvg', 'adapter', 'tests')
+
+
+def validate_z8ui_checkout(z8ui_dir: Path | None) -> list[str]:
+    """Validate an external Z8UI checkout directory layout and LVGL v9.6.1 pin."""
+    if z8ui_dir is None:
+        return ['--with-z8ui <path> is required when --ui-backend lvgl is selected']
+    root = Path(z8ui_dir)
+    if not root.is_dir():
+        return [f'Z8UI directory not found: {root}']
+    errors: list[str] = []
+    for sub in Z8UI_REQUIRED_DIRS:
+        if not (root / sub).is_dir():
+            errors.append(f'Z8UI missing required directory: {sub}/')
+    ver_h = root / 'lvgl/include/lvgl/lv_version.h'
+    if not ver_h.is_file():
+        errors.append('Z8UI missing LVGL version header: lvgl/include/lvgl/lv_version.h')
+    else:
+        text = ver_h.read_text(encoding='utf-8', errors='replace')
+        found = {}
+        for part in ('MAJOR', 'MINOR', 'PATCH'):
+            m = re.search(rf'^#define\s+LVGL_VERSION_{part}\s+(\d+)\b', text, re.M)
+            if m:
+                found[part] = int(m.group(1))
+        actual = (found.get('MAJOR'), found.get('MINOR'), found.get('PATCH'))
+        if actual != Z8UI_EXPECTED_LVGL_VERSION:
+            exp_s = '.'.join(str(x) for x in Z8UI_EXPECTED_LVGL_VERSION)
+            errors.append(f'Z8UI LVGL version mismatch: expected {exp_s}, found {actual}')
+    return errors
+
+
+def check_paths_for_plan(plan: dict, *, with_z8ui_repo: Path | None = None) -> list[str]:
+    missing = [str(p.relative_to(REPO_ROOT)) for p in required_paths_for_plan(plan) if not p.is_file()]
+    if plan.get('ui_backend') == 'lvgl':
+        missing.extend(validate_z8ui_checkout(with_z8ui_repo))
+    return missing
+
+
+def _build_z8ui_payload(
+    z8ui_dir: Path,
+    out_dir: Path,
+    live_clang: str,
+    s0_syms: dict[str, int],
+    s1_syms: dict[str, int],
+    cc_pool: _ParallelCompiler,
+) -> dict:
+    """Compile and link freestanding AArch64 EL1 Z8UI (LVGL + OpenVG) against Stage 0/1 exports."""
+    z8ui_root = Path(z8ui_dir).resolve()
+    ui_sdk = REPO_ROOT / 'ui/sdk'
+    ui_rt = REPO_ROOT / 'ui/runtime'
+    if not ui_sdk.is_dir():
+        raise FileNotFoundError(f'Missing ui/ submodule ({ui_sdk}); run: git submodule update --init -- ui')
+
+    zdir = out_dir / 'z8ui'
+    obj_dir = zdir / 'objects'
+    obj_dir.mkdir(parents=True, exist_ok=True)
+
+    lvgl_dirs = (
+        'lvgl/src/core', 'lvgl/src/display', 'lvgl/src/indev', 'lvgl/src/misc',
+        'lvgl/src/tick', 'lvgl/src/font', 'lvgl/src/image', 'lvgl/src/fs',
+        'lvgl/src/stdlib/builtin', 'lvgl/src/stdlib', 'lvgl/src/osal',
+        'lvgl/src/layouts/flex', 'lvgl/src/layouts', 'lvgl/src/themes/default',
+        'lvgl/src/themes', 'lvgl/src/widgets/label', 'lvgl/src/widgets/button',
+        'lvgl/src/widgets/list', 'lvgl/src/widgets/switch', 'lvgl/src/widgets/line',
+        'lvgl/src/widgets/image', 'lvgl/src/widgets/bar', 'lvgl/src/widgets/slider',
+        'lvgl/src/draw',
+    )
+    lvgl_srcs: list[Path] = [z8ui_root / 'lvgl/src/lv_init.c']
+    for rel in lvgl_dirs:
+        d = z8ui_root / rel
+        if d.is_dir():
+            lvgl_srcs.extend(sorted(d.glob('*.c')))
+    for sub in ('lvgl/src/draw/convert', 'lvgl/src/misc/cache'):
+        d = z8ui_root / sub
+        if d.is_dir():
+            lvgl_srcs.extend(sorted(d.rglob('*.c')))
+    lvgl_srcs = sorted(set(lvgl_srcs))
+
+    z8ui_incs = [
+        '-I', str(z8ui_root / 'port'),
+        '-I', str(z8ui_root / 'draw_openvg'),
+        '-I', str(z8ui_root / 'adapter'),
+        '-I', str(z8ui_root / 'lvgl'),
+        '-I', str(z8ui_root / 'lvgl/include'),
+        '-I', str(z8ui_root / 'lvgl/src'),
+        '-DLV_CONF_INCLUDE_SIMPLE',
+    ]
+    z8ext_incs = [
+        '-I', str(ui_sdk),
+        '-I', str(REPO_ROOT / 'core/ui'),
+        '-I', str(REPO_ROOT / 'core/include'),
+        '-I', str(REPO_ROOT / 'core/display/include'),
+        '-I', str(REPO_ROOT / 'core/layer0'),
+        '-I', str(REPO_ROOT / 'core/runtime/ext_menu'),
+        '-I', str(REPO_ROOT / 'modules/c64-slots/src'),
+        '-I', str(REPO_ROOT / 'modules/sq-video/src'),
+        '-I', str(REPO_ROOT / 'modules/filmsim-hdf/src/include'),
+        '-I', str(REPO_ROOT / 'modules/live-photo/src/ui'),
+        '-I', str(REPO_ROOT / 'modules/ai-af'),
+        '-I', str(REPO_ROOT / 'modules/ai-af/include'),
+        '-I', str(REPO_ROOT / 'modules/face-priority'),
+        '-I', str(REPO_ROOT / 'modules/face-priority/include'),
+        '-I', str(REPO_ROOT / 'modules/face-priority/integration'),
+        '-I', str(REPO_ROOT / 'modules/face-priority/reid_engine'),
+        '-I', str(REPO_ROOT / 'modules/face-priority/ui'),
+    ]
+    fw_cflags = [
+        '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-Oz', '-std=c11',
+        '-ffreestanding', '-fno-builtin', '-fno-pic', '-fno-stack-protector',
+        '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
+        '-ffunction-sections', '-fdata-sections',
+        '-mgeneral-regs-only', '-mstrict-align', '-moutline', '-mno-outline-atomics',
+        '-DZ8_UI_DIRECT_PAINT=1',
+        '-Wall', '-Wextra', '-Wno-unused-parameter', '-Wno-unused-function',
+        *z8ui_incs, *z8ext_incs,
+    ]
+
+    z8ui_srcs = [
+        *lvgl_srcs,
+        z8ui_root / 'port/z8ui_font.c',
+        z8ui_root / 'port/z8ui_port.c',
+        z8ui_root / 'port/z8ui_backend.c',
+        z8ui_root / 'draw_openvg/z8ui_draw_openvg.c',
+        z8ui_root / 'adapter/z8ui_page_lvgl.c',
+        z8ui_root / 'adapter/z8ui_z8ext_bridge.c',
+        ui_rt / 'z8_present.c',
+        ui_rt / 'z8_output.c',
+        ui_rt / 'z8_refresh.c',
+        REPO_ROOT / 'core/ui/z8_present_scene.c',
+        REPO_ROOT / 'core/ui/z8_present_native.c',
+    ]
+    objs: list[Path] = []
+    for idx, src in enumerate(z8ui_srcs):
+        o = obj_dir / f'{idx:03d}_{src.name}.o'
+        objs.append(o)
+        cc_pool.add([live_clang, *fw_cflags, '-c', str(src), '-o', str(o)], o)
+    tramp_o = obj_dir / 'tramp_z8ui_vg.o'
+    objs.append(tramp_o)
+    cc_pool.add([live_clang, '--target=aarch64-none-elf', '-mcpu=cortex-a53',
+                 '-c', str(z8ui_root / 'draw_openvg/z8ui_vg_trampoline.S'), '-o', str(tramp_o)], tramp_o)
+    cc_pool.flush()
+
+    merged_syms = {**s0_syms, **s1_syms}
+    sym_defs = '\n'.join(
+        f'{k} = {v:#x};' for k, v in sorted(merged_syms.items())
+        if re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', k)
+    )
+    ld_path = zdir / 'z8ui_lvgl.ld'
+    ld_path.write_text(
+        sym_defs + """
+SECTIONS {
+  . = 0x40C00000;
+  .z8ui : { *(.text* .rodata*) }
+  .data : { *(.data*) }
+  .bss  : { *(.bss*) *(COMMON) }
+  ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "Z8UI payload must have zero .data and zero .bss")
+  /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) *(.ARM.attributes) }
+}
+""",
+        encoding='utf-8',
+    )
+    keep = [
+        'z8ui_init', 'z8ui_resize', 'z8ui_update', 'z8ui_paint',
+        'z8ui_invalidate_all', 'z8ui_invalidate_area', 'z8ui_release_vg', 'z8ui_deinit',
+        'z8ui_zp_backend', 'z8ui_backend_request_repaint',
+        'z8ui_view_is_config', 'z8ui_menu_controller_init', 'z8ui_menu_controller_sync',
+        'z8ui_menu_controller_input', 'z8ui_menu_controller_deinit', 'z8ui_input_from_zp_event',
+        'zp_native_set_backend', 'zp_native_present', 'zp_native_release', 'zp_native_retarget',
+    ]
+    elf_path = out_dir / 'z8ui_lvgl.elf'
+    bin_path = out_dir / 'z8ui_lvgl.bin'
+    subprocess.run(
+        ['ld.lld', '--gc-sections', '--entry=z8ui_init', *(f'--undefined={s}' for s in keep),
+         '-T', str(ld_path), *map(str, objs), '-o', str(elf_path)],
+        check=True,
+    )
+    z8ui_undef = [l for l in subprocess.check_output(['llvm-nm', '-u', str(elf_path)], text=True).splitlines() if l.strip()]
+    assert not z8ui_undef, f'Undefined symbols in z8ui_lvgl.elf: {z8ui_undef}'
+    subprocess.run(['llvm-objcopy', '-O', 'binary', '--only-section=.z8ui', str(elf_path), str(bin_path)], check=True)
+    blob = bin_path.read_bytes()
+    print(f'  [Z8UI LVGL DONE] z8ui_lvgl.bin = {len(blob)} B (0 B .data, 0 B .bss, SHA-256 = {sha256_bytes(blob)})', flush=True)
+    return {
+        'enabled': True,
+        'lvgl_version': '.'.join(str(x) for x in Z8UI_EXPECTED_LVGL_VERSION),
+        'bytes': len(blob),
+        'data_bytes': 0,
+        'bss_bytes': 0,
+        'sha256': sha256_bytes(blob),
+        'rom_bank_status': 'deferred_to_issue_14',
+        'elf': str(elf_path),
+        'bin': str(bin_path),
+    }
 
 
 def _build_cardslot_cave(clang: str, out_dir: Path) -> Path:
@@ -686,6 +877,7 @@ def run_build(
     with_nfp_repo: Path | None = None,
     with_nfp_bundle: Path | None = None,
     with_spaf_repo: Path | None = None,
+    with_z8ui_repo: Path | None = None,
     main_only: bool = False,
     ui_direct_paint: bool = False,
     jobs: int = 0,
@@ -695,7 +887,8 @@ def run_build(
     if os.name != 'posix':
         raise RuntimeError('From-source AArch64 compilation requires Linux, WSL2, or POSIX LLVM 21 toolchain')
 
-    missing = check_paths_for_plan(plan)
+    ui_direct_paint = bool(ui_direct_paint or plan.get('ui_direct_paint'))
+    missing = check_paths_for_plan(plan, with_z8ui_repo=with_z8ui_repo)
     if missing:
         raise FileNotFoundError(f'Missing repository paths for build plan: {missing[:5]}')
 
@@ -2091,6 +2284,8 @@ SECTIONS {{
         exports_s1.update({'z8_nf_ptp_lookup', 'z8_nf_ptp_session', 'z8_nf_ptp_operations'})
     if plan.get('bird_af_enabled'):
         exports_s1.update({'z8_bird_hits', 'z8_bird_window', 'z8_bird_lens'})
+    if ui_direct_paint:
+        exports_s1.add('z8ui_checked')
     defined_g = {
         r.split()[-1]
         for r in subprocess.check_output(['llvm-nm', '--defined-only', '-g', *map(str, all_s1_objs)], text=True).splitlines()
@@ -2617,9 +2812,16 @@ SECTIONS {
         (out / 'SHA256SUMS.txt').write_text(f'{pkg_sha}  {pkg_name}\n', encoding='utf-8')
         print(f'  [Stage 4 DONE] {pkg_name} SHA-256 = {pkg_sha}', flush=True)
 
+    z8ui_receipt = None
+    if plan.get('ui_backend') == 'lvgl':
+        assert with_z8ui_repo is not None
+        z8ui_receipt = _build_z8ui_payload(with_z8ui_repo, out, live_clang, s0_syms, symbols, cc_pool)
+
     receipt = {
         'schema': 'z8-extended.build-receipt/v1',
+        'ui_backend': plan.get('ui_backend', 'scene'),
         'ui_direct_paint': ui_direct_paint,
+        'z8ui': z8ui_receipt,
         'identity': ident,
         'build_id': hex(bid_f),
         'plan': plan,

@@ -131,6 +131,9 @@ def audit_bank_overlaps(spans: list[BankSpan]) -> list[tuple[BankSpan, BankSpan]
     return overlaps
 
 
+VALID_UI_BACKENDS: tuple[str, ...] = ('scene', 'lvgl')
+
+
 def build_plan(
     *,
     profile: str = 'full',
@@ -140,8 +143,11 @@ def build_plan(
     with_spaf: bool = False,
     no_xm6: bool = False,
     skip_fontzh: bool = False,
+    ui_backend: str = 'scene',
 ) -> dict:
     """Produce a deterministic, overlap-checked build plan dictionary."""
+    if ui_backend not in VALID_UI_BACKENDS:
+        raise ValueError(f'Unknown UI backend {ui_backend!r}; available: {list(VALID_UI_BACKENDS)}')
     registry = load_registry()
     enabled = resolve_selection(registry, profile=profile, enable=enable, disable=disable)
     disabled = [m for m in registry['modules'] if m not in enabled]
@@ -175,6 +181,8 @@ def build_plan(
         'compat_spaf_enabled': with_spaf,
         'xm6_dsp_enabled': not no_xm6,
         'font_cjk_enabled': not skip_fontzh,
+        'ui_backend': ui_backend,
+        'ui_direct_paint': ui_backend == 'lvgl',
         'total_bank_bytes': sum(s.size for s in spans),
         'banks': [
             {
