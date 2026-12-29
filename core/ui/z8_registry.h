@@ -4,10 +4,10 @@
 #include "z8_output.h"
 
 enum { ZP_PAGE = 1, ZP_ROW, ZP_OVERLAY, ZP_MAX_PLUGINS = 32 };
-/* Compile-time plugin IDs are in [1, 32]. */
+/* Stable plugin IDs are in [1, 32]. */
 #define ZP_BIT(id) (UINT32_C(1) << ((id) - 1u))
 
-/* Static, immutable registrations. A page or row has one exact page number
+/* Immutable registrations for one mount. A page or row has one exact page number
  * or a pure page predicate (page must then be zero). An overlay supplies only
  * an opaque implementation owned by the overlay adapter. */
 typedef struct {

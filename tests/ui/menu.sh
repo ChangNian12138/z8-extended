@@ -69,6 +69,14 @@ case "${1:-}" in
     "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_slate.c" "${ui[@]}" \
       "-I$ROOT/plugins/slate" "$ROOT/plugins/slate/z8_slate.c" -o "$OUT/test_slate"
     "$OUT/test_slate"
+    python3 -B "$ROOT/tools/ui_pack.py" "$ROOT/plugins/slate/slate.json" "$OUT/FWEXT"
+    "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_ui_pack.c" "$ROOT/core/ui/z8_present.c" \
+      "$ROOT/core/ui/z8_ui_pack.c" "-I$ROOT/plugins/slate" "$ROOT/plugins/slate/z8_slate.c" -o "$OUT/test_ui_pack"
+    "$OUT/test_ui_pack" "$OUT/FWEXT/UI04.ZUI"
+    "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_pack_boot.c" "${ui[@]}" \
+      "$ROOT/core/ui/z8_ui_pack.c" "$ROOT/core/ui/z8_plugin_store.c" "$ROOT/core/ui/z8_plugin_settings.c" \
+      -o "$OUT/test_pack_boot"
+    python3 -B "$ROOT/tests/ui/pack_boot.py" "$OUT/test_pack_boot"
     # The opt-in build exercises the real native menu controller and its
     # simulator with a two-slot memory card. Keep the default snapshot intact.
     "${CC:-clang}" "${FLAGS[@]}" -DZ8_UI_PLUGIN_MANAGER "$ROOT/tests/ui/test_plugin_menu.c" \
