@@ -245,24 +245,41 @@ echo "[5/9] Host ASan+UBSan: modules/filmsim-hdf HDA1 Async Burst & Fault-Inject
 "$TMPDIR_TESTS/test_hdf_async_burst"
 
 echo "[6/9] Host ASan+UBSan: modules/ai-af + modules/face-priority + core/runtime/ext_menu (C 4.71)"
-"$CC" "${ASAN_FLAGS[@]}" ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"} -DV71R7_HOST_TEST=1 \
-  -I"$ROOT/core/include" \
-  -I"$ROOT/core/display/include" \
-  -I"$ROOT/core/layer0" \
-  -I"$ROOT/core/runtime/ext_menu" \
-  -I"$ROOT/modules/c64-slots/src" \
-  -I"$ROOT/modules/sq-video/src" \
-  -I"$ROOT/modules/filmsim-hdf/src/include" \
-  -I"$ROOT/modules/live-photo/src/ui" \
-  -I"$ROOT/modules/ai-af" \
-  -I"$ROOT/modules/ai-af/include" \
-  -I"$ROOT/modules/face-priority" \
-  -I"$ROOT/modules/face-priority/include" \
-  -I"$ROOT/modules/face-priority/integration" \
-  -I"$ROOT/modules/face-priority/reid_engine" \
-  -I"$ROOT/modules/face-priority/ui" \
-  "$ROOT/tests/test_ext_help_host.c" -o "$TMPDIR_TESTS/test_ext_help_host"
-"$TMPDIR_TESTS/test_ext_help_host"
+# The menu with the generated tables: without modules, and with as many as the main list holds.
+(cd "$ROOT" && python3 -B - "$TMPDIR_TESTS") <<'PY'
+import sys
+from pathlib import Path
+from core.pipeline import features, zone
+manifests = zone.load_manifests(Path('.'))
+for name, modules in (('none', []), ('four', ['hs-rate', 'burst-precapture', 'video-dual-card', 'dx-fx', 'dx-fx-sim'])):
+    Path(sys.argv[1], f'features_{name}.c').write_text(features.generate_c(modules, manifests), encoding='utf-8')
+PY
+for tables in none four; do
+  extra=()
+  if [ "$tables" = four ]; then extra=(-DMODULES); fi
+  # Sections with a name of their own would keep code that this test does not link.
+  "$CC" "${ASAN_FLAGS[@]}" "-Dsection(x)=unused" -ffunction-sections -fdata-sections ${extra[@]+"${extra[@]}"} \
+    -I"$ROOT/core/include" \
+    -I"$ROOT/core/display/include" \
+    -I"$ROOT/core/layer0" \
+    -I"$ROOT/core/runtime/ext_menu" \
+    -I"$ROOT/modules/c64-slots/src" \
+    -I"$ROOT/modules/sq-video/src" \
+    -I"$ROOT/modules/filmsim-hdf/src/include" \
+    -I"$ROOT/modules/live-photo/src/ui" \
+    -I"$ROOT/modules/ai-af" \
+    -I"$ROOT/modules/ai-af/include" \
+    -I"$ROOT/modules/face-priority" \
+    -I"$ROOT/modules/face-priority/include" \
+    -I"$ROOT/modules/face-priority/integration" \
+    -I"$ROOT/modules/face-priority/reid_engine" \
+    -I"$ROOT/modules/face-priority/ui" \
+    "$ROOT/tests/test_ext_help_host.c" \
+    "$TMPDIR_TESTS/features_$tables.c" \
+    "$ROOT/core/runtime/features/z8_features.c" \
+    "${GC_LD_FLAGS[@]}" -o "$TMPDIR_TESTS/test_ext_help_$tables"
+  "$TMPDIR_TESTS/test_ext_help_$tables"
+done
 
 "$CC" "${ASAN_FLAGS[@]}" ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"} -DV71R7_HOST_TEST=1 \
   -I"$ROOT/core/include" \
@@ -711,4 +728,66 @@ echo "Host ASan+UBSan: modules/bird-af rules, math, focus, motion & fail-closed 
   -o "$TMPDIR_TESTS/test_bird_af_host"
 "$TMPDIR_TESTS/test_bird_af_host"
 
-echo "ALL 23 HOST C11 ASAN+UBSAN+TSAN TESTS (BASE + LAYER0 + BIRD-AF + J10 + SERIES 41 TRACKS 1..5 + K1 MENU + K8 B1/L4 + C64 DEL/HIDE20 + XM6 C2 RUNTIME) PASSED!"
+echo "Host ASan+UBSan: start-up copy, version check and state of the feature zone (test_boot_zone_host.c)"
+"$CC" -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror \
+  -DV71R7_HOST_TEST=1 \
+  "$ROOT/tests/test_boot_zone_host.c" \
+  "$ROOT/core/runtime/boot_zone/boot_zone.c" \
+  -o "$TMPDIR_TESTS/test_boot_zone_host"
+"$TMPDIR_TESTS/test_boot_zone_host"
+
+echo "Host ASan+UBSan: modules/hs-rate pure rules, EL1 runtime, state block, rate gate and post-release count (test_hs_rate_host.c)"
+"$CC" -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror \
+  -DV71R7_HOST_TEST=1 \
+  -I"$ROOT/core/include" \
+  -I"$ROOT/modules/hs-rate/include" \
+  "$ROOT/tests/test_hs_rate_host.c" \
+  "$ROOT/modules/hs-rate/src/z8_hs_rate.c" \
+  "$ROOT/modules/hs-rate/src/z8_hs_rate_runtime.c" \
+  -o "$TMPDIR_TESTS/test_hs_rate_host"
+"$TMPDIR_TESTS/test_hs_rate_host"
+
+echo "Host ASan+UBSan: settings files, menu presses and events of the modules (test_features_host.c)"
+"$CC" -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror \
+  -I"$ROOT/core/include" \
+  "$ROOT/tests/test_features_host.c" \
+  "$ROOT/core/runtime/features/z8_features.c" \
+  "$ROOT/core/runtime/features/z8_system.c" \
+  -o "$TMPDIR_TESTS/test_features_host"
+"$TMPDIR_TESTS/test_features_host"
+
+echo "Host ASan+UBSan: modules/lut-dial catalogue, dial, i-menu tile and pages (test_lut_dial_host.c)"
+"$CC" -std=c11 -D_POSIX_C_SOURCE=200809L -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror \
+  -include "$ROOT/tests/test_lut_dial_host.h" -I"$ROOT/core/include" \
+  "$ROOT/tests/test_lut_dial_host.c" \
+  "$ROOT/modules/lut-dial/src/catalog.c" "$ROOT/modules/lut-dial/src/dial.c" \
+  "$ROOT/modules/lut-dial/src/imenu.c" "$ROOT/modules/lut-dial/src/pages.c" \
+  -o "$TMPDIR_TESTS/test_lut_dial_host"
+"$TMPDIR_TESTS/test_lut_dial_host"
+
+echo "Host ASan+UBSan: modules/burst-precapture windows, stamps and verdicts (test_burst_precapture_host.c)"
+"$CC" "${ASAN_FLAGS[@]}" -I"$ROOT/modules/burst-precapture" \
+  "$ROOT/tests/test_burst_precapture_host.c" -o "$TMPDIR_TESTS/test_burst_precapture_host"
+"$TMPDIR_TESTS/test_burst_precapture_host"
+
+echo "Host ASan+UBSan: modules/video-dual-card policy, mirror engine and settings (test_video_dual_host.c)"
+"$CC" "${ASAN_FLAGS[@]}" -DV71R7_HOST_TEST=1 \
+  -I"$ROOT/modules/video-dual-card" \
+  -I"$ROOT/modules/video-dual-card/include" \
+  "$ROOT/tests/test_video_dual_host.c" \
+  "$ROOT/modules/video-dual-card/vdc_policy.c" \
+  "$ROOT/modules/video-dual-card/vdc_engine.c" \
+  -o "$TMPDIR_TESTS/test_video_dual_host"
+"$TMPDIR_TESTS/test_video_dual_host"
+
+echo "Host ASan+UBSan and TSan: modules/gyroflow capture, jobs, power loss, queue and switch (test_gyroflow_host.c)"
+for SAN in address,undefined thread; do
+  "$CC" -std=c11 -O1 -g -pthread -fsanitize="$SAN" -fno-sanitize-recover=all -Wall -Wextra -Werror \
+    -DZ8_GF_HOST_TEST -I"$ROOT/modules/gyroflow/include" \
+    "$ROOT/modules/gyroflow/tests/test_gyroflow_host.c" "$ROOT"/modules/gyroflow/el1/z8_gyro_{ols,ibis,stream,embed,jobs}.c \
+    -lm -o "$TMPDIR_TESTS/test_gyroflow_host"
+  "$TMPDIR_TESTS/test_gyroflow_host"
+done
+
+SUITES="$(grep -oE 'test_[a-z0-9_]+\.c"' "${BASH_SOURCE[0]}" | sort -u | wc -l | tr -d ' ')"
+echo "ALL $SUITES HOST C11 ASAN+UBSAN+TSAN TEST SUITES AND THE XM6 BRIDGE TESTS PASSED!"

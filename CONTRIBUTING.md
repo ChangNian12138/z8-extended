@@ -10,7 +10,7 @@ Thank you for your interest in contributing to `z8-extended`! Because this repos
 
 Before implementing a feature that adds or changes any of the following, please open a **GitHub Issue** or **Draft PR** first so I can help verify address safety and avoid collisions with in-flight work:
 
-- Any new or resized **ROM bank**
+- Any new or resized **ROM bank** (a module in the feature zone needs none, see section 2)
 - Any new or shared **ROM hook address**
 - Any fixed **DRAM scratch / mailbox / NVM** address
 - Any native **menu page, menu row, or custom control (`f2` / `g1` / `g2`)** slot
@@ -23,7 +23,8 @@ See [docs/architecture.md](docs/architecture.md) and [modules/registry.json](mod
 
 - **Native source modules (`modules/<name>/`)**
   - Use this for clean-room C/ASM features authored in source form and compiled directly by `core/pipeline/builder.py`.
-  - If a module is optional, provide a zero-overhead stub (see `modules/lut-3d/stub/` and `modules/usb-diag/stub/` for examples) and register it in `modules/registry.json`.
+  - Describe a new module in `modules/<name>/module.json`: sources, hooks, settings, menu rows and events. The build places code and state and generates the glue, so you do not choose an address, a menu position or a file name, and you do not write a stub. `modules/dx-fx/` is a small example, and [docs/modules.md](docs/modules.md) explains the format.
+  - Register the module in `modules/registry.json`.
 - **External third-party compatibility adapters (`compat/<name>/`)**
   - When integrating an external firmware patch or third-party project, follow the **non-fork external dynamic relocator** pattern used by `compat/nfp/` (e.g., `--with-<name> /path/to/upstream`).
   - Do **not** commit precompiled binaries, vendored upstream dumps, or encoded binary diffs (such as zlib/base64 blobs wrapped in `.json`) into this repository.
@@ -38,6 +39,12 @@ See [docs/architecture.md](docs/architecture.md) and [modules/registry.json](mod
      - `.ai_ext` must remain strictly **`< 0x4097F000`** (protects NFP writable `ap_state` alias `0x0A0FF7F000`).
      - **`0x40A06000..0x40A10000`** is permanently retired and asserted zero (`movie_hook.c` writable scratch alias `0xA10006000`).
      - **`0x40B0E000..0x40B10000`** is 100% zero-guarded for the NFP Log recording workspace.
+   - Every hook, patched stock byte, fixed DRAM block and request bit has one registered owner:
+     - `modules/<name>/module.json` holds the hooks of a module in the feature zone. Do not repeat them in `resources.json`.
+     - `modules/resources.json` holds all other hooks, shared patches, DRAM blocks and request bits. Edit it by hand. A site that two owners change needs `shared_with` and `why`. A module that uses the address of another owner's DRAM block, also through a macro, must be in the block's `used_by`.
+     - `modules/patch_sites.json` holds the other patched stock bytes. Do not edit it by hand.
+     - `verify.py --audit-source` rejects overlaps and unregistered addresses or bits. The build rejects every changed byte that its owner has not registered.
+     - After such a build, review `<output-dir>/ownership.json` and run `python3 -B -m core.pipeline.resources <output-dir>/ownership.json`. It adds the patched bytes and prints the hook entries to paste.
 2. **No Hardcoded Cross-Module Symbols or Static Preimages**
    - Never hardcode compiled addresses of another module's functions or single-build static preimages. Chain shared hooks dynamically at build time.
    - Account for all supported build combinations: **`--profile full`**, **`--profile core-no-lut`**, and **`--with-nfp`** (including language-table relocation differences when `share_tables.py` runs).

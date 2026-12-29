@@ -41,6 +41,7 @@
 #include "z8_allinone_probe.h"
 #include "af_follow.h"
 #include "z8_bird_af.h"
+#include "z8_features.h"
 _Static_assert(Z8_POL_V2_FEAT_ALL == 255u && Z8_B1_FEAT_ALL == 31u, "update AF packing");
 #if defined(__aarch64__)
 #define ENROLL_WIRE_SECTION __attribute__((section(".enroll_ux.wire"), noinline))
@@ -736,6 +737,22 @@ static int pair_recover(char drv) {
 static char active_drv_char(void) {
     uint32_t d = __atomic_load_n(&z8_nf_ctrl()->active_drive, __ATOMIC_ACQUIRE);
     return (d == 2u) ? 'B' : 'A';
+}
+
+/* core/include/z8_features.h: the file access of the modules. */
+uint32_t z8_file_read(const char *name, void *to, uint32_t capacity) {
+    char p[64];
+    uint32_t got = 0u;
+    make_fen_path(p, active_drv_char(), name);
+    return read_small_file(p, to, capacity, &got) ? got : 0u;
+}
+
+int z8_file_write(const char *name, const void *from, uint32_t bytes) {
+    ExtCfgCtx *ctx = cfg_ctx_get(0);
+    char p[64];
+    if (!ctx) return 0;
+    make_fen_path(p, active_drv_char(), name);
+    return write_small_file(ctx, p, from, bytes);
 }
 
 /* ============================================================================
@@ -1774,7 +1791,10 @@ static void load_all_configs(ExtCfgCtx *ctx, char drv) {
 
     __atomic_store_n(&c->boot_cfg_loaded, loaded_bits, __ATOMIC_RELEASE);
 
-    /* 5. C64 Picture Control store */
+    /* 5. Modules with a module.json */
+    z8_features_load();
+
+    /* 6. C64 Picture Control store */
     c64_boot_load(ctx, drv);
 }
 
@@ -1849,6 +1869,7 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
         ext_cfg_apply_pref_drive(SC_DRIVE_AUTO);
         ext_cfg_apply_c64_limit(64u);
         ext_cfg_apply_c64_hide_c20(0u);
+        z8_features_reset();
         dirty |= Z8_NF_SAVE_LIVEPHOTO | Z8_NF_SAVE_FILMSIM | Z8_NF_SAVE_LUT |
                  Z8_NF_SAVE_PORTRAIT | Z8_NF_SAVE_SQ | Z8_NF_SAVE_FACEPRIO |
                  Z8_NF_SAVE_AFOPT | Z8_NF_SAVE_SLTCARD | Z8_NF_ACT_C64_SYNC;
@@ -2137,6 +2158,7 @@ static void boot_probe_step(ExtCfgCtx *ctx, uint64_t now) {
     if (file_exists_raw("A:\\SAFE.FLAG") || file_exists_raw("A:\\FWEXT\\SAFE.FLAG") ||
         file_exists_raw("B:\\SAFE.FLAG") || file_exists_raw("B:\\FWEXT\\SAFE.FLAG")) {
         hw_set_portrait(0u);
+        z8_features_off();
         hw_set_c64_limit(9u);
         hw_set_c64_hide_c20(0u, 0);
         z8_sq_runtime_reset_dormant();
@@ -2186,6 +2208,7 @@ static void boot_probe_step(ExtCfgCtx *ctx, uint64_t now) {
         int timed_out = (now - ctx->probe_start_us >= UINT64_C(3000000));
         if (!any_phys || all_mounted || timed_out) {
             hw_set_portrait(0u);
+            z8_features_off();
             hw_set_c64_limit(9u);
             z8_sq_runtime_reset_dormant();
             z8_faceprio_reset_dormant();
@@ -2302,6 +2325,13 @@ void v71nf_ext_cfg_worker_step(void) {
     z8_allinone_worker_step();
 
     if (z8_nf_is_safe_bypass()) return;
+
+    uint32_t saved = z8_features_save();
+    if (saved) {
+        __atomic_fetch_add(&z8_nf_ctrl()->cfg_saves_ok, saved & 0xffffu, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&z8_nf_ctrl()->cfg_saves_err, saved >> 16, __ATOMIC_RELAXED);
+    }
+    z8_features_event(Z8_EVENT_TICK);
 
     af_update(ctx);
 
