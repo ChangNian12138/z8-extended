@@ -1454,7 +1454,8 @@ SECTIONS {
 
     # Birds: ALWAYS retain -mstrict-align across all 4 units (EL1 uncached DRAM safety).
     # - bird_packet.c & bird_hooks.c (EL1 hooks): pure scalar integer (-mgeneral-regs-only).
-    # - rules/bird_all.c, bird_task.c (CPU1 worker): FP/NEON permitted.
+    # - rules/bird_all.c, bird_task.c (CPU1 worker): FP/NEON permitted, and no frame records
+    #   (-fomit-frame-pointer): nothing in the firmware walks frame records.
     bird_objs: list[Path] = []
     bird_common = [f for f in aio_common if f != '-std=c11'] + ['-std=gnu17']
     for name in BIRD_AF_UNITS if plan.get('bird_af_enabled') else ():
@@ -1463,7 +1464,7 @@ SECTIONS {
         if name in ('bird_packet.c', 'bird_hooks.c'):
             bird_uflags = ['-Oz', '-mgeneral-regs-only']
         else:
-            bird_uflags = ['-Oz', '-ffp-contract=off', '-fno-math-errno']
+            bird_uflags = ['-Oz', '-ffp-contract=off', '-fno-math-errno', '-fomit-frame-pointer']
         cc_pool.add([
             live_clang, *bird_uflags, *bird_common,
             '-c', str(REPO_ROOT / 'modules/bird-af' / name), '-o', str(o),

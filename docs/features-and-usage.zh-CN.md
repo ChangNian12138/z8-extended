@@ -539,7 +539,10 @@
 python3 modules/usb-diag/host/z8_nf_probe.py info
 python3 modules/usb-diag/host/z8_nf_probe.py selftest-ro
 python3 modules/usb-diag/host/z8_nf_probe.py snap --count 5 --interval 1.0 --out z8.json
+python3 modules/usb-diag/host/z8_nf_probe.py bird
 ```
+
+`bird` 打印鸟类对焦花的时间：worker 的一个回合，回合里的取图、切块和匹配、其余部分，以及对焦读数。每项给出次数、最近一次、最大值和平均值，单位是微秒。这条命令需要构建时启用 `bird-af`。
 
 ---
 

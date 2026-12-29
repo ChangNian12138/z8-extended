@@ -126,7 +126,30 @@ struct bird_work {                      /* the worker's own */
  * D800) holds the menu off-flag and the published cached pointer. */
 struct bird_seen { uint32_t number, picture; };          /* a picture by the count of the recognition and by that of the live view */
 enum { BIRD_SEEN = 16 };
+enum { BIRD_PERF_MAGIC = 0x50465242u };                  /* 'BRFP' */
+
+/* Spans of the counter: how many, the last, the largest and the sum, in ticks. */
+struct bird_count { uint32_t n, last, max; uint64_t sum; };
+
+/* How long the worker and the focus take, for the probe to read.  It is the first part of struct bird_memory, so that
+ * it lies where the published pointer points, which is a multiple of 64.  The probe makes microseconds of the ticks with
+ * `freq`.  The worker on CPU 1 writes the first two cache lines and the focus task the third, so that the two tasks do
+ * not make each other's line invalid. */
+struct bird_perf {
+    uint32_t magic, version;             /* +0x00, +0x04: BIRD_PERF_MAGIC, 3 */
+    uint32_t freq;                       /* +0x08: the counter, Hz */
+    uint32_t catch_ups;                  /* +0x0C: how often the patch was cut out for a picture since the start, with a catch-up */
+    struct bird_count turn;              /* +0x10: a turn of the worker as a whole */
+    struct bird_count took;              /* +0x28: of it, for each turn: the picture taken, 0 without one */
+    struct bird_count found;             /* +0x40: of it, for each turn: the cut and the find of the patch, together */
+    struct bird_count rules;             /* +0x58: of it, for each turn: the rest, the rules of the two networks and the next look */
+    uint8_t alone[16];                   /* +0x70: keeps what the focus task writes off the cache line of the worker */
+    struct bird_count read;              /* +0x80: on the focus task, from looking up the cells of the firmware's map for the
+                                          * bird, through bird_read, to the order of bird_follow.  Counted only while a bird is
+                                          * held or tried */
+};
 struct bird_memory {
+    struct bird_perf perf;
     struct bird_looks looks;
     struct bird_asked asked;
     struct bird_wanted wanted;
@@ -140,7 +163,11 @@ struct bird_memory {
     uint32_t nseen;
     struct bird_exam exam;
 };
-struct bird_pictures { struct bird_patch patch; struct bird_cut part; };
+struct bird_pictures {
+    struct bird_patch patch;
+    struct bird_cut part;
+    uint64_t took, found;               /* ticks of the picture, and of the cut and the find of the patch, in the turn so far, for the probe */
+};
 
 #define BIRD_ANCHOR_VA     UINT64_C(0x0A1171D380)  /* 16 B (0xD380..0xD38F), boot-zeroed DRAM */
 #define BIRD_ANCHOR_MAGIC  UINT32_C(0x31464142)    /* 'BAF1' */
@@ -175,6 +202,11 @@ enum { BIRD_OWN_W = 576, BIRD_OWN_H = 384 };
 #define BIRD_HEAP_LEAST_BYTES ((uint32_t)BIRD_HEAP_STACK_OFF)
 #define BIRD_HEAP_TOTAL_BYTES ((uint32_t)(BIRD_HEAP_OLDER_OFF + BIRD_HEAP_PLANE_SIZE))
 
+_Static_assert(sizeof(struct bird_perf) == 152u, "bird_perf must be 152 B");
+_Static_assert(offsetof(struct bird_memory, perf) == 0u, "bird_perf must come first");
+_Static_assert(offsetof(struct bird_perf, took) == 0x28u && offsetof(struct bird_perf, found) == 0x40u && offsetof(struct bird_perf, rules) == 0x58u,
+               "took, found and rules lie where the probe reads them");
+_Static_assert(offsetof(struct bird_perf, read) == 128u, "read must have a cache line of its own");
 _Static_assert(sizeof(struct bird_looks) % 4u == 0u, "bird_looks size");
 _Static_assert(sizeof(struct bird_asked) % 4u == 0u, "bird_asked size");
 _Static_assert(sizeof(struct bird_wanted) % 4u == 0u, "bird_wanted size");

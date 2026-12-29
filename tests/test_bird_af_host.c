@@ -717,10 +717,221 @@ static void test_af_packet_aspect_bounds_and_fail_closed(void)
     puts("PASS: test_af_packet_aspect_bounds_and_fail_closed");
 }
 
+/* ---- The reading visits only the cells that can lie on a box.  They must be the cells it visited when it
+ * walked over all of them, with the same values.  The walks over all cells are kept here as the reference. ---- */
+
+static uint32_t g_rs = 20261227u;
+
+static double u01(void)
+{
+    g_rs = g_rs * 1664525u + 1013904223u;
+    return (double)((g_rs >> 8) & 0xffffu) / 65536.0;
+}
+
+static double col_edge(void) { return (double)(LEFT + CELL_W * (int)(u01() * (CELLS_X + 1)) - CELL_W); }
+static double row_edge(void) { return (double)(ABOVE + CELL_H * (int)(u01() * (CELLS_Y + 1)) - CELL_H); }
+
+/* A box on the sensor, in px: at large, and at times with a side on the edge of a cell or a hair off it, shut,
+ * inverted, far off, or not a number. */
+static struct bird_box odd_box(void)
+{
+    struct bird_box b = { u01() * 8256.0, u01() * 5504.0, u01() * 8256.0, u01() * 5504.0 };
+    double e;
+
+    switch ((int)(u01() * 14.0)) {
+    case 0: b.x0 = col_edge() + (u01() - .5) * 1e-6; break;
+    case 1: b.x1 = col_edge() + (u01() - .5) * 1e-6; break;
+    case 2: b.y0 = row_edge() + (u01() - .5) * 1e-6; break;
+    case 3: b.y1 = row_edge() + (u01() - .5) * 1e-6; break;
+    case 4: b = (struct bird_box){ col_edge(), row_edge(), col_edge(), row_edge() }; break;
+    case 5: b.x1 = b.x0 + (u01() < .5 ? 0.0 : 1e-9); break;
+    case 6: b = (struct bird_box){ b.x1, b.y1, b.x0, b.y0 }; break;
+    case 7: b.x0 -= 1e7; break;
+    case 8: b.x1 = NAN; break;
+    case 9: b.y0 = -INFINITY; break;
+    case 10: e = col_edge(); b.x0 = e - 128.0; b.x1 = e + 128.0; break;
+    case 11: e = col_edge(); b.x0 = u01() < .5 ? nextafter(e, -INFINITY) : nextafter(nextafter(e, -INFINITY), -INFINITY); break;   /* a step or two of the last bit below */
+    case 12: e = row_edge(); b.y0 = u01() < .5 ? nextafter(e, -INFINITY) : nextafter(nextafter(e, -INFINITY), -INFINITY); break;
+    case 13: e = col_edge(); b.x1 = nextafter(e, INFINITY); b.y1 = nextafter(row_edge(), INFINITY); break;
+    default: break;
+    }
+    return b;
+}
+
+/* A reading at random: pictures in the pool, each with cells that say something or not, and boxes of every kind. */
+static void random_reading(struct bird_focus *f)
+{
+    memset(f, 0, sizeof *f);
+    f->k = 1 + (int)(u01() * (2 * POOLED));
+    f->maps = 1 + (int)(u01() * (double)imin(f->k, POOLED));
+    f->started = u01() < .5;
+    f->apart = u01() * 200.0;
+    f->is.v = (u01() - .5) * 4000.0;
+    f->size = 100.0 + u01() * 3000.0;
+    f->steep = .01 + u01() * 5.0;
+    f->noise = 1.0 + u01() * 100.0;
+    for (int a = 0; a < POOLED; a++) {
+        struct bird_map *m = &f->map[a];
+
+        for (int i = 0; i < CELLS; i++) {
+            m->d[i] = (int)(u01() * 5.0) == 0 ? BIRD_INVALID : ((int)(u01() * 6000.0) - 2000) * 256;
+            m->rank[i] = (unsigned char)(u01() * 4.0);
+        }
+        m->b = odd_box();
+        m->aim = odd_box();
+        m->move = (u01() - .5) * 300.0;
+    }
+    f->last = &f->map[(f->k - 1 + POOLED) % POOLED];
+}
+
+/* The walks over all cells, as they were before the ranges were clipped. */
+static int all_pairs(const struct bird_map *now, const struct bird_map *with, int up, double ring, struct bird_cell *v)
+{
+    int n = 0;
+
+    for (int i = up; i < CELLS; i++)
+        if (has_read(now, i) && has_read(with, i - up) && touches(i, now->b, ring) && touches(i - up, now->b, ring))
+            v[n++].d = (now->d[i] - with->d[i - up]) / 256.;
+    return n;
+}
+
+static int all_weighed(struct bird_focus *f, struct bird_cell *v)
+{
+    int n = 0;
+
+    for (int age = 0; age < f->maps; age++) {
+        struct bird_map *m = past(f, age);
+
+        m->move += age && f->started ? f->apart / 1000 * f->is.v : 0;
+        for (int i = 0; i < CELLS; i++)
+            if (counts(m, i)) {
+                double in = covered(m, i), out = touches(i, m->b, 0) ? 0 : 1;
+
+                if (in > 0 || out > 0) {
+                    v[n].d = m->d[i] / 256. + m->move;
+                    v[n].in = in * SHARE(age);
+                    v[n++].out = out * SHARE(age);
+                }
+            }
+    }
+    return n;
+}
+
+static void all_pieces(const struct bird_focus *f, double about, struct bird_cell *c, unsigned char *open)
+{
+    const double deep = f->steep * f->size, same = KEEP * KEEP * f->noise * f->noise;
+
+    for (int i = 0; i < CELLS; i++) {
+        c[i] = (struct bird_cell){ 0, 0, 0 };
+        for (int age = 0; age < f->maps; age++) {
+            const struct bird_map *m = past((struct bird_focus *)f, age);
+
+            if (counts(m, i)) {
+                const double t = SHARE(age), e = m->d[i] / 256. + m->move - c[i].d;
+
+                if (c[i].in > 0 && e * e > 2 * same)
+                    continue;
+                c[i].in += t;
+                c[i].d += t / c[i].in * e;
+                c[i].out += touches(i, m->b, .5) ? 0 : t;
+            }
+        }
+        double u = c[i].d - about, v = root(same / max2(c[i].in, 1e-9));
+
+        open[i] = u >= -NECK_NEAR * deep - v && u <= NECK_FAR * deep + v && c[i].in > 0;
+    }
+}
+
+/* The range of a box holds every cell that touches it, for boxes of every kind. */
+static void test_focus_cell_span(void)
+{
+    static const double rings[] = { 0.0, .5, RING, 2.0 * RING };
+    long with_cells = 0, without = 0;
+
+    for (int t = 0; t < 40000; t++) {
+        struct bird_box b = odd_box();
+
+        for (size_t r = 0; r < sizeof rings / sizeof rings[0]; r++) {
+            int x0, x1, y0, y1, any = 0;
+
+            cell_span(b, rings[r], &x0, &x1, &y0, &y1);
+            assert(x0 >= 0 && x0 <= CELLS_X && x1 >= -1 && x1 < CELLS_X && y0 >= 0 && y0 <= CELLS_Y && y1 >= -1 && y1 < CELLS_Y);
+            for (int i = 0; i < CELLS; i++)
+                if (touches(i, b, rings[r])) {
+                    int cx = i % CELLS_X, cy = i / CELLS_X;
+
+                    any = 1;
+                    if (!(x0 <= cx && cx <= x1 && y0 <= cy && cy <= y1)) {
+                        fprintf(stderr, "cell %d (%d, %d) touches box {%g, %g, %g, %g} with ring %g but is outside %d..%d x %d..%d\n",
+                                i, cx, cy, b.x0, b.y0, b.x1, b.y1, rings[r], x0, x1, y0, y1);
+                        abort();
+                    }
+                }
+            with_cells += any;
+            without += !any;
+        }
+    }
+    assert(with_cells > 1000 && without > 1000);          /* both kinds of scene came up, and many of each */
+    printf("PASS: test_focus_cell_span (%ld ranges with cells, %ld without)\n", with_cells, without);
+}
+
+/* The walks over a range of cells take the same cells, in the same order and with the same values, as the walks over all of them. */
+static void test_focus_clipped_walks(void)
+{
+    struct bird_focus f, g;
+    static struct bird_cell got[POOLED * CELLS + 1], want[POOLED * CELLS + 1], ref[CELLS];
+    unsigned char open[CELLS];
+    long counted = 0, opened = 0;
+
+    for (int t = 0; t < 4000; t++) {
+        random_reading(&f);
+
+        /* 1. the pairs of the scatter: with the picture before, and with the row above when there is none */
+        for (int kind = 0; kind < 2; kind++) {
+            const struct bird_map *now = f.last, *with = kind ? &f.map[(f.k * 7) % POOLED] : now;
+            int up = kind ? 0 : CELLS_X;
+
+            for (int ring = 0; ring < 2; ring++) {
+                int n = pairs(now, with, up, ring * RING, got), m = all_pairs(now, with, up, ring * RING, want);
+
+                assert(n == m);
+                for (int k = 0; k < n; k++)
+                    assert(memcmp(&got[k].d, &want[k].d, sizeof got[k].d) == 0);
+                counted += n;
+            }
+        }
+
+        /* 2. the cells weighed for a reading: they move with the bird, so each side has a copy of its own */
+        g = f;
+        int n = weigh_cells(&g), m = all_weighed(&f, want);
+
+        assert(n == m);
+        for (int k = 0; k < n; k++)
+            assert(memcmp(&g.cell[k], &want[k], sizeof want[k]) == 0);
+        counted += n;
+
+        /* 3. the cells of the shape: what each cell weighs, and which are open to the bird */
+        double about = 500.0 + u01() * 3000.0;          /* um, as the distances of the cells are */
+
+        all_pieces(&f, about, ref, open);
+        g = f;
+        (void)pieces(&g, about, 50.0 + u01() * 500.0);
+        assert(memcmp(g.cell, ref, CELLS * sizeof ref[0]) == 0);
+        for (int i = 0; i < CELLS; i++) {
+            opened += open[i] != 0;
+            assert((g.piece[i] == OTHER) == !open[i]);
+        }
+    }
+    assert(counted > 100000 && opened > 1000);          /* cells came out open, so the marks were compared too */
+    printf("PASS: test_focus_clipped_walks (%ld cells taken, %ld of them open, over 4000 readings)\n", counted, opened);
+}
+
 int main(void)
 {
     test_math_ex_and_share();
     test_focus_duplicate_timestamps_and_read();
+    test_focus_cell_span();
+    test_focus_clipped_walks();
     test_motion_patch();
     test_rules_lifecycle();
     test_anchor_and_fail_closed();

@@ -14,6 +14,7 @@ Usage:
   python z8_nf_probe.py info
   python z8_nf_probe.py snap --count 5 --interval 1.0 --out z8_diag.json
   python z8_nf_probe.py peek 0xA1171B090 112
+  python z8_nf_probe.py bird
   python z8_nf_probe.py selftest-ro
 """
 from __future__ import annotations
@@ -55,8 +56,16 @@ V71R7_DRAM_FLIGHT_RING_VA = 0xA11641000
 V71R7_DRAM_FLIGHT_HEAD_VA = 0xA11641800
 V71R7_DRAM_HEARTBEATS_VA  = 0xA11641808
 V71R7_DRAM_WATCHDOG_VA    = 0xA11641908
+ADDR_BIRD_ANCHOR           = 0xA1171D380  # bird AF anchor (16 B): magic, menu off-flag, pointer to struct bird_memory
 
 MAGIC_CTRL    = 0x31464E5A  # "ZNF1"
+MAGIC_BIRD_ANCHOR = 0x31464142  # "BAF1"
+MAGIC_BIRD_PERF   = 0x50465242  # "BRFP": the timing block at the start of struct bird_memory
+BIRD_PERF_NAMES   = ("turn", "took", "found", "rules", "read")
+BIRD_PERF_OFFSETS = (0x10, 0x28, 0x40, 0x58, 0x80)  # struct bird_count of each name in version 3; `read` has a cache line of its own
+BIRD_PERF_VERSION = 3
+BIRD_PERF_BYTES   = 152
+BIRD_COUNT_BYTES  = 24           # struct bird_count: n, last, max, pad, sum, in ticks
 MAGIC_FXREG   = 0x47525846  # "FXRG"
 MAGIC_NPTP    = 0x5054504E  # "NPTP"
 MAGIC_ANCHOR  = 0x56373137  # "V717"
@@ -524,6 +533,40 @@ def decode_flight_ring(rm: ReadOnlyReader) -> dict:
     }
 
 
+def decode_bird_perf(rm: ReadOnlyReader) -> dict:
+    """Timing of the bird AF worker (CPU 1) and of the focus reading: struct bird_perf, the first 152 B of struct bird_memory."""
+    magic, off_flag, mem_ptr = struct.unpack("<IIQ", rm.read(ADDR_BIRD_ANCHOR, 16))
+    out = {"anchor_magic": hex(magic), "anchor_ok": magic == MAGIC_BIRD_ANCHOR, "menu_off": off_flag, "mem_ptr": hex(mem_ptr)}
+    if magic != MAGIC_BIRD_ANCHOR or not valid_ram(mem_ptr, BIRD_PERF_BYTES):
+        out["state"] = "bird AF has no memory yet: not started, or a build without it"
+        return out
+    raw = rm.read(mem_ptr, BIRD_PERF_BYTES)
+    magic, version, hz, catch_ups = struct.unpack_from("<4I", raw, 0)
+    if magic != MAGIC_BIRD_PERF:
+        out["state"] = "no timing block at the pointer: a build without it"
+        return out
+    out["version"] = version
+    if version != BIRD_PERF_VERSION:
+        out["state"] = f"timing block of version {version}: this probe reads version {BIRD_PERF_VERSION}"
+        return out
+    if hz == 0:
+        out["state"] = "timing block with a counter rate of 0: not usable"
+        return out
+    out["state"] = "ok"
+    out["counter_hz"] = hz
+    out["catch_ups"] = catch_ups            # how often the patch was cut out for a picture with a catch-up
+
+    def us(ticks: float) -> float:
+        return round(ticks * 1e6 / hz, 1)
+
+    for name, off in zip(BIRD_PERF_NAMES, BIRD_PERF_OFFSETS):
+        n, last, mx, total = struct.unpack_from("<III4xQ", raw, off)
+        out[name] = {"n": n, "ticks": {"last": last, "max": mx, "sum": total},
+                     "last_us": us(last), "max_us": us(mx), "mean_us": (us(total / n) if n else None),
+                     "consistent": last <= mx}      # last above max: the reader caught the count half updated
+    return out
+
+
 def take_snapshot(rm: ReadOnlyReader, ptrs: dict) -> dict:
     csl_magic, csl_drv = struct.unpack("<II", rm.read(ADDR_CSL1, 8))
     csl_ch = "A" if csl_drv in (1, 65) else ("B" if csl_drv in (2, 66) else str(csl_drv))
@@ -609,6 +652,8 @@ def main() -> None:
 
     sub.add_parser("selftest-ro", help="Verify firmware rejects writes, AT, shell, Linux bridge & MMIO")
 
+    sub.add_parser("bird", help="Timing of the bird AF worker and of the focus reading")
+
     args = ap.parse_args()
     with open_transport() as transport:
         client = Client(transport)
@@ -642,6 +687,15 @@ def main() -> None:
         if args.cmd == "selftest-ro":
             res = run_selftest_ro(client, rm.debug)
             print(json.dumps({"readonly_selftest_passed": True, "checks": res}, indent=2))
+            return
+
+        if args.cmd == "bird":
+            b = decode_bird_perf(rm)
+            print(json.dumps(b, indent=2))
+            if b.get("state") == "ok":
+                for name in BIRD_PERF_NAMES:
+                    t = b[name]
+                    print(f"{name:6s} n={t['n']:9d} last={t['last_us']:8.1f} us  max={t['max_us']:8.1f} us  mean={t['mean_us']} us" + ("" if t["consistent"] else "  (torn: last above max)"))
             return
 
         if args.cmd == "peek":

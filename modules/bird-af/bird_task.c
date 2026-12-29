@@ -28,13 +28,42 @@ enum { AREA_WIDE_S = 3, AREA_WIDE_L = 4, AREA_3D = 5, AREA_AUTO = 6, AREA_TRACKI
 
 extern int z8_fp_bird_snapshot_l0(uint32_t *seq, uint32_t *w, uint32_t *h, uint32_t *cv_fid, int32_t *cv_w, int32_t *cv_h);
 extern int z8_fp_bird_copy_strip_nv12_hd(uint32_t seq, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t dst_w, uint32_t dst_h, int32_t strip_y, int32_t strip_h, uint8_t *out_y, uint8_t *out_uv, uint32_t *hold_us);
-extern uint8_t *z8_fp_bird_get_strip_scratch(void);
 extern uint8_t *z8_fp_bird_get_picture_room(uint32_t bytes);
 extern int m1_rom_civac(void *addr, uint32_t bytes);
 
 static inline volatile Z8AiSlotDesc *finder(void) { return ((volatile Z8AiHubState *)(uintptr_t)Z8_AI_HUB_STATE_VA)->slots; }
 static inline Z8M1U384ArmState *examiner(void) { return (Z8M1U384ArmState *)(uintptr_t)Z8_M1_ARM_STATE_VA; }
 static inline int second_runs(void) { return *(const volatile uint32_t *)(uintptr_t)0x0A02E7FA64u == 2u; }          /* the second accelerator sleeps in between */
+
+/* ---- the times of the worker and of the reading, for the probe ---- */
+
+static inline uint64_t bird_ticks(void)
+{
+    uint64_t c;
+
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(c));
+    return c;
+}
+
+static inline uint32_t bird_hz(void)
+{
+    uint64_t f;
+
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
+    return (uint32_t)(f ? f : 24000000u);
+}
+
+/* One span of the counter more: how many, the last, the largest and the sum, in ticks. */
+static inline void bird_count(struct bird_count *c, uint64_t span)
+{
+    const uint32_t ticks = span > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)span;          /* a span that long is a fault */
+
+    c->n++;
+    c->last = ticks;
+    if (ticks > c->max)
+        c->max = ticks;
+    c->sum += ticks;
+}
 
 /* ---- the pictures ---- */
 
@@ -69,6 +98,9 @@ static struct bird_memory *bird_ensure_mem(void)
             *p = 0;
         m->work.planes = whole ? 2 : 1;
         m->exam.task = whole ? 0 : -1;
+        m->perf.magic = BIRD_PERF_MAGIC;
+        m->perf.version = 3u;
+        m->perf.freq = bird_hz();
         __atomic_store_n(&a->mem_ptr, (uint64_t)(uintptr_t)m, __ATOMIC_RELEASE);
         __atomic_store_n(&a->magic, BIRD_ANCHOR_MAGIC, __ATOMIC_RELEASE);
         return m;
@@ -91,25 +123,28 @@ static void keep_picture(struct bird_memory *m, struct view *v)
 {
     struct bird_work *t = &m->work;
     const int to = t->planes > 1 && !t->newest;
-    uint8_t *room = room_of(m, to), *colour = z8_fp_bird_get_strip_scratch();
+    uint8_t *room = room_of(m, to);          /* the luma alone: nothing of the bird reads the chroma */
+    struct bird_pictures *pics = bird_pics(m);
+    const uint64_t t0 = bird_ticks();
     uint32_t hold;
 
     t->kept[to] = 0;
-    for (int i = 0; colour && i < 3; i++) {
+    for (int i = 0; i < 3; i++) {
         int at = 0;
 
         if (i && !look_up(v))
             continue;
-        while (at < OWN_H && z8_fp_bird_copy_strip_nv12_hd(v->seq, 0, 0, (int)v->w, (int)v->h, OWN_W, OWN_H, at, STRIP, room + at * OWN_W, colour, &hold))
+        while (at < OWN_H && z8_fp_bird_copy_strip_nv12_hd(v->seq, 0, 0, (int)v->w, (int)v->h, OWN_W, OWN_H, at, STRIP, room + at * OWN_W, 0, &hold))
             at += STRIP;
         if (at >= OWN_H) {
             v->y = room;
             t->kept[to] = v->seq;
             t->took[to] = v->ms;
             t->newest = to;
-            return;
+            break;
         }
     }
+    pics->took += bird_ticks() - t0;
 }
 
 static struct bird_plane plane(const struct view *v)
@@ -153,6 +188,8 @@ static void cut_out(struct bird_pictures *pics, const struct bird *s, const stru
     big = s->part[BIRD_HEAD].on ? s->part + BIRD_HEAD : p;
     c->at = (struct bird_point){ p->x / s->fw + by.x, p->y / s->fh + by.y };
     c->gone = (struct bird_point){ 0, 0 };
+    const uint64_t t0 = bird_ticks();
+
     bird_patch_cut(patch, &q, c->at, max2(max2(big->w, GRASP * bird->w) / s->fw, max2(big->h, GRASP * bird->h) / s->fw));
     for (int i = 0; i < PATCH * PATCH; i++) {
         c->t[i] = patch->t[i];
@@ -162,6 +199,7 @@ static void cut_out(struct bird_pictures *pics, const struct bird *s, const stru
     c->half = patch->half;
     c->ms = c->was = v->ms;
     c->on = imin(across, down) > DETAIL * PATCH * PATCH;
+    pics->found += bird_ticks() - t0;
 }
 
 /* How far the frame has to go for this picture.  A bird that is not found, behind a twig or because it has turned, flies on: for a moment the frame does too. */
@@ -176,10 +214,13 @@ static int follow(struct bird_pictures *pics, const struct view *v, struct bird_
     int found = 0;
 
     if (v->y && c->on && v->ms - c->ms <= LASTS) {
+        const uint64_t t0 = bird_ticks();
+
         for (int i = 0; i < PATCH * PATCH; i++)
             patch->t[i] = c->t[i];
         patch->half = c->half;
         found = bird_patch_find(patch, &p, c->at, on, &seen) >= FIT;
+        pics->found += bird_ticks() - t0;
     }
     if (found)
         to = seen;
@@ -293,6 +334,7 @@ static int catch_up(struct bird_memory *m, const struct view *v, uint32_t seq, s
             speed = (struct bird_point){ fast.x * turn / (v->ms - then.ms), fast.y * turn / (v->ms - then.ms) };
     }
     cut_out(pics, &m->rules, &then, by);
+    m->perf.catch_ups++;
     c->ms = v->ms;
     c->speed = speed;
     *way = by;
@@ -997,7 +1039,9 @@ static void turn(struct bird_memory *m, const struct bird_looks *l, struct view 
     struct bird_part said[BIRD_PARTS];
     const int k = t->k;
     int was, first, how, followed, along, looked = 0, spoke = 0;
+    uint64_t t0;
 
+    t0 = bird_ticks();
     if (l && l->held != (uint32_t)s->held) {          /* AF-ON: a proven bird that is seen stays, whoever lets go or presses again.  Else what was found before the first press counts, nothing more */
         if (!bird_stays(s) && (s->held || t->used)) {
             bird_again(s);
@@ -1050,6 +1094,17 @@ static void turn(struct bird_memory *m, const struct bird_looks *l, struct view 
         t->due = 0;
     }
     t->k = k + 1;
+    {
+        const uint64_t t2 = bird_ticks();
+
+        const uint64_t took = pics->took, found = pics->found;
+
+        pics->took = pics->found = 0;
+        bird_count(&m->perf.took, took);              /* the turn as a whole, and of it the picture taken, the cut and the find, and the rest */
+        bird_count(&m->perf.found, found);
+        bird_count(&m->perf.rules, t2 - t0 - took - found);
+        bird_count(&m->perf.turn, t2 - t0);
+    }
 }
 
 uint32_t z8_bird_af_turn(void)
@@ -1306,6 +1361,7 @@ int z8_bird_lens_order(struct bird_memory *m, uintptr_t in, uintptr_t me)
     uintptr_t at = LENS_STATE_AT + (lens_word(in + 0x18) & 0xFF) * (uintptr_t)LENS_STATES, camera = (uintptr_t)lens_wide(in);
     int32_t now = lens_word(me + 0x24), steps = lens_word(me + 0x20), v = lens_word(me + 0x18), lens, zero, d, tried, stands, anew, goal, low, high, held, same, known;
     double to[2], forecast, speed, way, most = LENS_ANYWHERE;
+    uint64_t t0;
 
     bird_get(t, &m->target, sizeof *t);          /* else that of the last reading */
     if (!bird_state_current(m, t->area, t->fw, t->fh) || !lens_in_dram(camera) || lens_word(camera + LENS_FACTORS + 8) < LENS_LEAST)
@@ -1321,6 +1377,7 @@ int z8_bird_lens_order(struct bird_memory *m, uintptr_t in, uintptr_t me)
     lens = (int32_t)p->um;
     zero = lens + lens_shift(me);
     v = lens_word(me + 0x14) || v == BIRD_INVALID ? BIRD_INVALID : v + zero + lens_word(camera + LENS_TRIM);          /* a phase alone; the cells of the map hold the fine tuning already */
+    t0 = bird_ticks();
     if (anew) {
         bird_focus_start(q);
         s->run = t->run;
@@ -1360,6 +1417,8 @@ int z8_bird_lens_order(struct bird_memory *m, uintptr_t in, uintptr_t me)
     s->z = to[0];
     s->v = to[1];
     s->t = now;
+    if (t->kind != BIRD_FREE)          /* without a bird held or tried the cells are not looked at: that is no reading */
+        bird_count(&m->perf.read, bird_ticks() - t0);
     if (held && d != BIRD_INVALID && q->started && !q->doubts && mag(q->is.x * 256 - lens) <= q->sharp * 256) {
         s->good = !s->lost && now - s->had < LENS_BLIND ? s->good + now - s->had : 0;
         s->had = now;
