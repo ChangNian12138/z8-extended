@@ -8,6 +8,7 @@
 
 #include "z8_display_menu.h"
 #include "z8_display_scene.h"
+#include <stddef.h>
 #include <stdatomic.h>
 
 /* Target-pinned Nikon Z8 C3.11 GUI / OpenVG ROM & DRAM entry-point table. */
@@ -81,6 +82,11 @@ typedef struct {
     uintptr_t vgGetMatrix;
     uintptr_t vgGetPixels;
     uintptr_t vgSetPixels;
+    /* Append only. The builder relocates several slots in the prefix. */
+    uintptr_t vgSetiv;
+    uintptr_t vgGetiv;
+    uintptr_t vgGetVectorSize;
+    uintptr_t vgChildImage;
 } FxNativeDisplayProfile;
 
 extern const FxNativeDisplayProfile fx_native_display_profile;
@@ -107,7 +113,20 @@ typedef struct {
     uint32_t error;
     uint32_t restores;
     uint8_t segments[128u * 5u];
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+    /* Reserve the final quad's 32 bytes for the painter. The two regions
+     * never overlap, even when a scene reuses a previously bound display.
+     * Live Photo and playback embed this struct in their cross-bank ABI. */
+    uint32_t coordinates[127u * 8u];
+    FxNativePaint paint;
+    void *paint_context;
+    _Atomic uint32_t repaint;   /* Owner consumes with atomic_exchange. */
+    _Atomic uint32_t painting;
+    _Atomic uint32_t paint_stage;
+    FxResult paint_result;
+#else
     uint32_t coordinates[128u * 8u];
+#endif
     uint64_t original_objects[32][4];
     uint32_t original_object_count;
     uintptr_t application;
@@ -119,15 +138,12 @@ typedef struct {
     uint32_t exact_colors;
     uint32_t target[3];
     uint32_t target_was_enabled;
-#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
-    FxNativePaint paint;
-    void *paint_context;
-    _Atomic uint32_t repaint;   /* Owner consumes with atomic_exchange. */
-    _Atomic uint32_t painting;
-    _Atomic uint32_t paint_stage;
-    FxResult paint_result;
-#endif
 } FxNativeDisplay;
+
+_Static_assert(offsetof(FxNativeDisplay, object) == 0u &&
+               offsetof(FxNativeDisplay, coordinates) == 888u &&
+               offsetof(FxNativeDisplay, original_objects) == 4984u &&
+               sizeof(FxNativeDisplay) == 6072u, "native display ABI");
 
 typedef struct {
     uintptr_t address;

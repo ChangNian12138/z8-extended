@@ -31,6 +31,7 @@
 #define Z8_VG_CLEAR_COLOR        0x1121u
 #define Z8_VG_MASKING            0x1130u
 #define Z8_VG_SCISSORING         0x1131u
+#define Z8_VG_SCISSOR_RECTS      0x1106u
 #define Z8_VG_COLOR_TRANSFORM    0x1170u
 #define Z8_VG_MATRIX_PATH        0x1400
 #define Z8_VG_MATRIX_IMAGE       0x1401
@@ -286,7 +287,7 @@ static void push_rect_quad(FxNativeDisplay *disp, uint32_t vg_path, uint32_t *qu
     fx_memcpy(disp->coordinates + idx * 8u, quad, sizeof(quad));
     fx_memcpy(disp->segments + idx * 5u, segs, sizeof(segs));
     ++idx;
-    if (idx == 128u) {
+    if (idx * sizeof(quad) == sizeof(disp->coordinates)) {
         submit_rect_batch(disp, vg_path, idx);
         idx = 0u;
     }
@@ -430,8 +431,8 @@ static uint32_t draw_rgba_image(FxNativeDisplay *disp, const FxSceneCommand *cmd
 #if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
 enum { PAINT_IDLE, PAINT_BUSY, PAINT_ARMED };
 
-/* No scene translation or implicit clear. The painter owns any additional VG
- * state (e.g. scissor rectangles and stroke parameters) it chooses to change. */
+/* No scene translation or implicit clear. A painter must restore any additional
+ * state (e.g. stroke parameters) it chooses to change. */
 static FxResult paint_vg(FxNativeDisplay *disp)
 {
     static const uint32_t keys[] = {
@@ -453,11 +454,24 @@ static FxResult paint_vg(FxNativeDisplay *disp)
 
     uint32_t mode = Z8_CALL(vgGeti, uint32_t (*)(uint32_t))(Z8_VG_MATRIX_MODE);
     uint32_t fill = Z8_CALL(vgGetPaint, uint32_t (*)(uint32_t))(Z8_VG_FILL_PATH);
+    /* Direct paint never batches scene geometry. Borrow the inactive path
+     * scratch to save even a disabled scissor list without growing the stack. */
+    int32_t *rects = (int32_t *)disp->coordinates;
+    int32_t count = Z8_CALL(vgGetVectorSize, int32_t (*)(uint32_t))(Z8_VG_SCISSOR_RECTS);
+    uint32_t err;
+    if ((uint32_t)count > 128u || count % 4) {
+        err = Z8_CALL(vgGetError, uint32_t (*)(void))();
+        rc = FX_BOUNDS;
+        goto unlock;
+    }
+    if (count) {
+        Z8_CALL(vgGetiv, void (*)(uint32_t, int32_t, int32_t *))(Z8_VG_SCISSOR_RECTS, count, rects);
+    }
     Z8_CALL(vgGetfv, void (*)(uint32_t, int32_t, void *))(Z8_VG_CLEAR_COLOR, 4, clear);
     for (uint32_t i = 0; i < NKEYS; ++i) {
         saved[i] = Z8_CALL(vgGeti, uint32_t (*)(uint32_t))(keys[i]);
     }
-    uint32_t err = Z8_CALL(vgGetError, uint32_t (*)(void))();
+    err = Z8_CALL(vgGetError, uint32_t (*)(void))();
     if (err) {
         goto unlock;
     }
@@ -483,6 +497,8 @@ static FxResult paint_vg(FxNativeDisplay *disp)
 
     Z8_CALL(vgSetPaint, void (*)(uint32_t, uint32_t))(fill, Z8_VG_FILL_PATH);
     Z8_CALL(vgSetfv, void (*)(uint32_t, int32_t, const void *))(Z8_VG_CLEAR_COLOR, 4, clear);
+    Z8_CALL(vgSetiv, void (*)(uint32_t, int32_t, const int32_t *))(
+        Z8_VG_SCISSOR_RECTS, count, count ? rects : NULL);
     for (uint32_t i = 0; i < NKEYS; ++i) {
         Z8_CALL(vgSeti, void (*)(uint32_t, int32_t))(keys[i], (int32_t)saved[i]);
     }

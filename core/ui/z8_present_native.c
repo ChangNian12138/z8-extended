@@ -44,6 +44,10 @@ static void bind_graphics(ZpVg *out) {
     BIND(vgDrawImage);
     BIND(vgGetPixels);
     BIND(vgSetPixels);
+    BIND(vgSetiv);
+    BIND(vgGetiv);
+    BIND(vgGetVectorSize);
+    BIND(vgChildImage);
 #undef BIND
     out->create_path = vg->vgCreatePath ? create_path : NULL;
 }

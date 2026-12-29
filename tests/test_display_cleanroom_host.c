@@ -150,6 +150,25 @@ static uint32_t mock_ext_draw(void *surf, void *a, void *b) {
     return cb ? cb(g_inserted_obj, NULL) : 1u;
 }
 static uint32_t mock_vg_err(void) { return g_mock_vg_err_code; }
+static int32_t g_rects[128], g_rect_count;
+static int32_t mock_vector_size(uint32_t k) {
+    assert(k == 0x1106 && g_rpc_lock_held);
+    return g_rect_count;
+}
+static void mock_getiv(uint32_t k, int32_t count, int32_t *dst) {
+    assert(k == 0x1106 && count > 0 && count == g_rect_count && count <= 128);
+    fx_memcpy(dst, g_rects, (size_t)count * sizeof *dst);
+}
+static void mock_setiv(uint32_t k, int32_t count, const int32_t *src) {
+    assert(k == 0x1106 && count >= 0 && count <= 128 && count % 4 == 0);
+    assert((count == 0) == (src == NULL));
+    if (count) fx_memcpy(g_rects, src, (size_t)count * sizeof *src);
+    g_rect_count = count;
+}
+static uint32_t mock_child(uint32_t parent, int32_t x, int32_t y, int32_t w, int32_t h) {
+    assert(parent == 19u && x == 8 && y == 4 && w == 16 && h == 16);
+    return 20u;
+}
 static uint32_t mock_vg_geti(uint32_t k) {
     if (k == 0x1131u) return (uint32_t)g_scissor_state;
     if (k == 0x1100u) return (uint32_t)g_matrix_mode;
@@ -186,7 +205,11 @@ static uint32_t mock_vg_get_paint(uint32_t m) { assert(m == 2u); return g_fill_p
 static void mock_vg_set_paint(uint32_t p, uint32_t m) { assert(m == 2u); g_fill_paint = p; }
 static void mock_vg_set_pi(uint32_t o, uint32_t k, int32_t v) { (void)o;(void)k;(void)v; }
 static void mock_vg_set_pfv(uint32_t o, uint32_t k, int32_t n, const void *v) { (void)o;(void)k;(void)n;(void)v; }
-static void mock_vg_append(uint32_t p, int32_t n, const uint8_t *s, const void *c) { assert(p == 7u && n > 0 && s && c); }
+static void mock_vg_append(uint32_t p, int32_t n, const uint8_t *s, const void *c) {
+    assert(p == 7u && n > 0 && n % 5 == 0 && s && c);
+    assert((size_t)n <= sizeof(((FxNativeDisplay *)0)->segments));
+    assert((size_t)(n / 5) * 8u * sizeof(uint32_t) <= sizeof(((FxNativeDisplay *)0)->coordinates));
+}
 static void mock_vg_draw_path(uint32_t p, uint32_t m) { assert(p == 7u && m == 2u); ++g_vg_draws; }
 static void mock_vg_clear_path(uint32_t p, uint32_t c) { assert(p == 7u && c == 0xfffu); }
 static void mock_vg_destroy_path(uint32_t p) { assert(p == 7u); }
@@ -269,6 +292,10 @@ const FxNativeDisplayProfile fx_native_display_profile = {
     .vgSetParameteri = P(mock_vg_set_pi),
     .vgSetfv = P(mock_vg_setfv),
     .vgSeti = P(mock_vg_seti),
+    .vgSetiv = P(mock_setiv),
+    .vgGetiv = P(mock_getiv),
+    .vgGetVectorSize = P(mock_vector_size),
+    .vgChildImage = P(mock_child),
 };
 
 static void test_memory_primitives(void)
@@ -373,6 +400,32 @@ static void test_native_display_lifecycle(void)
     assert(g_scissor_state == 1 && !g_gfx_lock_held && !g_rpc_lock_held);
     g_vg_draw_pending = 0u;
     g_vg_clear_pending = 0u;
+}
+
+static void test_native_display_batches(void)
+{
+    /* A single color run crosses two full batches. In the direct build
+     * the last two quads need a third draw, clear of the painter fields. */
+    g_cur_view = (uintptr_t)g_view;
+    init_mock_surface();
+    FxSceneCommand cmds[257] = {{FX_SCENE_CLEAR, 0, 0, 0, 0, 0}};
+    for (uint32_t i = 1; i <= 256; ++i)
+        cmds[i] = (FxSceneCommand){FX_SCENE_RECT, i, 8, 1, 16, 0x22cc88};
+    FxDemoScene scene = {1024, 682, 257, 257, cmds, NULL, 0, 0};
+    FxNativeDisplay disp = {.exact_colors = 1u};
+    uint32_t draws = g_vg_draws;
+    assert(fx_native_display_attach_global(&disp, &scene) == FX_OK);
+    assert(fx_native_display_present(&disp, &scene) == FX_OK);
+    assert(disp.rectangles == 257u); /* One native background and 256 VG quads. */
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+    assert(g_vg_draws - draws == 3u);
+    assert(!disp.paint && !disp.paint_context && !disp.repaint && !disp.painting);
+    assert(!disp.paint_stage && disp.paint_result == FX_OK);
+#else
+    assert(g_vg_draws - draws == 2u);
+#endif
+    fx_native_display_detach(&disp);
+    assert(!disp.attached && !g_inserted_obj);
 }
 
 #define ICON32_SELECT(d)        mock_icon32_select(d)
@@ -556,6 +609,13 @@ static FxResult probe_paint(void *context, const ZpPaintTarget *t) {
     assert(!n->display.scene && g_inserted_obj && t->vg == &n->vg);
     assert(t->vg->vgClear == mock_vg_clear && t->vg->vgSetfv == mock_vg_setfv);
     assert(t->vg->create_path && t->vg->create_path() == 7u);
+    assert(t->vg->vgChildImage(19, 8, 4, 16, 16) == 20);
+    const int32_t clips[] = {6, 8, 12, 10, 60, 80, 120, 100};
+    int32_t actual[8];
+    t->vg->vgSetiv(0x1106, 8, clips);
+    assert(t->vg->vgGetVectorSize(0x1106) == 8);
+    t->vg->vgGetiv(0x1106, 8, actual);
+    assert(!fx_memcmp(actual, clips, sizeof actual));
     assert(t->now_ms == p->now && t->generation == p->view.generation);
     assert(t->output.epoch == n->output.epoch && t->output.target == n->output.target);
     assert(t->output.width == 1024 && t->output.height == 682);
@@ -597,12 +657,17 @@ static void bind_probe(PaintProbe *p) {
 
 static FxResult probe_present(PaintProbe *p, uint32_t now) {
     p->now = now;
+    int32_t before[128], count = g_rect_count;
+    fx_memcpy(before, g_rects, sizeof before);
     uint32_t paints = p->paints, finishes = g_vg_finishes, clears = g_vg_clears;
     FxResult rc = zp_native_present(&p->native, p->page, &p->session, &p->view, now);
     assert(!g_gui_lock_held && !g_gfx_lock_held && !g_rpc_lock_held);
     assert(g_rpc_locks == g_rpc_unlocks && g_vg_clear_pending == 0);
     assert(g_vg_finishes - finishes == p->paints - paints);
     assert(g_vg_clears - clears == p->paints - paints);
+    assert(g_rect_count == count);
+    if (count > 0 && count <= 128)
+        assert(!fx_memcmp(before, g_rects, (size_t)count * sizeof *before));
     assert(g_matrix_mode == 0x1400 && g_blend_mode == 0x2000 && g_scissor_state == 1);
     assert(g_fill_paint == 5 && g_clear_color[3] == 0);
     assert(g_matrices[0][0] == 0 && g_matrices[1][0] == 0);
@@ -634,6 +699,8 @@ static void test_direct_paint(void) {
     assert(zp_native_due(n, 8) && zp_native_wait(n, 8, 40) == 0);
 
     p.delay = UINT32_MAX;
+    g_rect_count = 128;
+    for (int i = 0; i < 128; ++i) g_rects[i] = 500 + i;
     assert(probe_present(&p, 8) == FX_OK && !zp_native_due(n, 9));
     assert(zp_native_wait(n, 9, 100) == 100);
     /* Unsolicited GUI redraws coalesce. Only owner present can enter paint. */
@@ -717,6 +784,13 @@ static void test_direct_paint(void) {
     g_mock_vg_err_code = 0x1005;
     assert(probe_present(&p, 23) == FX_IO && p.paints == paints && !g_inserted_obj);
     g_mock_vg_err_code = 0;
+    const int32_t invalid[] = {-4, 3, 132};
+    for (unsigned i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
+        bind_probe(&p);
+        g_rect_count = invalid[i];
+        assert(probe_present(&p, 23) == FX_BOUNDS && p.paints == paints && !g_inserted_obj);
+    }
+    g_rect_count = 0;
     FxSceneCommand commands[2][64];
     for (int i = 0; i < 2; ++i) {
         n->buffers[i].commands = commands[i];
@@ -737,6 +811,7 @@ int main(void)
     test_memory_primitives();
     test_scene_and_glyphs();
     test_native_display_lifecycle();
+    test_native_display_batches();
     test_icon32_ovg_rpc_lock_and_finish_contract();
     test_native_presentation();
     puts("[PASS] clean-room core/display memory + scene + glyph + OpenVG lifecycle + icon32 RPC/vgFinish contract");

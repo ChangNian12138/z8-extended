@@ -35,3 +35,13 @@ unset Z8_UI_ROOT
 - z8-extended 保留[原厂行表](ui-framework.zh-CN.md)、[菜单桥接](../core/ui/z8_present_menu.c)、[场景桥接](../core/ui/z8_present_scene.c)、[只读主体适配](../modules/ai-af/ui/z8_focus_subject.c)、原厂输入及存储访问。[菜单测试](../tests/ui/menu.sh)覆盖 `Z8_UI_PLUGIN_MANAGER` 管理页与真实行表。
 - [原厂呈现器](../core/ui/z8_present_native.c)读取硬件时钟，给 SDK 绑定类型化的 VG 函数。[显示驱动](../core/display/native_display.c)管理原厂地址、画布、锁、状态恢复和提交。启用直绘时所有相关编译单元统一设置 `Z8_UI_DIRECT_PAINT=1`。[直绘测试](../tests/ui/paint.sh)将新仓的标记示例链接到模拟页面，覆盖两种构建配置。
 - 页面所属任务负责在导航后请求重绘，成功释放前必须保留后端和上下文。默认固件没有启用卡包加载或 LVGL。
+
+## 编译直绘路径
+
+在常规 `build.py` 参数中加上 `--ui-direct-paint`，为显示驱动、动态照片、扩展菜单和回放统一启用直绘。构建器保留两个直绘入口，供载荷链接，并将开关写入 `manifest.json`。开发时可用 `--main-only`。单独编译的后端需使用相同开关和配套 SDK。
+
+两种模式的内嵌显示对象均为 6,072 字节。开启直绘后，绘制状态占用原来一个矩形的 32 字节，场景批次容量从 128 调整为 127，动态照片和回放字段的偏移保持不变。用 Clang 运行 `bash tests/ui/abi.sh` 可编译并逐字节比较两对 AArch64 对象。
+
+独立的只读 OpenVG 函数表在 `vgSetPixels` 后追加[新入口](https://github.com/YCX81/z8-ui/blob/main/docs/ui-backend.zh-CN.md#裁剪矩形与子图)。链接器给出表后的代码起点。函数表与宿主须配套构建。驱动借用直绘时闲置的路径缓冲区保存最多 32 个裁剪矩形，先恢复列表，再恢复启用状态。
+
+完成构建后，使用 Clang、ld.lld 和 llvm-nm 运行 `bash tests/ui/target.sh path/to/output`。该命令还会仅用 `stage1/payload.ld` 实际导出的符号链接标记示例、呈现器和场景回退路径。即使常规部分链接成功，缺失的驱动符号也会在这一步报错。

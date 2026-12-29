@@ -687,6 +687,7 @@ def run_build(
     with_nfp_bundle: Path | None = None,
     with_spaf_repo: Path | None = None,
     main_only: bool = False,
+    ui_direct_paint: bool = False,
     jobs: int = 0,
     no_cache: bool = False,
 ) -> dict:
@@ -989,7 +990,9 @@ def run_build(
     # so it can import z8_pbface_* / z8_p0_direct_* directly; Stage 0 links z8_display_lib
     # against 5 deterministic placeholder addresses inside 0x40196000..0x40196014, which
     # Stage 1 relocates to the exact linked pb_output_* targets.
+    display_flags = ['-DZ8_UI_DIRECT_PAINT=1'] if ui_direct_paint else []
     common_cflags = [
+        *display_flags,
         '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-Oz', '-ffreestanding', '-fno-builtin',
         '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
         '-mgeneral-regs-only', '-mstrict-align', '-moutline', '-mno-outline-atomics',
@@ -1027,7 +1030,11 @@ def run_build(
 ENTRY(fx_native_display_attach_global)
 SECTIONS {
   . = 0x401a0000;
-  .disp : { KEEP(*disp_display_profile.c.o(.rodata*)) *disp_*.o(.text* .rodata*) }
+  .disp : {
+    KEEP(*disp_display_profile.c.o(.rodata*))
+    __disp_code_start = .;
+    *disp_*.o(.text* .rodata*)
+  }
   ASSERT(. <= 0x401a3000, "z8_display_lib overflow (0x401A3000..0x401B0000 reserved for .ai_core)")
   .data : { *(.data*) }
   .bss  : { *(.bss*) *(COMMON) }
@@ -1038,7 +1045,12 @@ SECTIONS {
         encoding='utf-8',
     )
     elf0 = s0 / 'stage0_disp.elf'
+    painter_exports = [
+        'fx_native_display_attach_painter', 'fx_native_display_present_painter',
+        'fx_native_display_attach',
+    ] if ui_direct_paint else []
     keep_syms = [
+        *painter_exports,
         'fx_memset', 'fx_memcpy', 'fx_memmove', 'fx_memcmp', 'fx_glyph',
         'fx_ram_copy', 'fx_ram_zero', 'fx_ram_equal',
         'fx_scene_validate', 'fx_native_vg_create_path',
@@ -1054,6 +1066,7 @@ SECTIONS {
     nm0 = subprocess.check_output(['llvm-nm', '--defined-only', str(elf0)], text=True)
     s0_syms = {p[2]: int(p[0], 16) for l in nm0.splitlines() if len(p := l.split()) == 3}
     s0_syms.update(pb_stub_addrs)
+    assert s0_syms['fx_native_display_profile'] == 0x401A0000
     disp_bin_path = s0 / 'disp.bin'
     subprocess.run(['llvm-objcopy', '-O', 'binary', '--only-section=.disp', str(elf0), str(disp_bin_path)], check=True)
     disp_blob = disp_bin_path.read_bytes()
@@ -1139,7 +1152,7 @@ SECTIONS {
         o = obj / ('live_' + rel.replace('/', '_') + '.o')
         live_objs.append(o)
         cc_pool.add([
-            live_clang, '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-Oz', '-moutline',
+            live_clang, *display_flags, '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-Oz', '-moutline',
             '-ffreestanding', '-fno-builtin',
             '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
             '-ffunction-sections', '-fdata-sections', '-mgeneral-regs-only', '-mstrict-align',
@@ -1207,6 +1220,7 @@ SECTIONS {
 
     # 1e. Ext menu + slotcard + pair_journal + optional usb-diag + sq-video + xm6_c2_probe
     ext_flags = [
+        *display_flags,
         '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-Oz', '-std=c11', '-ffreestanding', '-fno-builtin',
         '-fno-pic', '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
         '-ffunction-sections', '-fdata-sections', '-mgeneral-regs-only', '-mstrict-align',
@@ -1456,6 +1470,7 @@ SECTIONS {
     sq_banner_chain_va = 0x404D312C if banner_hex == '150940b9' else _decode_s0_branch(0x404D3128, expect_link=False)
 
     req_s0 = [
+        *painter_exports,
         'fx_glyph',
         'fx_memset', 'fx_memcpy', 'fx_memmove', 'fx_memcmp',
         'fx_native_display_attach_global', 'fx_native_display_detach',
@@ -1463,6 +1478,9 @@ SECTIONS {
         'fx_native_display_present', 'fx_native_display_profile',
         'fx_slots_shutdown', 'memcpy', 'memmove', 'memset', 'memcmp',
     ]
+    if ui_direct_paint:
+        # An unbound presenter still calls zp_scene and validates the frame.
+        req_s0.extend(['fx_native_vg_create_path', 'fx_scene_validate'])
     defs = {k: s0_syms[k] for k in req_s0}
     defs.update(
         live_menu_text_resume=0x4032E134, live_system_dispatch_resume=0x40D60ECC,
@@ -2090,6 +2108,7 @@ SECTIONS {{
     pb_obj_dir = s1 / 'pb_objects'
     pb_obj_dir.mkdir(parents=True, exist_ok=True)
     pb_cflags = [
+        *display_flags,
         '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-Oz', '-ffreestanding', '-fno-builtin',
         '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
         '-mgeneral-regs-only', '-mstrict-align', '-moutline', '-mno-outline-atomics',
@@ -2301,7 +2320,10 @@ SECTIONS {
     s0_pb_by_addr = {v: k for k, v in pb_stub_addrs.items()}
     disp_hi = 0x401A0000 + len(disp_blob)
     relocated_disp_calls = set()
-    for va in range(s0_syms['fx_native_display_profile'] + 0x228, disp_hi, 4):
+    # The OpenVG table grows at its tail. Never decode its pointers as instructions.
+    code_start = s0_syms['__disp_code_start']
+    assert s0_syms['fx_native_display_profile'] < code_start < disp_hi and code_start % 4 == 0
+    for va in range(code_start, disp_hi, 4):
         w_d = struct.unpack_from('<I', stage0_bytes, va - BASE)[0]
         op_d = w_d >> 26
         if op_d in (5, 37):
@@ -2597,6 +2619,7 @@ SECTIONS {
 
     receipt = {
         'schema': 'z8-extended.build-receipt/v1',
+        'ui_direct_paint': ui_direct_paint,
         'identity': ident,
         'build_id': hex(bid_f),
         'plan': plan,

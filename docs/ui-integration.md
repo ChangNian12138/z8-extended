@@ -40,3 +40,13 @@ This selects the local source for these tests without changing the gitlink. Keep
 Add the resolved `sdk` directory to the include path and compile runtime sources once. The [target test](../tests/ui/target.sh) shows the freestanding source list. The [menu test](../tests/ui/menu.sh) exercises the optional `Z8_UI_PLUGIN_MANAGER` controller with the real page tables. The [paint test](../tests/ui/paint.sh) links the SDK marker into a simulated native page and checks both build modes.
 
 Set `Z8_UI_DIRECT_PAINT=1` consistently across the host and display translation units for direct painting. The presenter binds the SDK's typed VG functions. The firmware retains addresses, target validation, lock ordering, state restoration, compositor submission and fallback. The owner must request repaint after navigation and keep each backend alive until a successful release. The opt-in tests do not enable UI packages or LVGL in default firmware.
+
+## Building the native paint path
+
+Add `--ui-direct-paint` to the regular `build.py` command to enable the flag for the display, Live Photo, extension menu and playback. The builder retains the two painter entry points and exposes them to the payload linker. It records the selection in `manifest.json`. Use `--main-only` for development. A consumer built separately must use the same flag and SDK revision.
+
+The embedded display stays at 6,072 bytes in both configurations. With direct paint enabled, one 32-byte quad slot holds the painter fields. Scene batches then flush at 127 rectangles instead of 128. Existing Live Photo and playback offsets stay fixed. Run `bash tests/ui/abi.sh` with Clang to compile both consumers and compare the two pairs of AArch64 objects.
+
+The OpenVG function table is a separate read-only structure. The [new entries](https://github.com/YCX81/z8-ui/blob/main/docs/ui-backend.md#scissor-rectangles-and-child-images) follow `vgSetPixels`. The linker defines the start of code after the table. Treat the table and the host as a matched build. The driver saves up to 32 scissor rectangles in inactive path scratch space and restores the list before the enable flag.
+
+After building, run `bash tests/ui/target.sh path/to/output` with Clang, ld.lld and llvm-nm. This also links the marker, presenter and scene fallback against the actual `stage1/payload.ld` exports. A missing driver export fails the link even if the regular partial link passed.

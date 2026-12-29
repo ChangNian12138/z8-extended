@@ -4,6 +4,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$ROOT/tools/ui_paths.sh"
+bash "$ROOT/tests/ui/abi.sh"
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 
@@ -27,3 +28,16 @@ if grep -Ev ' (pb_output_[a-z_]+|memcpy|memset|memmove|memcmp)$' "$out/imports";
     exit 1
 fi
 echo "AArch64 UI runtime, plugins and native OpenVG adapter linked"
+
+# Given a direct-paint firmware build, exercise the consumer side of the
+# actual Stage 1 interface. Do not link scene.c or the native driver here.
+if [[ $# -eq 1 ]]; then
+    exports="$1/stage1/payload.ld"
+    awk '/^(fx_[a-z_]+|memcpy|memset|memmove|memcmp) = 0x[0-9a-fA-F]+;$/' \
+        "$exports" > "$out/exports.ld"
+    "${LD_LLD:-ld.lld}" --gc-sections -e zp_native_present \
+        --undefined=zp_native_set_backend --undefined=zp_native_release \
+        --undefined=zp_marker -T "$out/exports.ld" "$out"/z8_*.c.o \
+        "$out/marker.c.o" -o "$out/consumer.elf"
+    echo "Direct presenter and scene fallback linked against Stage 1 exports"
+fi
