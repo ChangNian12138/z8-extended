@@ -501,6 +501,12 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
             r / 'compat/spaf/relocate_spaf.py',
             r / 'compat/spaf/NOTICE.md',
         ]
+    if plan.get('compat_wav_enabled'):
+        req += [
+            r / 'compat/wav/relocate_wav.py',
+            r / 'compat/wav/livefix.py',
+            r / 'compat/wav/NOTICE.md',
+        ]
     return req
 
 
@@ -729,6 +735,7 @@ def run_build(
     with_nfp_repo: Path | None = None,
     with_nfp_bundle: Path | None = None,
     with_spaf_repo: Path | None = None,
+    with_wav_repo: Path | None = None,
     main_only: bool = False,
     jobs: int = 0,
     no_cache: bool = False,
@@ -2711,7 +2718,29 @@ SECTIONS {
 
     ledger.step('core', img_f)
 
-    # Legacy runtime & retired card-path signature guard on 81.8 MB MAIN
+    # Optional external PIPA12344/z8-card-wav adapter (compat/wav).  It grows the
+    # EG module, so finalize fixed-size byte ownership first and run WAV before
+    # any post-processing that accepts a grown MAIN (SPAF).
+    wav_mod = None
+    wav_receipt = None
+    if plan.get('compat_wav_enabled'):
+        if with_wav_repo is None:
+            raise ValueError('compat/wav enabled: pass --with-wav <PIPA12344/z8-card-wav checkout>')
+        (out / 'ownership.json').write_text(json.dumps(ledger.report(), indent=0) + '\n', encoding='utf-8')
+        ledger.finish(img_f)
+        wav_mod = load_mod('z8ext_relocate_wav', REPO_ROOT / 'compat/wav/relocate_wav.py')
+        eg_grown, wav_report = wav_mod.apply_wav(bytearray(final_main.read_bytes()),
+                                                 pkg.eg, with_wav_repo, str(lbin))
+        img_g = bytearray(eg_grown[:-2])
+        bid_f = wav_mod.stamp_grown_build_id(img_g)
+        final_main.write_bytes(img_g)
+        wav_receipt = {k: wav_report[k] for k in (
+            'feature', 'input_module_sha256', 'base_module_sha256', 'payload_sha256',
+            'payload_bytes', 'module_sha256', 'module_bytes', 'compiler',
+            'z8x_text_head_restored', 'z8x_text_chain_target', 'z8x_chain_branch_va',
+            'eg_before_bytes', 'eg_after_bytes') if k in wav_report}
+        print(f'  [compat/wav] Applied card-WAV shutter sound (EG {wav_receipt["eg_after_bytes"]} bytes)', flush=True)
+
     # Optional external South-Bridge single-point AF adapter (compat/spaf).
     spaf_receipt = None
     if plan.get('compat_spaf_enabled'):
@@ -2720,10 +2749,13 @@ SECTIONS {
         spaf_mod = load_mod('z8ext_relocate_spaf', REPO_ROOT / 'compat/spaf/relocate_spaf.py')
         img_s = bytearray(final_main.read_bytes())
         spaf_receipt = spaf_mod.apply_spaf(img_s, stock, with_spaf_repo)
-        ledger.step('compat:spaf', img_s)
-        ledger.gate(spaf_mod.TEXT_HOOK_VA, spaf_mod.GATE_TEXT, spaf_mod.GATE_S1)
-        bid_f = stamp_identity(img_s, version, tag)
-        ledger.step('core', img_s)
+        if len(img_s) == MAIN_BYTES:
+            ledger.step('compat:spaf', img_s)
+            ledger.gate(spaf_mod.TEXT_HOOK_VA, spaf_mod.GATE_TEXT, spaf_mod.GATE_S1)
+            bid_f = stamp_identity(img_s, version, tag)
+            ledger.step('core', img_s)
+        else:
+            bid_f = wav_mod.stamp_grown_build_id(img_s)
         final_main.write_bytes(img_s)
         spaf_banks = [('spaf_core', spaf_mod.BANK_LO, spaf_mod.BANK_HI)]
         if 'bird_af' in bounds:
@@ -2735,8 +2767,9 @@ SECTIONS {
         print(f'  [compat/spaf] Applied single-point AF v36-lite overlay: {spaf_receipt}', flush=True)
 
     main_bytes = final_main.read_bytes()
-    (out / 'ownership.json').write_text(json.dumps(ledger.report(), indent=0) + '\n', encoding='utf-8')
-    ledger.finish(main_bytes)
+    if not plan.get('compat_wav_enabled'):
+        (out / 'ownership.json').write_text(json.dumps(ledger.report(), indent=0) + '\n', encoding='utf-8')
+        ledger.finish(main_bytes)
     for lo, hi in dram_regions(load_resources()):
         if RW_ALIAS[0] <= lo < RW_ALIAS[1] and any(main_bytes[lo - RW_ALIAS_DELTA - BASE:hi - RW_ALIAS_DELTA - BASE]):
             raise ValueError(f'Writable region {lo:#x}..{hi:#x} covers code or data of the image')
@@ -2772,7 +2805,11 @@ SECTIONS {
     if not main_only:
         pkg_name = package_filename(version)
         eg_name = eg_module_name(version, tag)
-        packet, _ = pkg.replace_main(main_bytes, eg_name)
+        if plan.get('compat_wav_enabled'):
+            eg_final = main_bytes + __import__('binascii').crc_hqx(main_bytes, 0).to_bytes(2, 'big')
+            packet = wav_mod.pack_grown(pkg, eg_final, eg_name)
+        else:
+            packet, _ = pkg.replace_main(main_bytes, eg_name)
         pkg_out = out / pkg_name
         pkg_out.write_bytes(packet)
         pkg_sha = sha256_bytes(packet)
@@ -2791,6 +2828,8 @@ SECTIONS {
         'compat_nfp_applied': bool(nfp_receipt),
         'compat_spaf_applied': bool(spaf_receipt),
         'compat_spaf': spaf_receipt,
+        'compat_wav_applied': bool(wav_receipt),
+        'compat_wav': wav_receipt,
         'xm6_core2': core2_meta,
     }
     (out / 'manifest.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')

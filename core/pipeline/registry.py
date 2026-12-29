@@ -145,6 +145,7 @@ def build_plan(
     disable: list[str] | None = None,
     with_nfp: bool = False,
     with_spaf: bool = False,
+    with_wav: bool = False,
     no_xm6: bool = False,
     skip_fontzh: bool = False,
     zone_start: int | None = None,
@@ -154,7 +155,7 @@ def build_plan(
     enabled = resolve_selection(registry, profile=profile, enable=enable, disable=disable)
     # A module with requires_compat exists only when each adapter it names is
     # active in this build. It moves from enabled to disabled.
-    active_compat = ({'nfp'} if with_nfp else set()) | ({'spaf'} if with_spaf else set())
+    active_compat = ({'nfp'} if with_nfp else set()) | ({'spaf'} if with_spaf else set()) | ({'wav'} if with_wav else set())
     enabled = [m for m in enabled
                if set(registry['modules'][m].get('requires_compat', ())) <= active_compat]
     disabled = [m for m in registry['modules'] if m not in enabled]
@@ -191,6 +192,7 @@ def build_plan(
         'zone_start': start,
         'compat_nfp_enabled': with_nfp,
         'compat_spaf_enabled': with_spaf,
+        'compat_wav_enabled': with_wav,
         'xm6_dsp_enabled': not no_xm6,
         'font_cjk_enabled': not skip_fontzh,
         'total_bank_bytes': sum(s.size for s in spans),
