@@ -36,7 +36,13 @@ from core.package import (
     stamp_identity,
 )
 from core.package.z8_package import eg_module_name, package_filename, sha256_bytes, sha256_file
-from core.pipeline.registry import REPO_ROOT, build_plan, load_registry
+from core.pipeline.registry import (
+    REPO_ROOT,
+    Z8UI_TEMP_BANK_HI,
+    Z8UI_TEMP_BANK_LO,
+    build_plan,
+    load_registry,
+)
 
 CS_PATHS = 0x40A2F000
 CS_LIMIT = 0x40A30000
@@ -587,6 +593,7 @@ def _build_z8ui_payload(
         z8ui_root / 'port/z8ui_font.c',
         z8ui_root / 'port/z8ui_port.c',
         z8ui_root / 'port/z8ui_backend.c',
+        z8ui_root / 'port/z8ui_entry.c',
         z8ui_root / 'draw_openvg/z8ui_draw_openvg.c',
         z8ui_root / 'adapter/z8ui_page_lvgl.c',
         z8ui_root / 'adapter/z8ui_z8ext_bridge.c',
@@ -612,21 +619,28 @@ def _build_z8ui_payload(
         f'{k} = {v:#x};' for k, v in sorted(merged_syms.items())
         if re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', k)
     )
+    bank_budget = Z8UI_TEMP_BANK_HI - Z8UI_TEMP_BANK_LO
     ld_path = zdir / 'z8ui_lvgl.ld'
     ld_path.write_text(
-        sym_defs + """
-SECTIONS {
-  . = 0x40C00000;
-  .z8ui : { *(.text* .rodata*) }
-  .data : { *(.data*) }
-  .bss  : { *(.bss*) *(COMMON) }
+        sym_defs + f"""
+SECTIONS {{
+  . = {Z8UI_TEMP_BANK_LO:#x};
+  .z8ui : {{
+    KEEP(*(.z8ui.entry))
+    . = ALIGN(16);
+    *(.text* .rodata*)
+  }}
+  ASSERT(. <= {Z8UI_TEMP_BANK_HI:#x}, "Z8UI temporary ROM bank ({Z8UI_TEMP_BANK_LO:#x}..{Z8UI_TEMP_BANK_HI:#x}) exhausted")
+  .data : {{ *(.data*) }}
+  .bss  : {{ *(.bss*) *(COMMON) }}
   ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "Z8UI payload must have zero .data and zero .bss")
-  /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) *(.ARM.attributes) }
-}
+  /DISCARD/ : {{ *(.comment) *(.note*) *(.eh_frame*) *(.ARM.attributes) }}
+}}
 """,
         encoding='utf-8',
     )
     keep = [
+        'z8ui_entry_table',
         'z8ui_init', 'z8ui_resize', 'z8ui_update', 'z8ui_paint',
         'z8ui_invalidate_all', 'z8ui_invalidate_area', 'z8ui_release_vg', 'z8ui_deinit',
         'z8ui_zp_backend', 'z8ui_backend_request_repaint',
@@ -645,15 +659,41 @@ SECTIONS {
     assert not z8ui_undef, f'Undefined symbols in z8ui_lvgl.elf: {z8ui_undef}'
     subprocess.run(['llvm-objcopy', '-O', 'binary', '--only-section=.z8ui', str(elf_path), str(bin_path)], check=True)
     blob = bin_path.read_bytes()
-    print(f'  [Z8UI LVGL DONE] z8ui_lvgl.bin = {len(blob)} B (0 B .data, 0 B .bss, SHA-256 = {sha256_bytes(blob)})', flush=True)
+    assert 0 < len(blob) <= bank_budget, f'Z8UI blob size {len(blob)} exceeds bank budget {bank_budget}'
+    assert blob[:4] == b'Z8UI', f'Expected Z8UI magic at bank base {Z8UI_TEMP_BANK_LO:#x}, got {blob[:4]!r}'
+    assert not audit_split_llsc_raw(blob, Z8UI_TEMP_BANK_LO), 'Split LL/SC detected in z8ui_lvgl.bin'
+    z8ui_nm = subprocess.check_output(['llvm-nm', '--defined-only', str(elf_path)], text=True)
+    exported = {}
+    for line in z8ui_nm.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[2] in {'z8ui_entry_table', 'z8ui_host_open', 'z8ui_host_sync',
+                                             'z8ui_host_input', 'z8ui_host_close', 'z8ui_zp_backend'}:
+            exported[parts[2]] = f'0x{int(parts[0], 16):08X}'
+    assert exported.get('z8ui_entry_table') == f'0x{Z8UI_TEMP_BANK_LO:08X}', (
+        f'z8ui_entry_table must reside at {Z8UI_TEMP_BANK_LO:#x}, got {exported.get("z8ui_entry_table")}'
+    )
+    print(
+        f'  [Z8UI LVGL DONE] bank 0x{Z8UI_TEMP_BANK_LO:08X}..0x{Z8UI_TEMP_BANK_HI:08X}: '
+        f'{len(blob)} / {bank_budget} B ({bank_budget - len(blob)} B free, 0 B .data, 0 B .bss, '
+        f'SHA-256 = {sha256_bytes(blob)})',
+        flush=True,
+    )
     return {
         'enabled': True,
         'lvgl_version': '.'.join(str(x) for x in Z8UI_EXPECTED_LVGL_VERSION),
+        'bank_name': 'z8ui_lvgl',
+        'bank_lo': f'0x{Z8UI_TEMP_BANK_LO:08X}',
+        'bank_hi': f'0x{Z8UI_TEMP_BANK_HI:08X}',
+        'bank_bytes': bank_budget,
         'bytes': len(blob),
+        'free_bytes': bank_budget - len(blob),
         'data_bytes': 0,
         'bss_bytes': 0,
         'sha256': sha256_bytes(blob),
-        'rom_bank_status': 'deferred_to_issue_14',
+        'rom_bank_status': 'temporary_local_bank',
+        'injected_into_main': True,
+        'entry_table_va': f'0x{Z8UI_TEMP_BANK_LO:08X}',
+        'symbols': exported,
         'elf': str(elf_path),
         'bin': str(bin_path),
     }
@@ -2799,6 +2839,33 @@ SECTIONS {
                 b'LIVEPHOTO.WLM', b'FILMSIM.WLM', b'SLOTCARD.WLM', b'PORTRAIT.WLM', b'FXLUT.WLM'):
         assert main_bytes.find(sig) == -1, f'Forbidden legacy signature found: {sig!r}'
 
+    # Optional Z8UI LVGL+OpenVG payload injected into temporary local ROM bank
+    # (0x40A80000..0x40AC0000) BEFORE final identity stamp & Stage 4 packaging.
+    z8ui_receipt = None
+    if plan.get('ui_backend') == 'lvgl':
+        assert with_z8ui_repo is not None
+        z8ui_receipt = _build_z8ui_payload(with_z8ui_repo, out, live_clang, s0_syms, symbols, cc_pool)
+        z8ui_blob = Path(z8ui_receipt['bin']).read_bytes()
+        img_z = bytearray(final_main.read_bytes())
+        z_off = Z8UI_TEMP_BANK_LO - BASE
+        z_end = Z8UI_TEMP_BANK_HI - BASE
+        if any(img_z[z_off:z_end]):
+            raise ValueError(
+                f'Temporary Z8UI ROM bank 0x{Z8UI_TEMP_BANK_LO:08X}..0x{Z8UI_TEMP_BANK_HI:08X} '
+                'is non-zero before injection'
+            )
+        img_z[z_off:z_off + len(z8ui_blob)] = z8ui_blob
+        bid_f = stamp_identity(img_z, version, tag)
+        final_main.write_bytes(img_z)
+        main_bytes = bytes(img_z)
+        alias_audit_z8ui = scan_physical_aliases_dual(
+            main_bytes, [('z8ui_lvgl', Z8UI_TEMP_BANK_LO, Z8UI_TEMP_BANK_HI)]
+        )
+        assert alias_audit_z8ui['total_hits'] == 0, (
+            f"Z8UI physical-alias collision: {alias_audit_z8ui['literal_hits'][:5]} "
+            f"{alias_audit_z8ui['movz_movk_hits'][:5]}"
+        )
+
     # ── Stage 4: Pack .bin via standalone core/package ──
     pkg_name = None
     pkg_sha = None
@@ -2811,11 +2878,6 @@ SECTIONS {
         pkg_sha = sha256_bytes(packet)
         (out / 'SHA256SUMS.txt').write_text(f'{pkg_sha}  {pkg_name}\n', encoding='utf-8')
         print(f'  [Stage 4 DONE] {pkg_name} SHA-256 = {pkg_sha}', flush=True)
-
-    z8ui_receipt = None
-    if plan.get('ui_backend') == 'lvgl':
-        assert with_z8ui_repo is not None
-        z8ui_receipt = _build_z8ui_payload(with_z8ui_repo, out, live_clang, s0_syms, symbols, cc_pool)
 
     receipt = {
         'schema': 'z8-extended.build-receipt/v1',

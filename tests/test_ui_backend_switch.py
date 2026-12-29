@@ -32,15 +32,27 @@ def _make_fake_z8ui(root: Path, *, major: int = 9, minor: int = 6, patch: int = 
 
 
 class UiBackendSwitchTests(unittest.TestCase):
-    def test_default_plan_is_scene_with_zero_bank_change(self):
+    def test_default_plan_is_scene_and_lvgl_allocates_temp_bank(self):
+        from core.pipeline.registry import Z8UI_TEMP_BANK_HI, Z8UI_TEMP_BANK_LO
         p_scene = build_plan(profile='full')
-        p_lvgl = build_plan(profile='full', ui_backend='lvgl')
         self.assertEqual(p_scene['ui_backend'], 'scene')
         self.assertFalse(p_scene['ui_direct_paint'])
-        self.assertEqual(p_lvgl['ui_backend'], 'lvgl')
-        self.assertTrue(p_lvgl['ui_direct_paint'])
-        self.assertEqual(p_lvgl['banks'], p_scene['banks'])
+        self.assertFalse(any(b['name'] == 'z8ui_lvgl' for b in p_scene['banks']))
         self.assertEqual(check_paths_for_plan(p_scene), [])
+
+        for prof in ('full', 'core-no-lut', 'bird-only'):
+            p_lvgl = build_plan(profile=prof, ui_backend='lvgl', with_spaf=True)
+            self.assertEqual(p_lvgl['ui_backend'], 'lvgl')
+            self.assertTrue(p_lvgl['ui_direct_paint'])
+            z_banks = [b for b in p_lvgl['banks'] if b['name'] == 'z8ui_lvgl']
+            self.assertEqual(len(z_banks), 1)
+            self.assertEqual(int(z_banks[0]['lo'], 16), Z8UI_TEMP_BANK_LO)
+            self.assertEqual(int(z_banks[0]['hi'], 16), Z8UI_TEMP_BANK_HI)
+            self.assertEqual(z_banks[0]['bytes'], 256 * 1024)
+
+    def test_lvgl_temp_bank_rejects_with_nfp(self):
+        with self.assertRaises(ValueError):
+            build_plan(profile='full', ui_backend='lvgl', with_nfp=True)
 
     def test_unknown_ui_backend_rejected(self):
         with self.assertRaises(ValueError):
