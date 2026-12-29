@@ -11,7 +11,8 @@
 #define DIAL_TILES  12u
 #define DIAL_VALUES 8u           /* settings in the file: two per bank, six tiles in each */
 
-/* The names that the dial shows of `count`, with the selected one near the middle. Entry 0 is OFF. */
+/* The names that the dial shows of `count`. When more than DIAL_VIEW entries exist, the window wraps
+ * circularly around `selected` (always at slot DIAL_VIEW / 2). Entry 0 is OFF. */
 typedef struct DialView {
     uint32_t start, length;
 } DialView;
@@ -20,26 +21,46 @@ static inline DialView dial_view(uint32_t count, uint32_t selected)
 {
     DialView v = {0, count < DIAL_VIEW ? count : DIAL_VIEW};
 
-    if (selected > DIAL_VIEW / 2u)
-        v.start = selected - DIAL_VIEW / 2u;
-    if (v.start > count - v.length)
-        v.start = count - v.length;
+    if (count > DIAL_VIEW)
+        v.start = (selected + count - DIAL_VIEW / 2u) % count;
     return v;
 }
 
-/* Where the stock animation starts when the dial goes to `to` inside of `v`: at the entry shown before,
- * or next to `to` if that is out of view or more than four entries away. */
-static inline uint32_t dial_from(DialView v, uint32_t shown, uint32_t to)
+static inline uint32_t dial_slot_item(DialView v, uint32_t count, uint32_t slot)
 {
-    uint32_t from = shown < v.start ? 0 : shown - v.start;
+    return (v.start + slot) % count;
+}
 
-    if (from >= v.length)
-        from = v.length - 1u;
-    if (from + 4u < to)
-        from = to - 1u;
-    if (to + 4u < from)
-        from = to + 1u;
-    return from;
+static inline uint32_t dial_pos(DialView v, uint32_t count, uint32_t entry)
+{
+    return (entry + count - v.start) % count;
+}
+
+/* Where the stock animation starts when the dial goes from `shown` to `next` (placed at `to` inside `v`):
+ * uses shortest circular direction, clamped to at most four steps away inside `v`. */
+static inline uint32_t dial_from(DialView v, uint32_t count, uint32_t shown, uint32_t next, uint32_t to)
+{
+    int64_t diff = (int64_t)next - (int64_t)shown;
+    int64_t half = (int64_t)count / 2;
+
+    if (diff > half)
+        diff -= (int64_t)count;
+    else if (diff < -half)
+        diff += (int64_t)count;
+    if (diff > 4)
+        diff = 4;
+    else if (diff < -4)
+        diff = -4;
+
+    if (count <= DIAL_VIEW)
+        return shown < v.length ? shown : to;
+
+    int64_t from = (int64_t)to - diff;
+    if (from < 0)
+        from = 0;
+    else if (from >= (int64_t)v.length)
+        from = (int64_t)v.length - 1;
+    return (uint32_t)from;
 }
 
 /* "OFF", "L01", "L02" ... */
@@ -61,12 +82,12 @@ static inline void dial_label(char out[DIAL_LABEL], uint32_t n)
         out[digits] = (char)('0' + n % 10u);
 }
 
-/* The dial stops at both ends. The stock code counts the other way round. */
+/* The dial wraps round through OFF. The stock code counts the other way round. */
 static inline uint32_t dial_turn(uint32_t index, uint32_t count, int32_t delta)
 {
-    int64_t next = (int64_t)index - delta;
+    int64_t next = ((int64_t)index - delta) % (int64_t)count;
 
-    return next < 0 ? 0 : next >= (int64_t)count ? count - 1u : (uint32_t)next;
+    return (uint32_t)(next < 0 ? next + (int64_t)count : next);
 }
 
 /* OK, a tap and the dials in the i-menu go round, through OFF. */

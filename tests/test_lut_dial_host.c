@@ -296,15 +296,22 @@ static void test_arithmetic(void)
     for (uint32_t count = 1; count < 40; count++) {
         for (uint32_t to = 0; to < count; to++) {
             DialView v = dial_view(count, to);
+            uint32_t at = dial_pos(v, count, to);
 
-            assert(v.length == (count < 11 ? count : 11) && v.start + v.length <= count);
-            assert(v.start <= to && to < v.start + v.length);
+            assert(v.length == (count < 11 ? count : 11) && v.start < count);
+            assert(at < v.length && dial_slot_item(v, count, at) == to);
+            if (count > 11)
+                assert(at == 5);
             for (uint32_t shown = 0; shown < count; shown++) {
-                uint32_t at = to - v.start, from = dial_from(v, shown, at);
+                uint32_t from = dial_from(v, count, shown, to, at);
 
-                assert(from < v.length && (from > at ? from - at : at - from) <= 4);
-                assert(shown == to || from != at || count > 11);
-                assert(shown == to || from != at || shown < v.start || shown >= v.start + v.length);
+                assert(from < v.length);
+                if (count > 11) {
+                    assert((from > at ? from - at : at - from) <= 4);
+                    assert(shown == to || from != at);
+                } else {
+                    assert(from == shown);
+                }
             }
         }
     }
@@ -313,7 +320,8 @@ static void test_arithmetic(void)
     dial_label(s, 99); assert(!strcmp(s, "L99"));
     dial_label(s, 100); assert(!strcmp(s, "L100"));
     dial_label(s, UINT32_MAX); assert(!strcmp(s, "L4294967295"));
-    assert(dial_turn(0, 5, 1) == 0 && dial_turn(4, 5, -1) == 4 && dial_turn(2, 5, 1) == 1 && dial_turn(2, 5, -9) == 4);
+    assert(dial_turn(0, 5, 1) == 4 && dial_turn(4, 5, -1) == 0 && dial_turn(2, 5, 1) == 1 && dial_turn(2, 5, -9) == 1);
+    assert(dial_turn(0, 5, INT32_MIN) < 5 && dial_turn(0, 5, INT32_MAX) < 5);
     assert(dial_cycle(4, 5, 1) == 0 && dial_cycle(0, 5, -1) == 4 && dial_cycle(1, 5, -12) == 4 && dial_cycle(0, 5, INT32_MIN) < 5);
     dial_pack(tiles, values);
     for (int i = 0; i < 8; i++)
@@ -392,7 +400,9 @@ static void test_dial(void)
     g_state = PHOTO_SERVICE_NONE;
     g_active[0] = 0;
     open_dial();
-    assert(mono->count == 11 && mono->index == 0 && !strcmp(mono->items[0], "OFF") && !strcmp(mono->items[10], "L10"));
+    /* Circular viewport around OFF (entry 0 at slot 5, last entries on the left). */
+    assert(mono->count == 11 && mono->index == 5 && !strcmp(mono->items[5], "OFF") && !strcmp(mono->items[10], "L05"));
+    assert(!strcmp(mono->items[4], "L66"));
     assert(g_cells[CREATIVE].count == 11 && g_cells[CREATIVE].index == 4 && g_cells[CREATIVE].items != mono->items);
     lut_dial_title(0, "native");
     assert(!strcmp(g_title, "LUT OFF"));
@@ -401,7 +411,7 @@ static void test_dial(void)
     assert(lut_dial_step(MONO, -7) == 0);        /* quick turn: one signal, one file */
     assert(!strcmp(g_selected, dial_catalog_path(7)) && g_notified == 1);
     assert(lut_dial_change(record) == 1);
-    assert(*(uint32_t *)(record + 8) == 2 && record[32] == 4 && record[34] == 5 && record[36] == 11);
+    assert(*(uint32_t *)(record + 8) == 2 && record[32] == 1 && record[34] == 5 && record[36] == 11);
     assert(mono->index == record[32]);
     lut_dial_labels();
     assert(mono->index == 5 && !strcmp(mono->items[5], "L07"));
@@ -409,12 +419,19 @@ static void test_dial(void)
     assert(!strcmp(g_title, "F000.cube"));
     assert(!lut_dial_change(record));
 
-    selects = g_selects;                         /* both ends */
-    (void)lut_dial_step(MONO, -1000);
-    (void)lut_dial_step(MONO, -1);
-    assert(g_selects == selects + 1 && !strcmp(g_selected, dial_catalog_path(dial_catalog_count() - 1)));
-    (void)lut_dial_step(MONO, 1000);
-    assert(!*g_selected);
+    selects = g_selects;                         /* wraps round across OFF <-> last */
+    (void)lut_dial_step(MONO, 7);                /* back to OFF */
+    assert(g_selects == selects + 1 && !*g_selected);
+    assert(lut_dial_change(record) == 1 && record[32] == 9 && record[34] == 5);
+    lut_dial_labels();
+    (void)lut_dial_step(MONO, 1);                /* OFF -> last LUT */
+    assert(g_selects == selects + 2 && !strcmp(g_selected, dial_catalog_path(dial_catalog_count() - 1)));
+    assert(lut_dial_change(record) == 1 && record[32] == 6 && record[34] == 5);
+    lut_dial_labels();
+    (void)lut_dial_step(MONO, -1);               /* last LUT -> OFF */
+    assert(g_selects == selects + 3 && !*g_selected);
+    assert(lut_dial_change(record) == 1 && record[32] == 4 && record[34] == 5);
+    lut_dial_labels();
     (void)lut_dial_step(MONO, -2);
     assert(lut_dial_change(record));
 
@@ -437,7 +454,7 @@ static void test_dial(void)
     g_active[0] = 0;
     g_state = PHOTO_SERVICE_ERROR;               /* a bad file: no LUT is in use */
     open_dial();
-    assert(mono->items && mono->index == 0);
+    assert(mono->items && mono->index == 5 && !strcmp(mono->items[5], "OFF"));
     g_state = PHOTO_SERVICE_NONE;
     g_enabled = 0;
     lut_dial_install(NULL);

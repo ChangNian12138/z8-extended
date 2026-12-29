@@ -65,10 +65,10 @@ static uint32_t show(uint32_t count, uint32_t index)
 {
     g_view = dial_view(count, index);
     for (uint32_t i = 0; i < g_view.length; i++) {
-        dial_label(g_labels[i], g_view.start + i);
+        dial_label(g_labels[i], dial_slot_item(g_view, count, i));
         g_items[i] = g_labels[i];
     }
-    return index - g_view.start;
+    return dial_pos(g_view, count, index);
 }
 
 static void set_position(uint32_t at)
@@ -107,6 +107,7 @@ void lut_dial_install(void *window)
             c[i].items = g_items;
             c[i].index = index;
             c[i].count = g_view.length;
+            c[i].wrap = count <= DIAL_VIEW ? 1u : 0u;
         }
     }
     stock_init(window);
@@ -141,7 +142,7 @@ int lut_dial_change(uint8_t *record)
     if (next == g_shown || next >= count)
         return changed;
     at = show(count, next);
-    from = dial_from(g_view, g_shown, at);
+    from = dial_from(g_view, count, g_shown, next, at);
     set_position(from);
     *(uint32_t *)(record + 8) = 2;       /* the second list moves: from, to, length */
     record[32] = (uint8_t)from;
@@ -165,7 +166,12 @@ void lut_dial_title(uint32_t line, const char *text)
 /* 0x4043FDB8: the names were drawn after a movement. */
 void lut_dial_labels(void)
 {
+    uint32_t count = dial_catalog_count();
+
     stock_labels();
-    if (dial_catalog_count() && g_shown - g_view.start < g_view.length)
-        set_position(g_shown - g_view.start);
+    if (count) {
+        uint32_t pos = dial_pos(g_view, count, g_shown);
+        if (pos < g_view.length)
+            set_position(pos);
+    }
 }
