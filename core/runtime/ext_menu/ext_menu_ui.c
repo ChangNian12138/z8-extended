@@ -422,7 +422,115 @@ typedef struct {
     uint32_t c64_del_armed_idx; /* 0 = none, else (slot_idx + 1) */
     uint32_t c64_del_count;
     ExtC64SlotSummary c64_del_items[110];
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
+    void    *z8ui_host;
+    uint32_t z8ui_last_focus;
+    uint32_t z8ui_last_hash;
+    uint32_t z8ui_epoch;
+#endif
 } ExtUiCtx;
+
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
+#define EXT_Z8UI_ENTRY_VA    UINT64_C(0x40A80000)
+#define EXT_Z8UI_ENTRY_MAGIC 0x4955385Au
+#define EXT_Z8UI_ENTRY_VER   1u
+
+typedef struct {
+    uint32_t epoch;
+    uint16_t target, width, height;
+    int16_t  vx, vy, vw, vh;
+} ExtZ8UiOutput;
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t struct_size;
+    uint32_t host_bytes;
+    uint32_t context_bytes;
+    uint32_t backend_bytes;
+    uint32_t controller_bytes;
+    uint32_t zp_native_bytes;
+    uint32_t zp_session_bytes;
+    uint32_t reserved0;
+    const void *zp_backend;
+    int (*view_is_config)(uint32_t view_id);
+    uint32_t (*host_open)(void *host, void *page, const ExtZ8UiOutput *output,
+                          uint32_t initial_view, uint32_t lang,
+                          void (*read_snapshot)(void *ud, ExtSnapshot *out),
+                          void *user_data);
+    uint32_t (*host_sync)(void *host);
+    uint32_t (*host_sync_state)(void *host, uint32_t view_id, uint32_t lang,
+                                uint32_t focus_row);
+    void *host_input;
+    void *host_input_page;
+    uint32_t (*host_close)(void *host);
+    void *pad_mid[13];
+    uint32_t (*zp_native_wait)(const void *native, uint32_t now, uint32_t stock);
+} ExtZ8UiEntryTable;
+
+_Static_assert(offsetof(ExtZ8UiEntryTable, view_is_config) == 48u, "Z8UI view_is_config offset");
+_Static_assert(offsetof(ExtZ8UiEntryTable, host_open) == 56u, "Z8UI host_open offset");
+_Static_assert(offsetof(ExtZ8UiEntryTable, host_sync_state) == 72u, "Z8UI host_sync_state offset");
+_Static_assert(offsetof(ExtZ8UiEntryTable, host_close) == 96u, "Z8UI host_close offset");
+_Static_assert(offsetof(ExtZ8UiEntryTable, zp_native_wait) == 208u, "Z8UI zp_native_wait offset");
+
+static const ExtZ8UiEntryTable *ext_z8ui_table(void) {
+    const ExtZ8UiEntryTable *tbl = (const ExtZ8UiEntryTable *)(uintptr_t)EXT_Z8UI_ENTRY_VA;
+    if (tbl->magic != EXT_Z8UI_ENTRY_MAGIC || tbl->version != EXT_Z8UI_ENTRY_VER ||
+        !tbl->view_is_config || !tbl->host_open || !tbl->host_sync_state || !tbl->host_close)
+        return NULL;
+    return tbl;
+}
+
+static void ext_z8ui_snapshot_cb(void *ud, ExtSnapshot *out) {
+    (void)ud;
+    ext_cfg_snapshot(out);
+}
+
+__attribute__((noinline))
+static void ext_z8ui_close(ExtUiCtx *u) {
+    if (!u || !u->z8ui_host) return;
+    const ExtZ8UiEntryTable *tbl = ext_z8ui_table();
+    if (tbl) (void)tbl->host_close(u->z8ui_host);
+    u->z8ui_last_focus = UINT32_MAX;
+    u->z8ui_last_hash = 0u;
+}
+
+__attribute__((noinline))
+static void ext_z8ui_present(ExtUiCtx *u, uint8_t *page, const ExtSnapshot *snap,
+                             uint32_t lang, uint32_t focus, uint32_t state_hash, int force) {
+    if (!u || !page || !snap) return;
+    const ExtZ8UiEntryTable *tbl = ext_z8ui_table();
+    if (!tbl) return;
+    if (snap->safe_bypass || !tbl->view_is_config(u->view)) {
+        ext_z8ui_close(u);
+        return;
+    }
+    if (!u->z8ui_host) {
+        void *mem = ROM_HEAP_ALLOC(tbl->host_bytes, 0u);
+        if (!mem) return;
+        memset(mem, 0, tbl->host_bytes);
+        u->z8ui_host = mem;
+        u->z8ui_last_focus = UINT32_MAX;
+        u->z8ui_last_hash = 0u;
+    }
+    if (!force && focus == u->z8ui_last_focus && state_hash == u->z8ui_last_hash &&
+        (!tbl->zp_native_wait || tbl->zp_native_wait(u->z8ui_host, 0u, UINT32_MAX) != 0u)) return;
+    uint32_t rc = tbl->host_sync_state(u->z8ui_host, u->view, lang, focus);
+    if (rc != 0u) {
+        u->z8ui_epoch += 1u;
+        ExtZ8UiOutput out = { u->z8ui_epoch, 0u, 720u, 480u, 0, 0, 720, 480 };
+        rc = tbl->host_open(u->z8ui_host, page, &out, u->view, lang, ext_z8ui_snapshot_cb, NULL);
+        if (rc == 0u) {
+            (void)tbl->host_sync_state(u->z8ui_host, u->view, lang, focus);
+        }
+    }
+    if (rc == 0u) {
+        u->z8ui_last_focus = focus;
+        u->z8ui_last_hash = state_hash;
+    }
+}
+#endif
 
 /* Exact Nikon Z8 C3.11 action request ABI (0x403DB910 -> 0x40508DA0 -> 0x40508E04). */
 typedef struct {
@@ -1078,6 +1186,9 @@ static void release_ui(ExtUiCtx *u) {
     void (*cb)(void) = NULL;
     if (timer_active(&cb) && cb == ext_menu_timer) ROM_TIMER_CANCEL(TIMER_SLOT);
     ROM_DRAW_FENCE();
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
+    ext_z8ui_close(u);
+#endif
     widgets_lease(u, 0);
     u->active = 0u;
     u->bound = 0u;
@@ -1086,7 +1197,12 @@ static void release_ui(ExtUiCtx *u) {
 static void maybe_timer(ExtUiCtx *u) {
     if (u && u->active && !timer_active(NULL)) {
         u->timer_epoch = u->epoch;
-        if (!ROM_TIMER_START(TIMER_SLOT, 200u, ext_menu_timer)) u->timer_epoch = 0u;
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
+        uint32_t period = ext_z8ui_table() ? 60u : 200u;
+#else
+        uint32_t period = 200u;
+#endif
+        if (!ROM_TIMER_START(TIMER_SLOT, period, ext_menu_timer)) u->timer_epoch = 0u;
     }
 }
 
@@ -1161,6 +1277,9 @@ static void render_view(ExtUiCtx *u, uint8_t *page, int relayout, int restore_ro
         ROM_MARK(page + 0x18u, UINT64_C(0x403efe48));
         ROM_REDRAW(UINT64_C(0x403efe74), 3u, 7u);
     }
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
+    ext_z8ui_present(u, page, &snap, lang, abs_row(page), h, relayout ? 1 : 0);
+#endif
     maybe_timer(u);
 }
 
@@ -1313,6 +1432,9 @@ int ext_menu_help_action(void *action_arg) {
         u->help_saved_view = u->view;
         u->help_saved_row = abs_row(u->page);
         u->help_pending = 1u;
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
+        ext_z8ui_close(u);
+#endif
     }
     return 0;
 }
