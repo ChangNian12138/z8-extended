@@ -1,0 +1,19 @@
+{
+  "scope": "reference assets, no inference or pairing claim",
+  "models": [
+    {
+      "file": "BIRDFIND.BIN",
+      "bytes": 1543790,
+      "format": "Z8M1",
+      "sha256": "cd2a44c3965b6a6f5eca720b28194cf28fa92a8b2339193443a6a7964de100de"
+    },
+    {
+      "file": "BIRDEXAM.BIN",
+      "bytes": 1455408,
+      "format": "BC2U",
+      "sha256": "52ee1a036913483bfb2e076f8e11887a65ef9761c4cc5e7d7e791c8972e6b23f"
+    }
+  ],
+  "finder_physical_bytes": 1509440,
+  "finder_payload_diff": 0
+}

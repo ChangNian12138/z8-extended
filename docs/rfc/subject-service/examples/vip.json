@@ -1,0 +1,59 @@
+{
+  "schema": "e7-review-0.2",
+  "id": "example.vip",
+  "revision": "1",
+  "presentation": "enhance",
+  "base": "people",
+  "runtime": "vip-native",
+  "modes": [
+    "photo",
+    "movie"
+  ],
+  "status": "reference",
+  "models": [
+    {
+      "role": "face",
+      "asset": "native:face",
+      "format": "native",
+      "engine": "native",
+      "input": "native",
+      "size": null,
+      "layout": "face-profile",
+      "semantics": "face",
+      "required": true
+    },
+    {
+      "role": "verify",
+      "asset": "native:verify",
+      "format": "native",
+      "engine": "native",
+      "input": "native",
+      "size": null,
+      "layout": "verify-profile",
+      "semantics": "verify",
+      "required": true
+    },
+    {
+      "role": "body",
+      "asset": "native:body",
+      "format": "native",
+      "engine": "native",
+      "input": "native",
+      "size": null,
+      "layout": "body-profile",
+      "semantics": "body",
+      "required": false
+    },
+    {
+      "role": "face-hd",
+      "asset": "native:face-hd",
+      "format": "native",
+      "engine": "native",
+      "input": "native",
+      "size": null,
+      "layout": "face-hd-profile",
+      "semantics": "face-hd",
+      "required": false
+    }
+  ]
+}

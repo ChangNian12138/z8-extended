@@ -1,0 +1,42 @@
+{
+  "schema": "e7-review-0.2",
+  "id": "example.birds-l0",
+  "revision": "1",
+  "presentation": "enhance",
+  "base": "birds",
+  "runtime": "birds-l0-research",
+  "modes": [
+    "photo"
+  ],
+  "status": "research",
+  "models": [
+    {
+      "role": "finder",
+      "asset": "native:global-research",
+      "format": "native",
+      "engine": "ipu",
+      "input": "global",
+      "size": [
+        384,
+        256
+      ],
+      "layout": "research-global",
+      "semantics": "global",
+      "required": true
+    },
+    {
+      "role": "examiner",
+      "asset": "native:l0-research",
+      "format": "native",
+      "engine": "core2",
+      "input": "layer0",
+      "size": [
+        480,
+        320
+      ],
+      "layout": "research-crop",
+      "semantics": "local",
+      "required": true
+    }
+  ]
+}

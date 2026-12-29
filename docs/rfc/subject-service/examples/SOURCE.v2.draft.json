@@ -1,0 +1,16 @@
+{
+  "schema": 2,
+  "revision": "V3.3C",
+  "weights": {
+    "author": "ye602a (FurryKON)",
+    "source": "https://github.com/ye602a/FurryKON/tree/c16576e5aefa5a7779d17bf008450557ad70c06d",
+    "commit": "c16576e5aefa5a7779d17bf008450557ad70c06d",
+    "license": "CC-BY-NC-SA-4.0",
+    "additional_permission": "https://github.com/ye602a/FurryKON/blob/c16576e5aefa5a7779d17bf008450557ad70c06d/EXCEPTIONS.md",
+    "changes": "Repacked in pcnnp754-v1 physical order",
+    "weights_sha256": "6a2587432dae0c773636a6505bc91e03975f4e125231402e2068735d997d1aa7"
+  },
+  "config": {"author": null, "source": null, "license": null},
+  "icon": {"author": null, "source": null, "license": null},
+  "runtime_code": []
+}

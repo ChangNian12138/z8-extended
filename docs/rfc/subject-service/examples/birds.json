@@ -1,0 +1,42 @@
+{
+  "schema": "e7-review-0.2",
+  "id": "example.birds",
+  "revision": "1",
+  "presentation": "enhance",
+  "base": "birds",
+  "runtime": "bird-af-v1",
+  "modes": [
+    "photo"
+  ],
+  "status": "reference",
+  "models": [
+    {
+      "role": "finder",
+      "asset": "BIRDFIND.BIN",
+      "format": "Z8M1",
+      "engine": "ipu",
+      "input": "global",
+      "size": [
+        384,
+        256
+      ],
+      "layout": "pcnnp744-v1",
+      "semantics": "bird-find",
+      "required": true
+    },
+    {
+      "role": "examiner",
+      "asset": "BIRDEXAM.BIN",
+      "format": "BC2U",
+      "engine": "core2",
+      "input": "crop",
+      "size": [
+        384,
+        256
+      ],
+      "layout": "bird-exam-v1",
+      "semantics": "bird-exam",
+      "required": true
+    }
+  ]
+}
