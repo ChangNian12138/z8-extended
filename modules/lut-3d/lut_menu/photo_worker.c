@@ -939,15 +939,17 @@ static int step_job(PhotoMenuCtx *ctx) {
     switch (w->job) {
     case JOB_DRAIN:
         release_cube_stream(ctx);
-        deactivate_lut_core(ctx);
         if (w->name[0]) {
+            /* Keep the previous LUT live while streaming the next .cube; JOB_PREPARE
+             * swaps atomically and fail_job/JOB_CLEAN_ERROR deactivates on any error. */
             w->job = JOB_OPEN_CUBE;
             publish_status(ctx, PHOTO_READING, FX_OK, 0u, 0u);
-        } else {
-            w->job = w->restore ? JOB_NONE : JOB_SAVE;
-            if (w->restore) publish_status(ctx, PHOTO_NO_LUT, FX_OK, 0u, 0u);
+            return 1;
         }
-        break;
+        deactivate_lut_core(ctx);
+        w->job = w->restore ? JOB_NONE : JOB_SAVE;
+        if (w->restore) publish_status(ctx, PHOTO_NO_LUT, FX_OK, 0u, 0u);
+        return w->job != JOB_NONE ? 1 : 0;
 
     case JOB_OPEN_CUBE: {
         char full_path[PHOTO_PATH_BYTES];
@@ -980,7 +982,7 @@ static int step_job(PhotoMenuCtx *ctx) {
         }
         w->job = JOB_READ_CUBE;
         publish_status(ctx, PHOTO_READING, FX_OK, 0u, 0u);
-        break;
+        return 1;
     }
 
     case JOB_READ_CUBE: {
@@ -1036,7 +1038,7 @@ static int step_job(PhotoMenuCtx *ctx) {
             }
             w->job = JOB_PREPARE;
             publish_status(ctx, PHOTO_PREPARING, FX_OK, 0u, w->cube_bytes);
-            break;
+            return 1;
         }
         if (probing_overflow) {
             fail_job(ctx, FX_BOUNDS);
@@ -1052,7 +1054,7 @@ static int step_job(PhotoMenuCtx *ctx) {
         }
         w->cube_bytes += got;
         publish_status(ctx, PHOTO_READING, FX_OK, w->cube_bytes, 0u);
-        break;
+        return 1;
     }
 
     case JOB_PREPARE: {
@@ -1094,6 +1096,7 @@ static int step_job(PhotoMenuCtx *ctx) {
             w->rear_presented = 0u;
             w->save_result = FX_OK;
             w->job = w->restore ? JOB_OUTPUT : JOB_SAVE;
+            return 1;
         }
         break;
     }
