@@ -24,6 +24,9 @@
  *  10. Switched off: sensor registers and memory back to stock, no file access
  *   7. Multi-threaded TSan concurrency stress (4 concurrent producer/consumer threads)
  */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <assert.h>
 #include <math.h>
 #include <pthread.h>
@@ -31,7 +34,20 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+static void host_sleep_us(unsigned int us)
+{
+    struct timespec ts;
+    ts.tv_sec = (time_t)(us / 1000000u);
+    ts.tv_nsec = (long)((us % 1000000u) * 1000u);
+    nanosleep(&ts, NULL);
+}
 
 #include "z8_gyroflow_abi.h"
 #include "z8_gyro_platform.h"
@@ -352,7 +368,7 @@ static int mock_vfs_write(void *ctx, int32_t fd, const void *buf, uint32_t len, 
         f->data = nd;
         f->cap = ncap;
     }
-    memcpy(f->data + e->fds[fd].pos, buf, len);
+    if (len > 0u) memcpy(f->data + e->fds[fd].pos, buf, len);
     e->fds[fd].pos = end;
     if (end > f->len) f->len = end;
     e->total_written_bytes += len;
@@ -758,9 +774,11 @@ static void test_suite2_readout_tracker(void)
     }
     assert(ctx.readout.readout_us >= 13550u && ctx.readout.readout_us <= 13650u);
 
-    mock_destroy(&env);
     printf("[PASS] Suite 2: TM/HDMAC0_5 readout tracker (14350 -> %u us, echo_ignored=%u)\n",
            ctx.readout.readout_us, ctx.readout.n_echo_ignored);
+    stream_off(&ctx);
+    assert(env.alloc_count == env.free_count);
+    mock_destroy(&env);
 }
 
 /* ============================================================================
@@ -1334,7 +1352,7 @@ static void *tsan_irq_thread(void *arg)
         z8_gf_on_irq(a->ctx, Z8_C311_INTID_HDMAC0_5, t * 24ULL);
         z8_gf_on_irq(a->ctx, Z8_C311_INTID_TM, (t + 14300ULL) * 24ULL);
         t += 16667ULL;
-        usleep(100);
+        host_sleep_us(100);
     }
     return NULL;
 }
@@ -1353,7 +1371,7 @@ static void *tsan_meta_bvr_thread(void *arg)
         for (int i = 0; i < 5; ++i) bp.hall_x[i] = (int16_t)(i * 10);
         z8_gf_on_bvr_hall(a->ctx, &bp);
         t += 16667ULL;
-        usleep(100);
+        host_sleep_us(100);
     }
     return NULL;
 }
@@ -1371,7 +1389,7 @@ static void *tsan_imu_thread(void *arg)
         }
         pthread_mutex_unlock(&a->env->mu);
         z8_gf_on_imu_tick(a->ctx, acc);
-        usleep(100);
+        host_sleep_us(100);
     }
     return NULL;
 }
@@ -1391,9 +1409,9 @@ static void *tsan_rec_thread(void *arg)
             z8_gf_on_rec_start(a->ctx);
             z8_gf_on_mov_open(a->ctx);
         }
-        usleep(3000);
+        host_sleep_us(3000);
         z8_gf_on_rec_stop(a->ctx);
-        usleep(3000);
+        host_sleep_us(3000);
     }
     return NULL;
 }
