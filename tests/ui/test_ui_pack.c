@@ -63,6 +63,21 @@ static void negative(void) {
         assert(!scan());
         blob[at] = old;
     }
+    /* The same bytes are mandatory zero padding in v1, bounded actions in v2. */
+    assert(blob[4] == 1 && !blob[54] && !blob[55]);
+    for (unsigned at = 54; at <= 55; ++at) {
+        blob[at] = 1;
+        fix_crc();
+        assert(!scan());
+        blob[4] = 2;
+        fix_crc();
+        assert(scan() == 1 && !bank[0].name[19]);
+        blob[at] = 10;
+        fix_crc();
+        assert(!scan());
+        blob[at] = 0;
+        blob[4] = 1;
+    }
     fix_crc();
     assert(scan() == 1);
 }

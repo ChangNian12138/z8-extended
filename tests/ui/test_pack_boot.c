@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /* Start a fresh process for every simulated card mount. Link no designs. */
 #include "z8_ui_pack.h"
+#include "z8_controls.h"
 #include "z8_plugin_store.h"
 #include <assert.h>
 #include <stdio.h>
@@ -31,6 +32,51 @@ static int write_cfg(void *ctx, unsigned slot, const uint8_t *data, unsigned n) 
     return 1;
 }
 static ZuPack storage[30];
+static void controls(ZpRegistry *registry, ZpOutput *out, ZpSession *s, ZpView *v,
+                     ZpFrame *frame, unsigned id) {
+    ZpTicket t = zp_registry_ticket(registry,out,ZP_PAGE,v);
+    ZpTouch finger = {0};
+    int child = v->page == 0x88;
+    int y = child ? (id == 1 ? 220 : 360) : 215;
+#define KEY(code) zp_menu_control(registry,out,t,s,v,frame,(code))
+#define TOUCH(kind_, y_) zp_menu_touch(&finger,registry,out,t,s,v,frame, \
+                                        (ZpEvent){.kind=(kind_),.x=610,.y=(y_)})
+    assert(KEY(0x279).kind == ZP_DEFAULT);
+    if (id == 32) {
+        assert(KEY(0x283).steps == -1 && KEY(0x284).steps == 1);
+        assert(KEY(0x285).kind == ZP_BACK && KEY(0x286).id == 1);
+        assert(KEY(0x28b).kind == ZP_BACK);
+        assert(KEY(0x29d).steps == -1 && KEY(0x29e).steps == 1);
+        if (child) assert(KEY(0x29f).steps == -1 && KEY(0x2a0).steps == 1);
+        else assert(KEY(0x29f).kind == ZP_CONSUMED && KEY(0x2a0).kind == ZP_CONSUMED);
+    } else {
+        assert(KEY(0x29f).kind == ZP_DEFAULT && KEY(0x2a0).kind == ZP_DEFAULT);
+        if (id == 4) assert(KEY(0x29d).kind == ZP_DEFAULT);
+    }
+    assert(TOUCH(ZP_TAP,y).kind == ZP_CONSUMED);
+    assert(TOUCH(ZP_RELEASE,y).kind == ZP_CONSUMED);
+    assert(TOUCH(ZP_PRESS,y).kind == ZP_CONSUMED);
+    if (out->target == ZP_EVF) {
+        assert(!s->captured && TOUCH(ZP_RELEASE,y).kind == ZP_CONSUMED);
+    } else {
+        ZpReply a = TOUCH(ZP_RELEASE,y);
+        assert(a.kind == ZP_ACTIVATE && a.id == 2);
+        assert(TOUCH(ZP_PRESS,y).kind == ZP_CONSUMED);
+        a = TOUCH(ZP_DRAG,y-40);
+        if (id != 4) assert(a.kind == ZP_SCROLL && a.steps > 0);
+        assert(TOUCH(ZP_RELEASE,y).kind == ZP_CONSUMED && !s->captured);
+        assert(TOUCH(ZP_PRESS,y).kind == ZP_CONSUMED);
+        assert(TOUCH(ZP_ABORT,y).kind == ZP_CONSUMED && !s->captured);
+        assert(TOUCH(ZP_PRESS,y).kind == ZP_CONSUMED);
+        ++out->epoch;
+        assert(KEY(0x286).kind == ZP_CONSUMED);
+        t = zp_registry_ticket(registry,out,ZP_PAGE,v);
+        assert(TOUCH(ZP_RELEASE,y).kind == ZP_CONSUMED);
+    }
+#undef TOUCH
+#undef KEY
+}
+
 int main(int argc, char **argv) {
     assert(argc == 7);
     ZpRegistration plugins[30];
@@ -77,6 +123,7 @@ int main(int argc, char **argv) {
                 assert(reply.kind==ZP_BACK && frame.commands[0].rgb==0x112233);
                 assert(p->plugin->duration_ms==350);
             } else assert(reply.kind==ZP_ACTIVATE && reply.id==1);
+            controls(&registry,&out,&s,&v,&frame,expected);
             zp_close(&s);
         }
     }

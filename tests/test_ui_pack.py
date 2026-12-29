@@ -28,6 +28,25 @@ class CardPackTests(unittest.TestCase):
                 self.assertEqual(zlib.crc32(raw[:12]+bytes(4)+raw[16:]),
                                  struct.unpack_from('<I', raw, 12)[0])
 
+    def test_dial_compatibility(self):
+        doc = example()
+        events = doc['pages']['focus']['events']
+        events['dial'] = 'move'
+        legacy = pack.compile_ui(doc)
+        events['rear_dial'] = 'move'
+        with self.assertRaises(ValueError):
+            pack.compile_ui(doc)
+        del events['dial']
+        events['front_dial'] = 'default'
+        self.assertEqual(pack.compile_ui(doc), legacy)
+        events['front_dial'] = 'consume'
+        current = pack.compile_ui(doc)
+        self.assertEqual(current[4], 2)
+        self.assertEqual(current[54:56], bytes([0, pack.ACTIONS.index('consume')]))
+        self.assertEqual(current[56:], legacy[56:])
+        self.assertEqual(zlib.crc32(current[:12]+bytes(4)+current[16:]),
+                         struct.unpack_from('<I', current, 12)[0])
+
     def test_reject_wrong_type_slot_and_action(self):
         for key, value in [('id', True), ('id', 2), ('id', 3), ('id', 33), ('id', -1),
                            ('name', ' '), ('name', 'a/b'), ('name', 'x'*19),

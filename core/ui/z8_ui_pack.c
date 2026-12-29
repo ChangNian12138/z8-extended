@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "z8_ui_pack.h"
 
-/* ZUIP v1. Only read bytes, never import code or native object layouts. */
+/* ZUIP v1 and v2. Only read bytes, never import code or native object layouts. */
 enum { HEADER = 80, LAYER = 32, PHOTO = 0x19, FOCUS = 0x88 };
 enum { ONCE, ROWS, PARENTS, TAB0 };
 enum { LABEL = 1, VALUE, ICON, TITLE, POSITION, TAB_NAME, TAB_ICON,
@@ -45,7 +45,7 @@ static int valid_layer(const uint8_t *b) {
 static int valid(ZuPack *p, unsigned id, unsigned n) {
     const uint8_t *b = p->data;
     if (n < HEADER || n > ZU_MAX_BYTES || n != HEADER + LAYER*u16(b+10) ||
-        u32(b) != 0x5049555au || b[4] != 1 || b[5] != id || b[6] > 2 ||
+        u32(b) != 0x5049555au || (b[4] != 1 && b[4] != 2) || b[5] != id || b[6] > 2 ||
         !b[7] || b[7] > 3 || u16(b+8) > 2000) return 0;
     uint32_t crc = UINT32_MAX;
     for (unsigned i = 0; i < n; ++i) {
@@ -55,7 +55,10 @@ static int valid(ZuPack *p, unsigned id, unsigned n) {
     }
     if (~crc != u32(b+12)) return 0;
     unsigned len = 0;
-    for (unsigned i = 0; i < 20; ++i) {
+    /* v2 dedicates the last name padding word to per-page front dial actions. */
+    if (b[4] == 2 && (b[54] > NEXT_TAB || b[55] > NEXT_TAB)) return 0;
+    p->name[19] = 0;
+    for (unsigned i = 0; i < (b[4] == 2 ? 19u : 20u); ++i) {
         unsigned c = u16(b+16+i*2);
         if (c) {
             if (i != len || i >= 18 || !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
@@ -136,8 +139,12 @@ static int draw(const ZpView *v, ZpFrame *f, uint16_t progress) {
 
 static ZpReply event(const ZpView *v, ZpEvent e, uint16_t id) {
     const ZuModel *m = v->context;
-    if (!e.kind || e.kind > ZP_TAP) return (ZpReply){ZP_DEFAULT,0,0};
-    unsigned code = m->pack->data[56 + 12*(v->page == FOCUS) + e.kind-1];
+    const uint8_t *b = m->pack->data;
+    unsigned page = v->page == FOCUS;
+    unsigned code;
+    if (e.kind == ZP_FRONT_DIAL && b[4] == 2) code = b[54 + page];
+    else if (e.kind && e.kind <= ZP_TAP) code = b[56 + 12*page + e.kind-1];
+    else return (ZpReply){ZP_DEFAULT,0,0};
     if (id == ZU_BACK && e.kind == ZP_TAP) code = BACK;
     switch (code) {
     case STOP: return (ZpReply){ZP_CONSUMED,0,0};

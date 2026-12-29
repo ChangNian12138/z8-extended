@@ -73,7 +73,7 @@ case "${1:-}" in
     "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_ui_pack.c" "$ROOT/core/ui/z8_present.c" \
       "$ROOT/core/ui/z8_ui_pack.c" "-I$ROOT/plugins/slate" "$ROOT/plugins/slate/z8_slate.c" -o "$OUT/test_ui_pack"
     "$OUT/test_ui_pack" "$OUT/FWEXT/UI04.ZUI"
-    "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_pack_boot.c" "${ui[@]}" \
+    "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_pack_boot.c" "$ROOT/core/ui/z8_controls.c" "${ui[@]}" \
       "$ROOT/core/ui/z8_ui_pack.c" "$ROOT/core/ui/z8_plugin_store.c" "$ROOT/core/ui/z8_plugin_settings.c" \
       -o "$OUT/test_pack_boot"
     python3 -B "$ROOT/tests/ui/pack_boot.py" "$OUT/test_pack_boot"

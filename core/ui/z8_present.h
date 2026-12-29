@@ -13,7 +13,12 @@ enum { ZP_FILL = 1, ZP_TEXT, ZP_ICON, ZP_WIDGET };
 enum { ZP_INK = 1, ZP_PAPER, ZP_HIGHLIGHT, ZP_VALUE };
 enum { ZP_LEFT_ALIGN, ZP_CENTER, ZP_RIGHT_ALIGN };
 enum { ZP_UP = 1, ZP_DOWN, ZP_LEFT, ZP_RIGHT, ZP_OK, ZP_CANCEL, ZP_DIAL,
-       ZP_PRESS, ZP_DRAG, ZP_RELEASE, ZP_ABORT, ZP_TAP };
+       ZP_PRESS, ZP_DRAG, ZP_RELEASE, ZP_ABORT, ZP_TAP, ZP_FRONT_DIAL };
+/* DIAL is the original main (rear) command dial. */
+#define ZP_REAR_DIAL ZP_DIAL
+static inline int zp_external_event(unsigned kind) {
+    return (kind >= ZP_UP && kind <= ZP_ABORT) || kind == ZP_FRONT_DIAL;
+}
 enum { ZP_DEFAULT, ZP_CONSUMED, ZP_ACTIVATE, ZP_MOVE, ZP_BACK, ZP_ADJUST, ZP_SCROLL };
 enum { ZP_IDLE, ZP_ENTERING, ZP_LEAVING };
 

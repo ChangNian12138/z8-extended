@@ -42,7 +42,7 @@ int zp_output_fit(const ZpOutput *o, const ZpView *v, ZpRect *out) {
 ZpReply zp_output_input(const ZpOutput *o, uint32_t epoch, ZpSession *s,
                         const ZpView *v, const ZpFrame *f, ZpEvent e) {
     ZpReply stop = {ZP_CONSUMED, 0, 0};
-    if (!zp_output_valid(o) || epoch != o->epoch || e.kind < ZP_UP || e.kind > ZP_ABORT)
+    if (!zp_output_valid(o) || epoch != o->epoch || !zp_external_event(e.kind))
         return stop;
     if (e.kind >= ZP_PRESS && e.kind <= ZP_RELEASE) {
         ZpRect r;

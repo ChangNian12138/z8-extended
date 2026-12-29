@@ -31,7 +31,9 @@ with tempfile.TemporaryDirectory() as td:
         spec.update(id=custom, name='Test', duration_ms=350)
         for page in spec['pages'].values():
             page['layers'][0]['color'] = '#112233'
-            page['events']['ok'] = 'back'
+            page['events'].update(ok='back', up='previous', down='next', left='back',
+                                  right='activate', rear_dial='move', front_dial='move', drag='scroll')
+        spec['pages']['photo']['events']['front_dial'] = 'consume'
         install(spec)
         blob = (directory/'UI32.ZUI').read_bytes()
     path = directory / f'UI{custom:02}.ZUI'

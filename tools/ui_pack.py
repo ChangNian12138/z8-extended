@@ -79,6 +79,7 @@ def compile_ui(spec):
     ms = number(spec.get("duration_ms", 0), 0, 2000)
     curve = EASING.index(spec.get("easing", "linear"))
     fields(spec["pages"], PAGES)
+    front = bytearray(2)
     events = bytearray(24)
     body = bytearray()
     mask = 0
@@ -88,8 +89,15 @@ def compile_ui(spec):
         mask |= 1 << i
         view = spec["pages"][key]
         fields(view, ("events", "layers"))
-        fields(view.get("events", {}), EVENTS)
-        for event, action in view.get("events", {}).items():
+        bindings = view.get("events", {})
+        fields(bindings, EVENTS + ["rear_dial", "front_dial"])
+        require(not ("dial" in bindings and "rear_dial" in bindings), "duplicate rear dial")
+        for event, action in bindings.items():
+            if event == "front_dial":
+                front[i] = ACTIONS.index(action)
+                continue
+            if event == "rear_dial":
+                event = "dial"
             events[12*i + EVENTS.index(event)] = ACTIONS.index(action)
         require(any(layer["op"] != "hit" for layer in view["layers"]), "empty page")
         for layer in view["layers"]:
@@ -97,6 +105,9 @@ def compile_ui(spec):
     require(mask and len(body) <= 128*32, "expected 1..128 layers")
     data = bytearray(struct.pack("<4s4BHH4x40s24s", b"ZUIP", 1, slot, curve, mask, ms,
                                  len(body)//32, name.encode("utf-16le"), events)) + body
+    if any(front):
+        data[4] = 2
+        data[54:56] = front
     struct.pack_into("<I", data, 12, zlib.crc32(data))
     return bytes(data)
 

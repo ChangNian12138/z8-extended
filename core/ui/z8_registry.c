@@ -70,7 +70,7 @@ ZpReply zp_registry_input(const ZpRegistry *r, const ZpOutput *o, ZpTicket t,
     if (!r || t.owner != r || !zp_output_valid(o) || !v || t.target != o->target ||
         t.epoch != o->epoch || t.revision != r->revision[t.target] ||
         t.page != v->page || t.generation != v->generation || t.bypass != v->bypass ||
-        e.kind < ZP_UP || e.kind > ZP_ABORT) return stop;
+        !zp_external_event(e.kind)) return stop;
     if (t.scope == ZP_ROW) return pass;
     if (t.scope != ZP_PAGE) return stop;
     const ZpRegistration *p = v->bypass ? NULL : zp_registry_match(r, t.target, ZP_PAGE, t.page);
