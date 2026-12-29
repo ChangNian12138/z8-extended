@@ -2,6 +2,8 @@
 
 **English** | [简体中文](ui-framework.zh-CN.md)
 
+For the LVGL port or custom OpenVG effects, see the [direct paint API and owner loop](ui-backend.md).
+
 This is the standard for changing the menu behind `Setup → Z8 Extensions`. A page is a table of rows. You write the table and small functions for what is special about your module; the framework counts the rows, draws them, greys and hides them, shows the `?` text, handles `OK` and `LEFT`, and keeps the cursor.
 
 You do not touch `ext_menu_ui.c`, native page or text IDs, ROM addresses or the linker script.

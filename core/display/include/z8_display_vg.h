@@ -85,6 +85,12 @@ typedef struct {
 
 extern const FxNativeDisplayProfile fx_native_display_profile;
 
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+/* Synchronous page draw. GUI, graphics and VG RPC are already held.
+ * Borrow the VG context for this call only. The host finishes the frame. */
+typedef FxResult (*FxNativePaint)(void *context, const FxNativeDisplayProfile *vg);
+#endif
+
 /* Retained overlay state embedded inside caller-owned DRAM structs.
  * The 0xC0-byte Nikon GUI base object MUST remain at byte offset 0. */
 typedef struct {
@@ -113,6 +119,14 @@ typedef struct {
     uint32_t exact_colors;
     uint32_t target[3];
     uint32_t target_was_enabled;
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+    FxNativePaint paint;
+    void *paint_context;
+    _Atomic uint32_t repaint;   /* Owner consumes with atomic_exchange. */
+    _Atomic uint32_t painting;
+    _Atomic uint32_t paint_stage;
+    FxResult paint_result;
+#endif
 } FxNativeDisplay;
 
 typedef struct {
@@ -129,6 +143,12 @@ uint32_t fx_native_display_is_current_locked(const FxNativeDisplay *disp);
 FxResult fx_native_display_attach_global(FxNativeDisplay *disp, const FxDemoScene *scene);
 FxResult fx_native_display_attach(FxNativeDisplay *disp, void *page, const FxDemoScene *scene);
 FxResult fx_native_display_present(FxNativeDisplay *disp, const FxDemoScene *scene);
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+/* Owner serializes attach, present and detach. Zero-initialize before attach. */
+FxResult fx_native_display_attach_painter(FxNativeDisplay *disp, void *page,
+                                          FxNativePaint paint, void *context);
+FxResult fx_native_display_present_painter(FxNativeDisplay *disp);
+#endif
 void fx_native_display_detach(FxNativeDisplay *disp);
 void *fx_native_display_current_page(uint32_t expected_id);
 

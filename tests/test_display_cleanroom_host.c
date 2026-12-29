@@ -20,12 +20,17 @@ static uint32_t g_view_id = 3u;
 static uint32_t g_view_state = 1u;
 static uint16_t g_vp[4] = { 0u, 0u, 1024u, 682u };
 static void *g_inserted_obj = NULL;
+static int g_skip_callback, g_refuse_remove;
 static uint32_t g_vg_draws = 0u;
 static uint32_t g_vg_clears = 0u;
 static uint32_t g_vg_images = 0u;
 static uint32_t g_submits = 0u;
 static int g_scissor_state = 1;
 static int g_matrix_mode = 0x1400;
+static uint32_t g_matrices[2][9], g_clear_color[4];
+static int g_blend_mode = 0x2000;
+static uint32_t g_fill_paint = 5;
+static int g_gui_lock_held = 0;
 static int g_gfx_lock_held = 0;
 static int g_rpc_lock_held = 0;
 static uint32_t g_rpc_locks = 0u;
@@ -40,16 +45,24 @@ static uint32_t g_mock_vg_err_code = 0u;
 static uintptr_t g_icon32_backing_val = (uintptr_t)0xCAFEBABEu;
 static void *g_icon32_child_obj = NULL;
 
+static void mock_gui_lock(void *p) {
+    assert(!g_gui_lock_held && !g_gfx_lock_held && !g_rpc_lock_held);
+    g_gui_lock_held = 1;
+}
+static void mock_gui_unlock(void *p) {
+    assert(g_gui_lock_held && !g_gfx_lock_held && !g_rpc_lock_held);
+    g_gui_lock_held = 0;
+}
 static void mock_gfx_acq(void) { assert(!g_gfx_lock_held && !g_rpc_lock_held); g_gfx_lock_held = 1; }
 static void mock_gfx_rel(void) { assert(g_gfx_lock_held && !g_rpc_lock_held); g_gfx_lock_held = 0; }
-static void mock_rpc_lock(void) { assert(g_gfx_lock_held && !g_rpc_lock_held); g_rpc_lock_held = 1; ++g_rpc_locks; }
-static void mock_rpc_unlock(void) {
+void mock_rpc_lock(void) { assert(g_gfx_lock_held && !g_rpc_lock_held); g_rpc_lock_held = 1; ++g_rpc_locks; }
+void mock_rpc_unlock(void) {
     assert(g_gfx_lock_held && g_rpc_lock_held);
     assert(g_vg_draw_pending == 0u && g_vg_clear_pending == 0u);
     g_rpc_lock_held = 0;
     ++g_rpc_unlocks;
 }
-static void mock_vg_finish(void) {
+void mock_vg_finish(void) {
     assert(g_gfx_lock_held && g_rpc_lock_held);
     ++g_vg_finishes;
     g_vg_draw_pending = 0u;
@@ -84,7 +97,8 @@ static uint32_t mock_backing_rect(uint32_t a, uint32_t b, uint32_t c, void *out)
     fx_memcpy(out, g_vp, sizeof(g_vp));
     return 1u;
 }
-static uint32_t mock_dims(void) { return 1024u | (682u << 16); }
+static uint32_t g_dimensions = 1024u | (682u << 16);
+static uint32_t mock_dims(void) { return g_dimensions; }
 static uint32_t mock_list_count(void *l) { (void)l; return g_icon32_child_obj ? 1u : 0u; }
 static void *mock_list_begin(void *l) { (void)l; return g_icon32_child_obj; }
 static void *mock_list_next(void *l, void **c) {
@@ -94,7 +108,12 @@ static void *mock_list_next(void *l, void **c) {
     return cur;
 }
 static uint32_t mock_insert(void *s, void *o) { assert(s == g_surface); g_inserted_obj = o; return 1u; }
-static uint32_t mock_remove(void *s, void *o) { assert(s == g_surface && o == g_inserted_obj); g_inserted_obj = NULL; return 1u; }
+static uint32_t mock_remove(void *s, void *o) {
+    assert(s == g_surface && o == g_inserted_obj);
+    if (g_refuse_remove) return 0;
+    g_inserted_obj = NULL;
+    return 1;
+}
 static void *mock_find(uint32_t id, void *s) { (void)s; return (g_inserted_obj && *(uint32_t *)g_inserted_obj == id) ? g_inserted_obj : NULL; }
 static uint32_t mock_get_vis(void *s) { (void)s; return 0u; }
 static void mock_set_vis(void *s, uint32_t v) { (void)s;(void)v; }
@@ -102,21 +121,31 @@ static void mock_paint_rect(const uint16_t *r, const uint32_t *sz, const void *b
 static void mock_rgba_f32(uint32_t rgba, void *out) { (void)rgba; fx_memset(out, 0, 16u); }
 static void *g_cur_page;
 static uint32_t g_repaints;
+static ZpNative *g_releasing;
 static void *mock_cur_page(void) { return g_cur_page; }
 static void mock_clear_rect(const uint16_t *r, const uint32_t *size, void *p) {
     (void)p;
-    assert(r && size);
+    assert(g_gui_lock_held && r && size && *size == mock_dims());
 }
 static uint32_t mock_dispatch(void *surface, void *a, void *b) {
     assert(surface == g_surface && !a && !b);
+    if (g_releasing) {
+        assert(g_gui_lock_held && zp_native_release(g_releasing) == FX_BUSY);
+        g_releasing = NULL;
+    }
     ++g_repaints;
     return 1;
 }
-static void mock_submit(void *prog, uint32_t a, uint32_t b) { (void)prog; assert(a == 3u && b == 7u); ++g_submits; }
+static void mock_submit(void *prog, uint32_t a, uint32_t b) {
+    (void)prog;
+    assert(a == 3u && b == 7u);
+    assert(!g_gui_lock_held && !g_gfx_lock_held && !g_rpc_lock_held);
+    ++g_submits;
+}
 static uint32_t mock_ext_draw(void *surf, void *a, void *b) {
     (void)a; (void)b;
     assert(surf == g_surface);
-    if (!g_inserted_obj) return 1u;
+    if (!g_inserted_obj || g_skip_callback) return 1u;
     uint32_t (*cb)(void *, void *) = *(uint32_t (**)(void *, void *))((uint8_t *)g_inserted_obj + 0x48u);
     return cb ? cb(g_inserted_obj, NULL) : 1u;
 }
@@ -124,16 +153,28 @@ static uint32_t mock_vg_err(void) { return g_mock_vg_err_code; }
 static uint32_t mock_vg_geti(uint32_t k) {
     if (k == 0x1131u) return (uint32_t)g_scissor_state;
     if (k == 0x1100u) return (uint32_t)g_matrix_mode;
+    if (k == 0x1104u) return (uint32_t)g_blend_mode;
     return 0u;
 }
 static void mock_vg_seti(uint32_t k, int32_t v) {
     if (k == 0x1131u) g_scissor_state = v;
     if (k == 0x1100u) g_matrix_mode = v;
+    if (k == 0x1104u) g_blend_mode = v;
 }
-static void mock_vg_getfv(uint32_t k, int32_t n, void *v) { (void)k; assert(n == 4); fx_memset(v, 0, 16u); }
-static void mock_vg_setfv(uint32_t k, int32_t n, const void *v) { (void)k;(void)v; assert(n == 4); }
-static void mock_vg_get_mtx(void *m) { fx_memset(m, 0, 36u); }
-static void mock_vg_load_mtx(const void *m) { (void)m; }
+static void mock_vg_getfv(uint32_t k, int32_t n, void *v) {
+    assert(k == 0x1121u && n == 4);
+    fx_memcpy(v, g_clear_color, sizeof g_clear_color);
+}
+static void mock_vg_setfv(uint32_t k, int32_t n, const void *v) {
+    assert(k == 0x1121u && n == 4);
+    fx_memcpy(g_clear_color, v, sizeof g_clear_color);
+}
+static void mock_vg_get_mtx(void *m) {
+    fx_memcpy(m, g_matrices[g_matrix_mode - 0x1400], sizeof g_matrices[0]);
+}
+static void mock_vg_load_mtx(const void *m) {
+    fx_memcpy(g_matrices[g_matrix_mode - 0x1400], m, sizeof g_matrices[0]);
+}
 static void mock_vg_clear(int32_t x, int32_t y, int32_t w, int32_t h) {
     (void)x;(void)y;(void)w;(void)h;
     ++g_vg_clears;
@@ -141,8 +182,8 @@ static void mock_vg_clear(int32_t x, int32_t y, int32_t w, int32_t h) {
 }
 static uint32_t mock_vg_create_paint(void) { return 11u; }
 static void mock_vg_destroy_paint(uint32_t p) { assert(p == 11u); }
-static uint32_t mock_vg_get_paint(uint32_t m) { (void)m; return 5u; }
-static void mock_vg_set_paint(uint32_t p, uint32_t m) { (void)p;(void)m; }
+static uint32_t mock_vg_get_paint(uint32_t m) { assert(m == 2u); return g_fill_paint; }
+static void mock_vg_set_paint(uint32_t p, uint32_t m) { assert(m == 2u); g_fill_paint = p; }
 static void mock_vg_set_pi(uint32_t o, uint32_t k, int32_t v) { (void)o;(void)k;(void)v; }
 static void mock_vg_set_pfv(uint32_t o, uint32_t k, int32_t n, const void *v) { (void)o;(void)k;(void)n;(void)v; }
 static void mock_vg_append(uint32_t p, int32_t n, const uint8_t *s, const void *c) { assert(p == 7u && n > 0 && s && c); }
@@ -200,8 +241,8 @@ const FxNativeDisplayProfile fx_native_display_profile = {
     .native_list_next = P(mock_list_next),
     .native_menu_compositor_submit = P(mock_submit),
     .native_menu_find_row_by_id = P(mock_find),
-    .native_mutex_acquire = P(mock_noop_ptr),
-    .native_mutex_release = P(mock_noop_ptr),
+    .native_mutex_acquire = P(mock_gui_lock),
+    .native_mutex_release = P(mock_gui_unlock),
     .native_rgba_float_conversion = P(mock_rgba_f32),
     .native_view_id = P(mock_view_id),
     .native_view_state = P(mock_view_state),
@@ -285,13 +326,18 @@ static void test_scene_and_glyphs(void)
     assert(fx_scene_validate(&s) == FX_INTEGRITY);
 }
 
-static void test_native_display_lifecycle(void)
+static void init_mock_surface(void)
 {
-    g_cur_view = (uintptr_t)g_view;
     fx_memset(g_surface, 0, sizeof(g_surface));
     *(uintptr_t *)(void *)(g_surface + 0xB0u) = fx_native_display_profile.gui_extended_draw_body;
     uint32_t tuple[3] = { 1u, 1u, 4u };
     fx_memcpy(g_surface + 0x108u, tuple, sizeof(tuple));
+}
+
+static void test_native_display_lifecycle(void)
+{
+    g_cur_view = (uintptr_t)g_view;
+    init_mock_surface();
 
     assert((fx_native_display_capabilities() & (FX_SCENE_CAP_GLOBAL | FX_SCENE_CAP_IMAGE | FX_SCENE_CAP_KEEP)) != 0u);
     assert(fx_native_display_global_ready() == 1u);
@@ -413,6 +459,7 @@ static int compose_menu(const ZpView *v, ZpFrame *f, uint16_t progress) {
 }
 
 static void test_native_presentation(void) {
+    init_mock_surface();
     _Alignas(8) uint8_t page[96] = {0};
     *(void **)(void *)(page + 32) = g_surface;
     g_cur_page = page;
@@ -459,6 +506,215 @@ static void test_native_presentation(void) {
     g_cur_page = NULL;
 }
 
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+/* A toolkit can schedule work and paint without a compose callback, scene
+ * commands or an image buffer. Exercise the same native GUI traversal. */
+typedef struct {
+    ZpNative native;
+    ZpSession session;
+    ZpView view;
+    _Alignas(8) uint8_t page[96];
+    uint32_t updates, paints, now, delay;
+    FxResult update_rc, paint_rc;
+    int request_update, request_paint, nested_draw, nested_present;
+} PaintProbe;
+
+static void check_busy(PaintProbe *p) {
+    ZpNative *n = &p->native;
+    ZpOutput next = n->output;
+    ++next.epoch;
+    assert(zp_native_present(n, p->page, &p->session, &p->view, p->now) == FX_BUSY);
+    assert(zp_native_release(n) == FX_BUSY);
+    assert(zp_native_retarget(n, &p->session, &p->view, &next) == FX_BUSY);
+    assert(zp_native_set_backend(n, n->backend, p) == FX_BUSY);
+    assert(p->session.active && !p->session.failed && n->output.epoch != next.epoch);
+}
+
+static FxResult probe_update(void *context, const ZpView *v, uint32_t now, uint32_t *next) {
+    PaintProbe *p = context;
+    assert(!g_gui_lock_held && !g_gfx_lock_held && !g_rpc_lock_held);
+    assert(v->generation == p->view.generation && now == p->now);
+    ++p->updates;
+    check_busy(p);
+    if (p->request_update) zp_native_request(&p->native);
+    *next = p->delay;
+    return p->update_rc;
+}
+
+static FxResult probe_paint(void *context, const ZpPaintTarget *t) {
+    PaintProbe *p = context;
+    ZpNative *n = &p->native;
+    assert(g_gui_lock_held && g_gfx_lock_held && g_rpc_lock_held);
+    assert(!n->display.scene && g_inserted_obj && t->vg == &fx_native_display_profile);
+    assert(t->now_ms == p->now && t->generation == p->view.generation);
+    assert(t->output.epoch == n->output.epoch && t->output.target == n->output.target);
+    assert(t->output.width == 1024 && t->output.height == 682);
+    ZpRect r;
+    assert(zp_output_fit(&n->output, &p->view, &r));
+    assert(t->viewport.x == r.x && t->viewport.y == r.y && t->viewport.w == r.w && t->viewport.h == r.h);
+    ++p->paints;
+    check_busy(p);
+    if (p->nested_present) assert(fx_native_display_present_painter(&n->display) == FX_BUSY);
+    if (p->request_paint) zp_native_request(n);
+    if (p->nested_draw) {
+        p->nested_draw = 0;
+        uint32_t paints = p->paints;
+        assert(mock_ext_draw(g_surface, NULL, NULL) == 1 && p->paints == paints);
+    }
+
+    /* Deliberately dirty both matrices and the shared drawing state. */
+    assert(g_matrix_mode == 0x1400 && g_blend_mode == 0x2001 && !g_scissor_state);
+    assert(g_matrices[0][0] == 0x3f800000u && g_matrices[1][0] == 0x3f800000u);
+    const uint32_t data[9] = {0, 0, 0, 0x3f800000u};
+    void (*seti)(uint32_t, int32_t) = (void (*)(uint32_t, int32_t))t->vg->vgSeti;
+    void (*load)(const void *) = (void (*)(const void *))t->vg->vgLoadMatrix;
+    load(data);
+    seti(0x1100, 0x1401);
+    load(data);
+    seti(0x1104, 0x2002);
+    ((void (*)(uint32_t, uint32_t))t->vg->vgSetPaint)(11, 2);
+    ((void (*)(uint32_t, int32_t, const void *))t->vg->vgSetfv)(0x1121, 4, data);
+    ((void (*)(int32_t, int32_t, int32_t, int32_t))t->vg->vgClear)(r.x, r.y, r.w, r.h);
+    return p->paint_rc;
+}
+
+static const ZpBackend probe_backend = {.update=probe_update, .paint=probe_paint};
+static const ZpPlugin probe_plugin = {.abi=ZP_ABI};
+
+static void bind_probe(PaintProbe *p) {
+    assert(zp_open(&p->session, &probe_plugin, &p->view));
+    assert(zp_native_set_backend(&p->native, &probe_backend, p) == FX_OK);
+    assert(zp_native_due(&p->native, p->now));
+}
+
+static FxResult probe_present(PaintProbe *p, uint32_t now) {
+    p->now = now;
+    uint32_t paints = p->paints, finishes = g_vg_finishes, clears = g_vg_clears;
+    FxResult rc = zp_native_present(&p->native, p->page, &p->session, &p->view, now);
+    assert(!g_gui_lock_held && !g_gfx_lock_held && !g_rpc_lock_held);
+    assert(g_rpc_locks == g_rpc_unlocks && g_vg_clear_pending == 0);
+    assert(g_vg_finishes - finishes == p->paints - paints);
+    assert(g_vg_clears - clears == p->paints - paints);
+    assert(g_matrix_mode == 0x1400 && g_blend_mode == 0x2000 && g_scissor_state == 1);
+    assert(g_fill_paint == 5 && g_clear_color[3] == 0);
+    assert(g_matrices[0][0] == 0 && g_matrices[1][0] == 0);
+    assert(g_matrices[0][3] == 0 && g_matrices[1][3] == 0);
+    return rc;
+}
+
+static void test_direct_paint(void) {
+    init_mock_surface();
+    assert(zp_clock_from_ticks(62499, 62500000) == 0);
+    assert(zp_clock_from_ticks(62500, 62500000) == 1);
+    assert(zp_clock_from_ticks(32767, 32768) == 999);
+    assert(zp_clock_from_ticks(UINT64_MAX, 62500000) == (uint32_t)(UINT64_MAX / 62500));
+    assert(zp_clock_from_ticks(1, 0) == 0);
+    uint32_t start = zp_clock_ms();
+    assert((int32_t)(zp_clock_ms() - start) >= 0);
+
+    PaintProbe p = {.view={.generation=42, .page=1, .width=720, .height=480}, .delay=16};
+    *(void **)(void *)(p.page + 32) = g_surface;
+    g_cur_page = p.page;
+    ZpNative *n = &p.native;
+    assert(zp_native_set_backend(n, &probe_backend, &p) == FX_ARGUMENT);
+    n->output = (ZpOutput){1, ZP_LCD, 1024, 682, {0, 0, 1024, 682}};
+    bind_probe(&p);
+    assert(probe_present(&p, UINT32_MAX - 7) == FX_OK);
+    assert(p.updates == 1 && p.paints == 1 && n->display.frames == 1);
+    assert(zp_native_wait(n, p.now, 40) == 16 && zp_native_wait(n, p.now, 4) == 4);
+    assert(!zp_native_due(n, 7) && zp_native_wait(n, 7, 40) == 1);
+    assert(zp_native_due(n, 8) && zp_native_wait(n, 8, 40) == 0);
+
+    p.delay = UINT32_MAX;
+    assert(probe_present(&p, 8) == FX_OK && !zp_native_due(n, 9));
+    assert(zp_native_wait(n, 9, 100) == 100);
+    /* Unsolicited GUI redraws coalesce. Only owner present can enter paint. */
+    mock_gui_lock(NULL);
+    assert(mock_ext_draw(g_surface, NULL, NULL) == 1);
+    assert(mock_ext_draw(g_surface, NULL, NULL) == 1);
+    mock_gui_unlock(NULL);
+    assert(p.updates == 2 && p.paints == 2 && zp_native_due(n, 9));
+    assert(probe_present(&p, 9) == FX_OK && !zp_native_due(n, 9));
+    p.request_paint = 1;
+    assert(probe_present(&p, 10) == FX_OK && zp_native_due(n, 10));
+    p.request_paint = 0;
+    p.nested_draw = 1;
+    assert(probe_present(&p, 11) == FX_OK && zp_native_due(n, 11));
+    assert(p.updates == 5 && p.paints == 5);
+    p.nested_present = 1;
+    assert(probe_present(&p, 11) == FX_OK && !zp_native_due(n, 11));
+    p.nested_present = 0;
+    p.request_update = 1;
+    assert(probe_present(&p, 11) == FX_OK && zp_native_due(n, 11));
+    p.request_update = 0;
+    p.delay = 0;
+    assert(probe_present(&p, 12) == FX_OK);
+    assert(!zp_native_due(n, 12) && zp_native_due(n, 13));
+
+    ZpOutput evf = {2, ZP_EVF, 1024, 682, {32, 16, 960, 640}};
+    assert(zp_native_retarget(n, &p.session, &p.view, &evf) == FX_OK);
+    assert(!p.session.active && !g_inserted_obj && !n->backend && !zp_native_due(n, 13));
+    bind_probe(&p);
+    assert(probe_present(&p, 13) == FX_OK);
+    uint32_t evf_paints = p.paints;
+    uint32_t repaints = g_repaints;
+    p.paint_rc = FX_IO;
+    assert(probe_present(&p, 14) == FX_IO && p.paints == evf_paints + 1);
+    assert(p.session.failed && !g_inserted_obj && !n->backend && g_repaints == repaints + 1);
+    p.paint_rc = FX_OK;
+    bind_probe(&p);
+    p.update_rc = FX_BUDGET;
+    assert(probe_present(&p, 15) == FX_BUDGET && p.paints == evf_paints + 1 && !g_inserted_obj);
+    p.update_rc = FX_OK;
+    bind_probe(&p);
+    assert(probe_present(&p, 16) == FX_OK);
+    ++p.view.generation;
+    assert(probe_present(&p, 17) == FX_STALE && p.paints == evf_paints + 2 && !g_inserted_obj);
+    bind_probe(&p);
+    p.view.bypass = 1;
+    assert(probe_present(&p, 18) == FX_EMPTY && p.paints == evf_paints + 2 && !g_inserted_obj);
+    p.view.bypass = 0;
+    bind_probe(&p);
+    assert(probe_present(&p, 19) == FX_OK);
+    ++g_dimensions;
+    assert(probe_present(&p, 20) == FX_STALE && p.paints == evf_paints + 3 && !g_inserted_obj);
+    --g_dimensions;
+    static const ZpBackend paint_only = {.paint=probe_paint};
+    assert(zp_open(&p.session, &probe_plugin, &p.view));
+    assert(zp_native_set_backend(n, &paint_only, &p) == FX_OK);
+    assert(probe_present(&p, 21) == FX_OK && !zp_native_due(n, 22));
+    g_refuse_remove = 1;
+    assert(zp_native_release(n) == FX_BUSY && n->backend == &paint_only && g_inserted_obj);
+    g_refuse_remove = 0;
+    g_releasing = n;
+    assert(zp_native_release(n) == FX_OK && !n->backend && !g_inserted_obj && !g_releasing);
+
+    /* No callback and VG failure are both failed frames. A later scene can
+     * reuse the object without retaining a painter or its error state. */
+    uint32_t paints = p.paints;
+    bind_probe(&p);
+    g_skip_callback = 1;
+    assert(probe_present(&p, 22) == FX_IO && p.paints == paints && !g_inserted_obj);
+    g_skip_callback = 0;
+    bind_probe(&p);
+    g_mock_vg_err_code = 0x1005;
+    assert(probe_present(&p, 23) == FX_IO && p.paints == paints && !g_inserted_obj);
+    g_mock_vg_err_code = 0;
+    FxSceneCommand commands[2][64];
+    for (int i = 0; i < 2; ++i) {
+        n->buffers[i].commands = commands[i];
+        n->buffers[i].capacity = 64;
+    }
+    static const ZpPlugin scene_plugin = {.abi=ZP_ABI, .compose=compose_menu};
+    assert(zp_open(&p.session, &scene_plugin, &p.view));
+    assert(zp_native_present(n, p.page, &p.session, &p.view, 24) == FX_OK);
+    assert(n->display.scene && !n->display.paint && p.paints == paints);
+    assert(zp_native_release(n) == FX_OK && !g_inserted_obj);
+    g_cur_page = NULL;
+    puts("[PASS] direct OpenVG paint, owner scheduling, lock order, reentry and fallback");
+}
+#endif
+
 int main(void)
 {
     test_memory_primitives();
@@ -467,5 +723,8 @@ int main(void)
     test_icon32_ovg_rpc_lock_and_finish_contract();
     test_native_presentation();
     puts("[PASS] clean-room core/display memory + scene + glyph + OpenVG lifecycle + icon32 RPC/vgFinish contract");
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+    test_direct_paint();
+#endif
     return 0;
 }

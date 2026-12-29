@@ -239,6 +239,11 @@ uint32_t fx_native_display_is_current_locked(const FxNativeDisplay *disp)
 
 uint32_t fx_native_display_is_current(const FxNativeDisplay *disp)
 {
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+    if (disp && disp->paint_stage) {
+        return 0u;
+    }
+#endif
     gui_mutex_lock();
     uint32_t ok = check_current_unlocked(disp);
     gui_mutex_unlock();
@@ -422,10 +427,121 @@ static uint32_t draw_rgba_image(FxNativeDisplay *disp, const FxSceneCommand *cmd
     return err ? err : destroy_err;
 }
 
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+enum { PAINT_IDLE, PAINT_BUSY, PAINT_ARMED };
+
+/* No scene translation or implicit clear. The painter owns any additional VG
+ * state (e.g. scissor rectangles and stroke parameters) it chooses to change. */
+static FxResult paint_vg(FxNativeDisplay *disp)
+{
+    static const uint32_t keys[] = {
+        Z8_VG_IMAGE_QUALITY, Z8_VG_BLEND_MODE, Z8_VG_IMAGE_MODE,
+        Z8_VG_MASKING, Z8_VG_COLOR_TRANSFORM, Z8_VG_SCISSORING
+    };
+    static const int32_t defaults[] = {
+        1, Z8_VG_BLEND_SRC_OVER, Z8_VG_DRAW_IMAGE_NORMAL, 0, 0, 0
+    };
+    static const uint32_t identity[9] = {
+        Z8_VG_F32_ONE, 0, 0, 0, Z8_VG_F32_ONE, 0, 0, 0, Z8_VG_F32_ONE
+    };
+    enum { NKEYS = sizeof(keys) / sizeof(keys[0]) };
+    uint32_t saved[NKEYS], clear[4], path[9], image[9];
+    FxResult rc = FX_IO;
+    Z8_CALL(native_graphics_acquire, void (*)(void))();
+    Z8_VG_RPC_LOCK();
+    (void)Z8_CALL(vgGetError, uint32_t (*)(void))();
+
+    uint32_t mode = Z8_CALL(vgGeti, uint32_t (*)(uint32_t))(Z8_VG_MATRIX_MODE);
+    uint32_t fill = Z8_CALL(vgGetPaint, uint32_t (*)(uint32_t))(Z8_VG_FILL_PATH);
+    Z8_CALL(vgGetfv, void (*)(uint32_t, int32_t, void *))(Z8_VG_CLEAR_COLOR, 4, clear);
+    for (uint32_t i = 0; i < NKEYS; ++i) {
+        saved[i] = Z8_CALL(vgGeti, uint32_t (*)(uint32_t))(keys[i]);
+    }
+    uint32_t err = Z8_CALL(vgGetError, uint32_t (*)(void))();
+    if (err) {
+        goto unlock;
+    }
+    Z8_CALL(vgSeti, void (*)(uint32_t, int32_t))(Z8_VG_MATRIX_MODE, Z8_VG_MATRIX_PATH);
+    Z8_CALL(vgGetMatrix, void (*)(void *))(path);
+    Z8_CALL(vgSeti, void (*)(uint32_t, int32_t))(Z8_VG_MATRIX_MODE, Z8_VG_MATRIX_IMAGE);
+    Z8_CALL(vgGetMatrix, void (*)(void *))(image);
+    err = Z8_CALL(vgGetError, uint32_t (*)(void))();
+    if (err) {
+        goto restore_mode;
+    }
+    Z8_CALL(vgLoadMatrix, void (*)(const void *))(identity);
+    Z8_CALL(vgSeti, void (*)(uint32_t, int32_t))(Z8_VG_MATRIX_MODE, Z8_VG_MATRIX_PATH);
+    Z8_CALL(vgLoadMatrix, void (*)(const void *))(identity);
+    for (uint32_t i = 0; i < NKEYS; ++i) {
+        Z8_CALL(vgSeti, void (*)(uint32_t, int32_t))(keys[i], defaults[i]);
+    }
+    err = Z8_CALL(vgGetError, uint32_t (*)(void))();
+    if (!err) {
+        rc = disp->paint(disp->paint_context, &fx_native_display_profile);
+        Z8_VG_FINISH();
+    }
+
+    Z8_CALL(vgSetPaint, void (*)(uint32_t, uint32_t))(fill, Z8_VG_FILL_PATH);
+    Z8_CALL(vgSetfv, void (*)(uint32_t, int32_t, const void *))(Z8_VG_CLEAR_COLOR, 4, clear);
+    for (uint32_t i = 0; i < NKEYS; ++i) {
+        Z8_CALL(vgSeti, void (*)(uint32_t, int32_t))(keys[i], (int32_t)saved[i]);
+    }
+    Z8_CALL(vgSeti, void (*)(uint32_t, int32_t))(Z8_VG_MATRIX_MODE, Z8_VG_MATRIX_IMAGE);
+    Z8_CALL(vgLoadMatrix, void (*)(const void *))(image);
+    Z8_CALL(vgSeti, void (*)(uint32_t, int32_t))(Z8_VG_MATRIX_MODE, Z8_VG_MATRIX_PATH);
+    Z8_CALL(vgLoadMatrix, void (*)(const void *))(path);
+restore_mode:
+    Z8_CALL(vgSeti, void (*)(uint32_t, int32_t))(Z8_VG_MATRIX_MODE, (int32_t)mode);
+    uint32_t restore_err = Z8_CALL(vgGetError, uint32_t (*)(void))();
+    if (!err) {
+        err = restore_err;
+    }
+unlock:
+    Z8_VG_RPC_UNLOCK();
+    Z8_CALL(native_graphics_release, void (*)(void))();
+    disp->error = err;
+    return err ? FX_IO : rc;
+}
+
+static uint32_t bind_painter_target(FxNativeDisplay *disp)
+{
+    if (!check_current_unlocked(disp)) {
+        return 0u;
+    }
+    Z8_CALL(gui_bind_target, void (*)(void *))(disp->object);
+    uint32_t dim = Z8_CALL(gui_target_dimensions, uint32_t (*)(void))();
+    return dim == (disp->width | (disp->height << 16));
+}
+
+/* The GUI mutex serializes page traversals. Consume the single permit before
+ * touching the target. Native invalidations and reentry only wake the owner. */
+static uint32_t draw_painter(FxNativeDisplay *disp)
+{
+    uint32_t expected = PAINT_ARMED;
+    if (!atomic_compare_exchange_strong(&disp->paint_stage, &expected, PAINT_BUSY)) {
+        disp->repaint = 1u;
+        return 1u;
+    }
+    disp->painting = 1u;
+    FxResult rc = bind_painter_target(disp) ? paint_vg(disp) : FX_STALE;
+    disp->paint_result = rc;
+    disp->painting = 0u;
+    if (rc == FX_OK) {
+        ++disp->callbacks;
+    }
+    return rc == FX_OK;
+}
+#endif
+
 static uint32_t render_scene_body(void *obj, void *progress)
 {
     (void)progress;
     FxNativeDisplay *disp = (FxNativeDisplay *)obj;
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+    if (!disp->scene) {
+        return draw_painter(disp);
+    }
+#endif
     if (!disp->scene->count) {
         return 1u;
     }
@@ -752,7 +868,12 @@ static void snapshot_gui_tree(FxNativeDisplay *disp, void *obj, uint32_t depth)
 
 FxResult fx_native_display_attach(FxNativeDisplay *disp, void *page, const FxDemoScene *scene)
 {
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+    if (!disp || disp->attached || (page && !addr_in_dram(page, Z8_GUI_PAGE_SIZE)) ||
+        (disp->paint ? (!page || scene) : !scene)) {
+#else
     if (!disp || disp->attached || (page && !addr_in_dram(page, Z8_GUI_PAGE_SIZE)) || !scene) {
+#endif
         return FX_STATE;
     }
     if (!page && (fx_native_display_capabilities() & FX_SCENE_CAP_GLOBAL) == 0u) {
@@ -910,6 +1031,11 @@ FxResult fx_native_display_present(FxNativeDisplay *disp, const FxDemoScene *sce
     if (!disp || !disp->attached) {
         return FX_STATE;
     }
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+    if (disp->paint) {
+        return FX_STATE;
+    }
+#endif
     FxResult rc = disp->exact_colors ? fx_scene_validate(scene) : validate_legacy_scene(scene);
     if (rc != FX_OK) {
         return rc;
@@ -943,15 +1069,83 @@ FxResult fx_native_display_present(FxNativeDisplay *disp, const FxDemoScene *sce
     return rc;
 }
 
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+FxResult fx_native_display_attach_painter(FxNativeDisplay *disp, void *page,
+                                          FxNativePaint paint, void *context)
+{
+    if (!disp || !page || !paint) {
+        return FX_ARGUMENT;
+    }
+    if (disp->attached || disp->paint_stage != PAINT_IDLE) {
+        return FX_STATE;
+    }
+    disp->paint = paint;
+    disp->paint_context = context;
+    FxResult rc = fx_native_display_attach(disp, page, 0);
+    if (rc != FX_OK) {
+        disp->paint = 0;
+        disp->paint_context = 0;
+    }
+    return rc;
+}
+
+FxResult fx_native_display_present_painter(FxNativeDisplay *disp)
+{
+    if (!disp || !disp->attached || !disp->paint) {
+        return FX_STATE;
+    }
+    uint32_t expected = PAINT_IDLE;
+    if (!atomic_compare_exchange_strong(&disp->paint_stage, &expected, PAINT_BUSY)) {
+        return FX_BUSY;
+    }
+
+    FxResult rc = FX_STALE;
+    gui_mutex_lock();
+    if (check_current_unlocked(disp)) {
+        disp->object[Z8_GUI_OFF_DIRTY] = 1u;
+        disp->paint_result = FX_IO; /* A missing callback cannot complete a frame. */
+        disp->paint_stage = PAINT_ARMED;
+        uint32_t drew = Z8_CALL(gui_extended_draw_body, uint32_t (*)(void *, void *, void *))(
+            disp->surface, 0, 0);
+        disp->paint_stage = PAINT_BUSY;
+        rc = disp->paint_result;
+        if (disp->gate && (atomic_load_explicit(disp->gate, memory_order_acquire) & 1u) == 0u) {
+            rc = FX_STATE;
+        } else if (rc == FX_OK && !(drew & 1u)) {
+            rc = FX_IO;
+        } else if (rc == FX_OK) {
+            ++disp->frames;
+        }
+    }
+    gui_mutex_unlock();
+    if (rc == FX_OK) {
+        Z8_CALL(native_menu_compositor_submit, void (*)(void *, uint32_t, uint32_t))(
+            (void *)(uintptr_t)fx_native_display_profile.native_menu_progress, 3u, 7u);
+    }
+    disp->paint_stage = PAINT_IDLE;
+    return rc;
+}
+#endif
+
 void fx_native_display_detach(FxNativeDisplay *disp)
 {
     if (!disp || !disp->attached) {
         return;
     }
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+    if (disp->paint_stage != PAINT_IDLE) {
+        return;
+    }
+#endif
 
     gui_mutex_lock();
     if (disp->attached) {
         uint32_t owned = !disp->global_overlay || global_target_owned(disp);
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+        if (disp->paint) {
+            owned = bind_painter_target(disp);
+        } else
+#endif
         if (owned) {
             Z8_CALL(gui_bind_target, void (*)(void *))(disp->object);
         }
@@ -979,13 +1173,26 @@ void fx_native_display_detach(FxNativeDisplay *disp)
             }
             Z8_VG_RPC_UNLOCK();
             Z8_CALL(native_graphics_release, void (*)(void))();
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+        } else if (!disp->global_overlay && owned) {
+#else
         } else if (!disp->global_overlay) {
+#endif
             Z8_CALL(native_transparent_clear_rectangle,
                     void (*)(const uint16_t *, const uint32_t *, void *))(
                 full_rect, &packed_dim, 0);
         }
 
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+        uint32_t removed = Z8_CALL(gui_object_remove, uint32_t (*)(void *, void *))(
+            disp->surface, disp->object);
+        if (disp->paint && !(removed & 1u)) {
+            gui_mutex_unlock();
+            return;
+        }
+#else
         (void)Z8_CALL(gui_object_remove, uint32_t (*)(void *, void *))(disp->surface, disp->object);
+#endif
         if (disp->gate &&
             Z8_CALL(native_menu_find_row_by_id, void *(*)(uint32_t, void *))(
                 Z8_GUI_OBJ_ID_SHOOT, disp->surface) == disp->object) {
@@ -993,6 +1200,10 @@ void fx_native_display_detach(FxNativeDisplay *disp)
             return;
         }
 
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+        disp->paint = 0;
+        disp->paint_context = 0;
+#endif
         disp->attached = 0u;
         if (disp->global_overlay && owned) {
             uint32_t budget = 1024u;

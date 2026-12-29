@@ -1,19 +1,105 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && __STDC_HOSTED__
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include <time.h>
+#endif
 #include "z8_present_native.h"
+
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+uint32_t zp_clock_from_ticks(uint64_t ticks, uint32_t hz) {
+    if (!hz) return 0;
+    /* Split before scaling. Only the low 32 bits of milliseconds matter. */
+    return (uint32_t)(ticks / hz) * 1000u + (uint32_t)((ticks % hz) * 1000u / hz);
+}
+
+uint32_t zp_clock_ms(void) {
+#if __STDC_HOSTED__
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return 0;
+    return (uint32_t)ts.tv_sec * 1000u + (uint32_t)ts.tv_nsec / 1000000u;
+#else
+    uint64_t ticks, hz;
+    __asm__ volatile("isb; mrs %0, cntpct_el0; mrs %1, cntfrq_el0"
+                     : "=r"(ticks), "=r"(hz) :: "memory");
+    return zp_clock_from_ticks(ticks, (uint32_t)hz);
+#endif
+}
+
+void zp_native_request(ZpNative *n) {
+    if (n) atomic_store_explicit(&n->display.repaint, 1, memory_order_release);
+}
+
+uint32_t zp_native_wait(const ZpNative *n, uint32_t now, uint32_t stock) {
+    if (!n || !n->backend) return stock;
+    if (atomic_load_explicit(&n->display.repaint, memory_order_acquire)) return 0;
+    if (n->delay_ms == UINT32_MAX) return stock;
+    uint32_t elapsed = now - n->target.now_ms;
+    if (elapsed >= n->delay_ms) return 0;
+    uint32_t left = n->delay_ms - elapsed;
+    return left < stock ? left : stock;
+}
+
+int zp_native_due(const ZpNative *n, uint32_t now) {
+    return zp_native_wait(n, now, UINT32_MAX) == 0;
+}
+
+static int in_frame(const ZpNative *n) {
+    return n->busy || atomic_load_explicit(&n->display.painting, memory_order_acquire);
+}
+
+FxResult zp_native_set_backend(ZpNative *n, const ZpBackend *b, void *context) {
+    if (!n || !b || !b->paint) return FX_ARGUMENT;
+    if (in_frame(n) || n->display.attached || n->backend) return FX_BUSY;
+    if (!zp_output_valid(&n->output)) return FX_ARGUMENT;
+    n->backend = b;
+    n->backend_context = context;
+    n->delay_ms = UINT32_MAX;
+    zp_native_request(n);
+    return FX_OK;
+}
+#endif
+
+static FxResult release_display(ZpNative *n) {
+    if (n->display.attached) fx_native_display_detach(&n->display);
+    if (n->display.attached) return FX_BUSY;
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+    n->backend = NULL;
+    n->backend_context = NULL;
+    atomic_store_explicit(&n->display.repaint, 0, memory_order_release);
+#endif
+    return FX_OK;
+}
 
 FxResult zp_native_release(ZpNative *n) {
     if (!n) return FX_ARGUMENT;
-    if (n->display.attached) fx_native_display_detach(&n->display);
-    return n->display.attached ? FX_BUSY : FX_OK;
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+    if (in_frame(n)) return FX_BUSY;
+    n->busy = 1;
+    FxResult rc = release_display(n);
+    n->busy = 0;
+    return rc;
+#else
+    return release_display(n);
+#endif
 }
 
 static FxResult restore(ZpNative *n, ZpSession *s, FxResult why) {
     if (why != FX_EMPTY) zp_fallback(s);
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+    /* The direct backend can be unwinding an active owner submission. */
+    return release_display(n) == FX_OK ? why : FX_BUSY;
+#else
     return zp_native_release(n) == FX_OK ? why : FX_BUSY;
+#endif
 }
 
 FxResult zp_native_retarget(ZpNative *n, ZpSession *s, const ZpView *old, const ZpOutput *next) {
     if (!n || !s || !zp_output_valid(next)) return FX_ARGUMENT;
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+    if (in_frame(n)) return FX_BUSY;
+#endif
     if (n->output.epoch && (int32_t)(next->epoch - n->output.epoch) <= 0) return FX_STALE;
     if (s->captured) (void)zp_input(s, old, &n->frame, (ZpEvent){.kind=ZP_ABORT});
     if (zp_native_release(n) != FX_OK) return FX_BUSY;
@@ -24,8 +110,62 @@ FxResult zp_native_retarget(ZpNative *n, ZpSession *s, const ZpView *old, const 
     return FX_OK;
 }
 
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+static FxResult paint_backend(void *context, const FxNativeDisplayProfile *vg) {
+    ZpNative *n = context;
+    ZpPaintTarget target = n->target;
+    target.vg = vg;
+    return n->backend->paint(n->backend_context, &target);
+}
+
+static FxResult present_backend(ZpNative *n, void *page, ZpSession *s,
+                                const ZpView *v, uint32_t now) {
+    FxNativeDisplay *d = &n->display;
+    if (!page || !v || !s || !s->active || s->failed ||
+        s->page != v->page || s->generation != v->generation)
+        return restore(n, s, FX_STALE);
+    if (d->attached && (d->page != page || n->generation != v->generation ||
+                        n->target.output.epoch != n->output.epoch))
+        return restore(n, s, FX_STALE);
+    if (v->bypass) return restore(n, s, FX_EMPTY);
+    ZpRect fit;
+    if (!zp_output_fit(&n->output, v, &fit) || v->count > 256 || (v->count && !v->items))
+        return restore(n, s, FX_ARGUMENT);
+
+    /* Consume before either callback so invalidations during this frame survive. */
+    atomic_exchange_explicit(&d->repaint, 0, memory_order_acq_rel);
+    uint32_t delay = UINT32_MAX;
+    FxResult rc;
+    if (n->backend->update) {
+        rc = n->backend->update(n->backend_context, v, now, &delay);
+        if (rc != FX_OK) return restore(n, s, rc);
+    }
+    n->target = (ZpPaintTarget){NULL, n->output, fit, v->generation, now};
+    n->delay_ms = delay ? delay : 1u; /* No zero-delay timer spin within a tick. */
+    if (!d->attached) {
+        d->error = 0;
+        n->generation = v->generation;
+        rc = fx_native_display_attach_painter(d, page, paint_backend, n);
+        if (rc != FX_OK) return restore(n, s, rc);
+    }
+    if (d->width != n->output.width || d->height != n->output.height)
+        return restore(n, s, FX_STALE);
+    rc = fx_native_display_present_painter(d);
+    return rc == FX_OK ? rc : restore(n, s, rc);
+}
+#endif
+
 FxResult zp_native_present(ZpNative *n, void *page, ZpSession *s, const ZpView *v, uint32_t now) {
     if (!n) return FX_ARGUMENT;
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+    if (in_frame(n)) return FX_BUSY;
+    if (n->backend) {
+        n->busy = 1;
+        FxResult rc = present_backend(n, page, s, v, now);
+        n->busy = 0;
+        return rc;
+    }
+#endif
     FxNativeDisplay *d = &n->display;
     if (!page || !v || !s || (d->attached && (d->page != page || n->generation != v->generation)))
         return restore(n, s, FX_STALE);
