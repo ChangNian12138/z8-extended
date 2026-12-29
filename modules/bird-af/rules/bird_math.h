@@ -68,11 +68,11 @@ static inline double share(double x)
     return 1.0 / (1.0 + ex(-x));
 }
 
-/* Boxes are fractions of the picture, 3:2; lengths are fractions of its width. */
+/* Boxes are fractions of the picture (aspect = fw / fh); lengths are fractions of its width. */
 static inline struct bird_point mid(struct bird_box b) { return (struct bird_point){ (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2 }; }
-static inline double ext(struct bird_box b) { return max2(b.x1 - b.x0, (b.y1 - b.y0) / 1.5); }
-static inline double far(struct bird_point a, struct bird_point b) { return hyp(a.x - b.x, (a.y - b.y) / 1.5); }
-static inline double dist(struct bird_box a, struct bird_box b) { return far(mid(a), mid(b)); }
+static inline double ext(struct bird_box b, double asp) { return max2(b.x1 - b.x0, (b.y1 - b.y0) / asp); }
+static inline double far(struct bird_point a, struct bird_point b, double asp) { return hyp(a.x - b.x, (a.y - b.y) / asp); }
+static inline double dist(struct bird_box a, struct bird_box b, double asp) { return far(mid(a), mid(b), asp); }
 
 static inline struct bird_box shifted(struct bird_box b, double x, double y)
 {
@@ -105,9 +105,9 @@ static inline struct bird_box wider(struct bird_box b, double g)
 static inline int within(struct bird_box b, struct bird_point p) { return b.x0 < p.x && p.x < b.x1 && b.y0 < p.y && p.y < b.y1; }
 
 /* Two hits of one thing. */
-static inline int same_place(struct bird_box a, struct bird_box b)
+static inline int same_place(struct bird_box a, struct bird_box b, double asp)
 {
-    return iou(a, b) > .25 || dist(a, b) < .6 * max2(ext(a), ext(b));
+    return iou(a, b) > .25 || dist(a, b, asp) < .6 * max2(ext(a, asp), ext(b, asp));
 }
 
 /* How much two lengths differ: half the logarithm of their ratio. */

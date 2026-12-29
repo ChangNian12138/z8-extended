@@ -23,6 +23,7 @@
 #include "../modules/bird-af/rules/bird_motion.c"
 #endif
 #include "../modules/bird-af/bird_link.h"
+#include "../modules/bird-af/bird_packet.c"
 
 /* Host-side backing storage required under Z8_BIRD_AF_HOST_TEST / V71R7_HOST_TEST */
 Z8NfControlState z8_nf_host_ctrl;
@@ -428,41 +429,292 @@ static void test_anchor_and_fail_closed(void)
 static void test_single_point_handoff(void)
 {
     struct bird_memory *m = &z8_bird_host_memory;
-    struct bird_asked request = { .area = Z8_SETDB_AF_AREA_AUTO };
-    struct bird_target previous = { .run = 1, .area = Z8_SETDB_AF_AREA_AUTO, .shown = 1 };
+    struct bird_asked request = { .area = Z8_SETDB_AF_AREA_AUTO, .fw = 384, .fh = 256 };
+    struct bird_target previous = { .run = 1, .area = Z8_SETDB_AF_AREA_AUTO, .fw = 384, .fh = 256, .shown = 1 };
     memset(m, 0, sizeof(*m));
     bird_put(&m->target, &previous, sizeof previous);
     z8_bird_host_photo_area = Z8_SETDB_AF_AREA_AUTO;
-    assert(!bird_area_current(m, m->target.area));
+    assert(!bird_state_current(m, m->target.area, m->target.fw, m->target.fh));
     bird_put(&m->asked, &request, sizeof request);
-    assert(bird_area_current(m, m->target.area));
+    assert(bird_state_current(m, m->target.area, m->target.fw, m->target.fh));
 
     /* Hold the worker's last auto-area result across both possible update orders. */
     z8_bird_host_photo_area = Z8_SETDB_AF_AREA_SINGLE;
-    assert(!bird_area_current(m, m->target.area));
+    assert(!bird_state_current(m, m->target.area, m->target.fw, m->target.fh));
     z8_bird_host_photo_area = Z8_SETDB_AF_AREA_AUTO;
     request.area = Z8_SETDB_AF_AREA_SINGLE;
     bird_put(&m->asked, &request, sizeof request);
-    assert(!bird_area_current(m, m->target.area));
+    assert(!bird_state_current(m, m->target.area, m->target.fw, m->target.fh));
     z8_bird_host_photo_area = Z8_SETDB_AF_AREA_SINGLE;
-    assert(!bird_area_current(m, m->target.area));
-    assert(!bird_area_current(m, Z8_SETDB_AF_AREA_SINGLE));
-    assert(!bird_area_current(m, 0));
+    assert(!bird_state_current(m, m->target.area, m->target.fw, m->target.fh));
+    assert(!bird_state_current(m, Z8_SETDB_AF_AREA_SINGLE, 384, 256));
+    assert(!bird_state_current(m, 0, 384, 256));
 
-    /* The hooks must not acknowledge a torn request or an old area. */
+    /* The hooks must not acknowledge a torn request, an old area, or a stale aspect ratio. */
     request.area = Z8_SETDB_AF_AREA_WIDE_S;
     bird_put(&m->asked, &request, sizeof request);
     z8_bird_host_photo_area = Z8_SETDB_AF_AREA_WIDE_S;
-    assert(!bird_area_current(m, m->target.area));
-    assert(bird_area_current(m, Z8_SETDB_AF_AREA_WIDE_S));
+    assert(!bird_state_current(m, m->target.area, m->target.fw, m->target.fh));
+    assert(bird_state_current(m, Z8_SETDB_AF_AREA_WIDE_S, 384, 256));
     request.area = Z8_SETDB_AF_AREA_AUTO;
     z8_bird_host_photo_area = Z8_SETDB_AF_AREA_AUTO;
     bird_put(&m->asked, &request, sizeof request);
     m->asked.seq |= 1u;
-    assert(!bird_area_current(m, m->target.area));
+    assert(!bird_state_current(m, m->target.area, m->target.fw, m->target.fh));
     bird_put(&m->asked, &request, sizeof request);
-    assert(bird_area_current(m, m->target.area));
+    assert(bird_state_current(m, m->target.area, m->target.fw, m->target.fh));
+
+    /* Switching aspect ratio while AF area stays AREA_AUTO must invalidate stale 3:2 state immediately. */
+    request.fh = 144;
+    bird_put(&m->asked, &request, sizeof request);
+    assert(!bird_state_current(m, m->target.area, m->target.fw, m->target.fh));
+    assert(bird_state_current(m, Z8_SETDB_AF_AREA_AUTO, 384, 144));
     puts("PASS: test_single_point_handoff");
+}
+
+/* Exact replica of stock SubjectSelect 0x410FD87C + 0x40C7B5E0 rect conversion:
+ * asserts that emitted (cx, cy, w, h) never produces an inverted / wrapped u16 rect
+ * or shoots past [0, fw] x [0, fh]. */
+static void assert_stock_ss_rect_safe(int16_t cx, int16_t cy, int16_t w, int16_t h, int fw, int fh)
+{
+    int x0 = cx - (w / 2);
+    int y0 = cy - (h / 2);
+    int x1 = x0 + w;
+    int y1 = y0 + h;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > fw) x1 = fw;
+    if (y1 > fh) y1 = fh;
+    uint16_t rw = (uint16_t)(x1 - x0);
+    uint16_t rh = (uint16_t)(y1 - y0);
+    assert(cx >= 0 && cx < fw);
+    assert(cy >= 0 && cy < fh);
+    assert(w >= 1 && w <= fw);
+    assert(h >= 1 && h <= fh);
+    assert(x0 >= 0 && x0 < x1 && x1 <= fw);
+    assert(y0 >= 0 && y0 < y1 && y1 <= fh);
+    assert(rw >= 1u && rw <= (uint16_t)fw);
+    assert(rh >= 1u && rh <= (uint16_t)fh);
+}
+
+static void test_non_3to2_aspect_rules(void)
+{
+    static const struct { int fw, fh; } modes[] = {
+        { 384, 144 }, /* NFP 65:24 */
+        { 384, 160 }, /* NFP 2.39:1 */
+        { 384, 216 }, /* 16:9 */
+        { 336, 256 }, /* NFP 4:3 */
+        { 256, 256 }, /* 1:1 */
+        { 384, 256 }, /* FX 3:2 */
+    };
+    struct bird_net net;
+    make_test_net(&net);
+
+    for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); m++) {
+        const int fw = modes[m].fw, fh = modes[m].fh;
+        struct bird *s = (struct bird *)calloc(1, sizeof(*s));
+        assert(s);
+
+        bird_start(s, &net, BIRD_AUTO, 2);
+        bird_frame(s, fw, fh);
+        s->held = 1;
+
+        /* Bird centered at (0.50, 0.80): in 65:24 (fh=144) or 2.39:1 (fh=160),
+         * hardcoded 256 would emit y=205 (past fh!), causing offset and camera freeze. */
+        struct bird_view win = { 0.0, 0.0, 1.0 };
+        for (int k = 0; k < 16; k += 2) {
+            struct bird_hit hits[2] = {
+                { .cls = 4, .out = 0, .score = 820.0, .b = { 0.40, 0.70, 0.60, 0.90 } },
+                { .cls = 1, .out = 0, .score = 880.0, .b = { 0.46, 0.72, 0.54, 0.80 } },
+            };
+            bird_step(s, win, hits, 2, 1000 + 50 * k);
+            if (bird_aim(s)) {
+                struct bird_hit ehits[2] = {
+                    { .cls = 4, .out = 0, .score = 920.0, .b = { 0.40, 0.70, 0.60, 0.90 } },
+                    { .cls = 1, .out = 0, .score = 900.0, .b = { 0.46, 0.72, 0.54, 0.80 } },
+                };
+                bird_answer(s, ehits, 2, 1000 + 50 * k);
+            }
+        }
+        assert(s->obj >= 0);
+        assert(s->part[BIRD_BODY].on);
+        assert(fabs(s->part[BIRD_BODY].x - 0.50 * fw) < 1.5);
+        assert(fabs(s->part[BIRD_BODY].y - 0.80 * fh) < 1.5);
+        assert(fabs(s->part[BIRD_BODY].w - 0.20 * fw) < 1.5);
+        assert(fabs(s->part[BIRD_BODY].h - 0.20 * fh) < 1.5);
+        assert(s->part[BIRD_BODY].y < fh);
+
+        /* bird_window() and examiner look_at/cut_off must remain finite and well-bounded */
+        bird_window(s);
+        assert(isfinite(s->out[0]) && isfinite(s->out[1]) && isfinite(s->out[2]));
+        assert(s->out[0] >= 0.0 && s->out[0] <= 1.0);
+        assert(s->out[1] >= 0.0 && s->out[1] <= 1.0);
+        assert(s->out[2] >= 1.0 && s->out[2] <= FOLLOW_ZOOM);
+        if (bird_between(s)) {
+            assert(s->look.win.x >= 0.0 && s->look.win.x <= 1.0);
+            assert(s->look.win.y >= 0.0 && s->look.win.y <= 1.0);
+            assert(s->look.win.width > 0.0 && s->look.win.width <= 1.0);
+        }
+
+        /* bird_goes() must shift parts by fw x fh, not 384 x 256 */
+        double before_x = s->part[BIRD_BODY].x;
+        double before_y = s->part[BIRD_BODY].y;
+        bird_goes(s, 1, (struct bird_point){ 0.05, -0.10 });
+        assert(fabs((s->part[BIRD_BODY].x - before_x) - 0.05 * fw) < 1e-6);
+        assert(fabs((s->part[BIRD_BODY].y - before_y) - (-0.10 * fh)) < 1e-6);
+
+        /* bird_again() must preserve frame dimensions fw x fh */
+        bird_again(s);
+        assert(s->fw == fw && s->fh == fh);
+
+        /* Wide area centered in fw x fh accepts a centered bird and rejects a far bird */
+        s->area = BIRD_WIDE;
+        s->point = (struct bird_point){ 0.50, 0.50 };
+        s->cells = (struct bird_point){ 3.0, 3.0 };
+        assert(bird_in_area(s, (struct bird_box){ 0.46, 0.45, 0.54, 0.55 }) == 1);
+        assert(bird_in_area(s, (struct bird_box){ 0.46, 0.90, 0.54, 0.98 }) == 0);
+
+        free(s);
+    }
+    puts("PASS: test_non_3to2_aspect_rules");
+}
+
+static void test_aspect_axis_fit_and_frame_handoff(void)
+{
+    static const int sizes[] = { 144, 160, 216, 256, 336, 384 };
+    static const int test_ats[] = { -50, -1, 0, 1, 5, 71, 72, 143, 144, 160, 200, 255, 383, 400 };
+    static const int test_spans[] = { -10, 0, 1, 2, 11, 20, 40, 144, 256, 500 };
+
+    for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); si++) {
+        int sz = sizes[si];
+        for (size_t ai = 0; ai < sizeof(test_ats) / sizeof(test_ats[0]); ai++) {
+            for (size_t wi = 0; wi < sizeof(test_spans) / sizeof(test_spans[0]); wi++) {
+                int out_at = -1, out_span = -1;
+                bird_fit_axis(test_ats[ai], test_spans[wi], sz, &out_at, &out_span);
+                assert(out_at >= 0 && out_at < sz);
+                assert(out_span >= 1 && out_span <= sz);
+                int lo = out_at - out_span / 2;
+                int hi = lo + out_span;
+                assert(lo >= 0 && hi <= sz && hi > lo);
+            }
+        }
+    }
+
+    /* Normal in-frame box stays exact */
+    int cx = 0, pw = 0;
+    bird_fit_axis(72, 21, 144, &cx, &pw);
+    assert(cx == 72 && pw == 21);
+
+    /* Dimension validation & frame handoff fail-closed */
+    assert(bird_dim_ok(384, 144) == 1);
+    assert(bird_dim_ok(384, 160) == 1);
+    assert(bird_dim_ok(256, 256) == 1);
+    assert(bird_dim_ok(0, 144) == 0);
+    assert(bird_dim_ok(384, 0) == 0);
+    assert(bird_dim_ok(32, 32) == 0);
+
+    struct bird_memory *m = &z8_bird_host_memory;
+    memset(m, 0, sizeof(*m));
+    struct bird_asked req = { .area = Z8_SETDB_AF_AREA_AUTO, .fw = 384, .fh = 256 };
+    z8_bird_host_photo_area = Z8_SETDB_AF_AREA_AUTO;
+    bird_put(&m->asked, &req, sizeof req);
+    assert(bird_state_current(m, Z8_SETDB_AF_AREA_AUTO, 384, 256) == 1);
+    assert(bird_state_current(m, Z8_SETDB_AF_AREA_AUTO, 384, 144) == 0);
+
+    /* Switching image area to NFP 65:24 immediately invalidates stale 384x256 state */
+    req.fh = 144;
+    bird_put(&m->asked, &req, sizeof req);
+    assert(bird_state_current(m, Z8_SETDB_AF_AREA_AUTO, 384, 256) == 0);
+    assert(bird_state_current(m, Z8_SETDB_AF_AREA_AUTO, 384, 144) == 1);
+    puts("PASS: test_aspect_axis_fit_and_frame_handoff");
+}
+
+static void test_af_packet_aspect_bounds_and_fail_closed(void)
+{
+    struct bird_memory *m = &z8_bird_host_memory;
+    memset(&z8_nf_host_ctrl, 0, sizeof(z8_nf_host_ctrl));
+    z8_nf_host_ctrl.magic = Z8_NF_CTRL_MAGIC;
+    memset(&z8_bird_host_anchor, 0, sizeof(z8_bird_host_anchor));
+    __atomic_store_n(&z8_bird_host_anchor.mem_ptr, (uint64_t)(uintptr_t)m, __ATOMIC_RELEASE);
+    __atomic_store_n(&z8_bird_host_anchor.magic, BIRD_ANCHOR_MAGIC, __ATOMIC_RELEASE);
+    z8_bird_host_ms = 5000u;
+    z8_bird_host_photo_area = Z8_SETDB_AF_AREA_AUTO;
+
+    static const struct { int fw, fh; } wide_modes[] = {
+        { 384, 144 }, /* NFP 65:24 */
+        { 384, 160 }, /* NFP 2.39:1 */
+        { 336, 256 }, /* NFP 4:3 */
+        { 256, 256 }, /* 1:1 */
+    };
+
+    for (size_t i = 0; i < sizeof(wide_modes) / sizeof(wide_modes[0]); i++) {
+        const int fw = wide_modes[i].fw, fh = wide_modes[i].fh;
+        memset(m, 0, sizeof(*m));
+
+        struct bird_asked req = { .area = Z8_SETDB_AF_AREA_AUTO, .fw = fw, .fh = fh };
+        bird_put(&m->asked, &req, sizeof req);
+
+        /* Case 1: Stale 3:2 target (cy=210) while camera switched to 65:24 / 2.39:1 -> must fail closed! */
+        struct bird_target stale = {
+            .run = 1, .beat = 4990u, .area = Z8_SETDB_AF_AREA_AUTO,
+            .fw = 384, .fh = 256, .shown = 7,
+        };
+        stale.part[BIRD_BODY].on = 1;
+        stale.part[BIRD_BODY].score = 900;
+        stale.part[BIRD_BODY].x = 192;
+        stale.part[BIRD_BODY].y = 210;
+        stale.part[BIRD_BODY].w = 40;
+        stale.part[BIRD_BODY].h = 40;
+        bird_put(&m->target, &stale, sizeof stale);
+
+        z8_af_subject_packet_t pkt;
+        memset(&pkt, 0, sizeof(pkt));
+        pkt.roi_w = (uint16_t)fw;
+        pkt.roi_h = (uint16_t)fh;
+        assert(z8_bird_af_packet(&pkt) == 0);
+
+        /* Case 2: Valid target matching fw x fh, including near/past edge extrapolation -> must succeed and stay in bounds! */
+        struct bird_target cur = {
+            .run = 2, .beat = 4995u, .area = Z8_SETDB_AF_AREA_AUTO,
+            .fw = fw, .fh = fh, .shown = 9,
+        };
+        cur.part[BIRD_BODY].on = 1;
+        cur.part[BIRD_BODY].score = 920;
+        cur.part[BIRD_BODY].x = (int16_t)(fw - 5);
+        cur.part[BIRD_BODY].y = (int16_t)(fh - 2);
+        cur.part[BIRD_BODY].w = 40;
+        cur.part[BIRD_BODY].h = 30;
+        cur.part[BIRD_HEAD].on = 1;
+        cur.part[BIRD_HEAD].score = 900;
+        cur.part[BIRD_HEAD].x = (int16_t)(fw / 2);
+        cur.part[BIRD_HEAD].y = (int16_t)(fh / 2);
+        cur.part[BIRD_HEAD].w = 24;
+        cur.part[BIRD_HEAD].h = 20;
+        cur.part[BIRD_EYE_R].on = 1;
+        cur.part[BIRD_EYE_R].score = 880;
+        cur.part[BIRD_EYE_R].x = (int16_t)(fw + 10);
+        cur.part[BIRD_EYE_R].y = (int16_t)(fh + 15);
+        cur.part[BIRD_EYE_R].w = 12;
+        cur.part[BIRD_EYE_R].h = 12;
+        bird_put(&m->target, &cur, sizeof cur);
+
+        memset(&pkt, 0, sizeof(pkt));
+        pkt.roi_w = (uint16_t)fw;
+        pkt.roi_h = (uint16_t)fh;
+        assert(z8_bird_af_packet(&pkt) == 1);
+        assert(pkt.entry_count == 1u);
+        assert_stock_ss_rect_safe(pkt.entries[0].head.cx, pkt.entries[0].head.cy, pkt.entries[0].head.w, pkt.entries[0].head.h, fw, fh);
+        assert_stock_ss_rect_safe(pkt.entries[0].face.cx, pkt.entries[0].face.cy, pkt.entries[0].face.w, pkt.entries[0].face.h, fw, fh);
+        assert_stock_ss_rect_safe(pkt.entries[0].eye_right.cx, pkt.entries[0].eye_right.cy, pkt.entries[0].eye_right.w, pkt.entries[0].eye_right.h, fw, fh);
+        /* Centered head must land at exact center (fw/2, fh/2) with zero offset */
+        assert(pkt.entries[0].face.cx == fw / 2);
+        assert(pkt.entries[0].face.cy == fh / 2);
+
+        /* Case 3: Invalid packet roi dims fail closed */
+        pkt.roi_w = 0;
+        assert(z8_bird_af_packet(&pkt) == 0);
+    }
+    puts("PASS: test_af_packet_aspect_bounds_and_fail_closed");
 }
 
 int main(void)
@@ -473,6 +725,9 @@ int main(void)
     test_rules_lifecycle();
     test_anchor_and_fail_closed();
     test_single_point_handoff();
+    test_non_3to2_aspect_rules();
+    test_aspect_axis_fit_and_frame_handoff();
+    test_af_packet_aspect_bounds_and_fail_closed();
     printf("ALL BIRD-AF HOST TESTS PASSED\n");
     return 0;
 }
