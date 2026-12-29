@@ -1,30 +1,51 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && __STDC_HOSTED__
-#ifndef _POSIX_C_SOURCE
-#define _POSIX_C_SOURCE 200809L
-#endif
-#include <time.h>
-#endif
 #include "z8_present_native.h"
 
 #if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
-uint32_t zp_clock_from_ticks(uint64_t ticks, uint32_t hz) {
-    if (!hz) return 0;
-    /* Split before scaling. Only the low 32 bits of milliseconds matter. */
-    return (uint32_t)(ticks / hz) * 1000u + (uint32_t)((ticks % hz) * 1000u / hz);
-}
-
+#if !__STDC_HOSTED__
 uint32_t zp_clock_ms(void) {
-#if __STDC_HOSTED__
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return 0;
-    return (uint32_t)ts.tv_sec * 1000u + (uint32_t)ts.tv_nsec / 1000000u;
-#else
     uint64_t ticks, hz;
     __asm__ volatile("isb; mrs %0, cntpct_el0; mrs %1, cntfrq_el0"
                      : "=r"(ticks), "=r"(hz) :: "memory");
     return zp_clock_from_ticks(ticks, (uint32_t)hz);
+}
 #endif
+
+static uint32_t create_path(void) {
+    return fx_native_vg_create_path(fx_native_display_profile.vgCreatePath);
+}
+
+/* Resolve only drawing functions once per binding. The native GUI profile
+ * and the platform-specific float argument trampoline stay in the host. */
+static void bind_graphics(ZpVg *out) {
+    const FxNativeDisplayProfile *vg = &fx_native_display_profile;
+#define BIND(name) out->name = (__typeof__(out->name))vg->name
+    BIND(vgGetError);
+    BIND(vgGeti);
+    BIND(vgSeti);
+    BIND(vgGetfv);
+    BIND(vgSetfv);
+    BIND(vgGetMatrix);
+    BIND(vgLoadMatrix);
+    BIND(vgClear);
+    BIND(vgCreatePaint);
+    BIND(vgDestroyPaint);
+    BIND(vgGetPaint);
+    BIND(vgSetPaint);
+    BIND(vgSetParameterfv);
+    BIND(vgSetParameteri);
+    BIND(vgDestroyPath);
+    BIND(vgClearPath);
+    BIND(vgAppendPathData);
+    BIND(vgDrawPath);
+    BIND(vgCreateImage);
+    BIND(vgDestroyImage);
+    BIND(vgImageSubData);
+    BIND(vgDrawImage);
+    BIND(vgGetPixels);
+    BIND(vgSetPixels);
+#undef BIND
+    out->create_path = vg->vgCreatePath ? create_path : NULL;
 }
 
 void zp_native_request(ZpNative *n) {
@@ -33,12 +54,8 @@ void zp_native_request(ZpNative *n) {
 
 uint32_t zp_native_wait(const ZpNative *n, uint32_t now, uint32_t stock) {
     if (!n || !n->backend) return stock;
-    if (atomic_load_explicit(&n->display.repaint, memory_order_acquire)) return 0;
-    if (n->delay_ms == UINT32_MAX) return stock;
-    uint32_t elapsed = now - n->target.now_ms;
-    if (elapsed >= n->delay_ms) return 0;
-    uint32_t left = n->delay_ms - elapsed;
-    return left < stock ? left : stock;
+    int pending = atomic_load_explicit(&n->display.repaint, memory_order_acquire) != 0;
+    return zp_refresh_wait(now, n->target.now_ms, n->delay_ms, stock, pending);
 }
 
 int zp_native_due(const ZpNative *n, uint32_t now) {
@@ -53,6 +70,7 @@ FxResult zp_native_set_backend(ZpNative *n, const ZpBackend *b, void *context) {
     if (!n || !b || !b->paint) return FX_ARGUMENT;
     if (in_frame(n) || n->display.attached || n->backend) return FX_BUSY;
     if (!zp_output_valid(&n->output)) return FX_ARGUMENT;
+    bind_graphics(&n->vg);
     n->backend = b;
     n->backend_context = context;
     n->delay_ms = UINT32_MAX;
@@ -114,7 +132,8 @@ FxResult zp_native_retarget(ZpNative *n, ZpSession *s, const ZpView *old, const 
 static FxResult paint_backend(void *context, const FxNativeDisplayProfile *vg) {
     ZpNative *n = context;
     ZpPaintTarget target = n->target;
-    target.vg = vg;
+    if (vg != &fx_native_display_profile) return FX_STALE;
+    target.vg = &n->vg;
     return n->backend->paint(n->backend_context, &target);
 }
 
@@ -141,7 +160,7 @@ static FxResult present_backend(ZpNative *n, void *page, ZpSession *s,
         if (rc != FX_OK) return restore(n, s, rc);
     }
     n->target = (ZpPaintTarget){NULL, n->output, fit, v->generation, now};
-    n->delay_ms = delay ? delay : 1u; /* No zero-delay timer spin within a tick. */
+    n->delay_ms = delay;
     if (!d->attached) {
         d->error = 0;
         n->generation = v->generation;

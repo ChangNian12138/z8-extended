@@ -8,6 +8,10 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# The stock menu preview and snapshot update have no UI package dependency.
+if [[ "${1:-}" == check ]]; then
+  source "$ROOT/tools/ui_paths.sh"
+fi
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 SNAPSHOT="$ROOT/tests/ui/menu_snapshot.txt"
@@ -38,6 +42,9 @@ case "${1:-}" in
   show)   build; "$OUT/menu_sim" show "${2:?page ID, see core/ui/pages.def}" ;;
   update) build; "$OUT/menu_sim" snapshot > "$OUT/now.txt"; cp "$OUT/now.txt" "$SNAPSHOT" ;;
   check)
+    UI_FLAGS+=("-I$UI_ROOT/sdk")
+    FLAGS+=("-I$UI_ROOT/sdk")
+    CC="${CC:-clang}" bash "$UI_ROOT/tests/check.sh"
     build
     # The table check needs the pages' apply functions, which the simulator provides.
     "${CC:-clang}" "${FLAGS[@]}" -Dmain=menu_sim_main -c "$ROOT/tests/ui/menu_sim.c" -o "$OUT/menu_sim.o"
@@ -45,47 +52,24 @@ case "${1:-}" in
       "$ROOT/core/runtime/ext_menu/ext_menu_ro_tables.c" -o "$OUT/test_z8_ui"
     "$OUT/test_z8_ui"
     "${CC:-clang}" "${FLAGS[@]}" "$ROOT/tests/ui/test_present.c" "$OUT/menu_sim.o" "${SOURCES[@]}" \
-      "$ROOT/core/runtime/ext_menu/ext_menu_ro_tables.c" "$ROOT/core/ui/z8_present.c" \
+      "$ROOT/core/runtime/ext_menu/ext_menu_ro_tables.c" "$UI_ROOT/runtime/z8_present.c" \
       "$ROOT/core/ui/z8_present_menu.c" "$ROOT/core/ui/z8_present_scene.c" \
       "$ROOT/core/display/scene.c" "$ROOT/core/display/memory.c" -o "$OUT/test_present"
     "$OUT/test_present"
-    ui=("$ROOT/core/ui/z8_present.c" "$ROOT/core/ui/z8_output.c" "$ROOT/core/ui/z8_registry.c")
-    "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_extensions.c" "$ROOT/core/ui/z8_present.c" \
-      "-I$ROOT/plugins/extensions" "$ROOT/plugins/extensions/z8_extensions.c" \
+    ui=("$UI_ROOT/runtime/z8_present.c" "$UI_ROOT/runtime/z8_output.c" "$UI_ROOT/runtime/z8_registry.c")
+    "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_extensions.c" "$UI_ROOT/runtime/z8_present.c" \
+      "-I$UI_ROOT/plugins/extensions" "$UI_ROOT/plugins/extensions/z8_extensions.c" \
       "$ROOT/core/ui/z8_present_scene.c" "-I$ROOT/core/display/include" \
       "$ROOT/core/display/scene.c" "$ROOT/core/display/memory.c" -o "$OUT/test_extensions"
     "$OUT/test_extensions"
-    overlay=("-I$ROOT/core/overlays" "$ROOT/core/overlays/z8_focus.c")
-    crosshair=("-I$ROOT/plugins/crosshair" "$ROOT/plugins/crosshair/z8_crosshair.c")
-    "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_output.c" "${ui[@]}" -o "$OUT/test_output"
-    "$OUT/test_output"
-    "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_registry.c" \
-      "${ui[@]}" "${overlay[@]}" "${crosshair[@]}" \
-      "-I$ROOT/plugins/extensions" "$ROOT/plugins/extensions/z8_extensions.c" -o "$OUT/test_registry"
-    "$OUT/test_registry"
-    "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_plugin_settings.c" \
-      "$ROOT/core/ui/z8_plugin_settings.c" -o "$OUT/test_plugin_settings"
-    "$OUT/test_plugin_settings"
-    "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_slate.c" "${ui[@]}" \
-      "-I$ROOT/plugins/slate" "$ROOT/plugins/slate/z8_slate.c" -o "$OUT/test_slate"
-    "$OUT/test_slate"
-    python3 -B "$ROOT/tools/ui_pack.py" "$ROOT/plugins/slate/slate.json" "$OUT/FWEXT"
-    "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_ui_pack.c" "$ROOT/core/ui/z8_present.c" \
-      "$ROOT/core/ui/z8_ui_pack.c" "-I$ROOT/plugins/slate" "$ROOT/plugins/slate/z8_slate.c" -o "$OUT/test_ui_pack"
-    "$OUT/test_ui_pack" "$OUT/FWEXT/UI04.ZUI"
-    "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_pack_boot.c" "$ROOT/core/ui/z8_controls.c" "${ui[@]}" \
-      "$ROOT/core/ui/z8_ui_pack.c" "$ROOT/core/ui/z8_plugin_store.c" "$ROOT/core/ui/z8_plugin_settings.c" \
-      -o "$OUT/test_pack_boot"
-    python3 -B "$ROOT/tests/ui/pack_boot.py" "$OUT/test_pack_boot"
+    overlay=("-I$ROOT/core/overlays" "$UI_ROOT/runtime/z8_focus.c")
+    crosshair=("-I$UI_ROOT/plugins/crosshair" "$UI_ROOT/plugins/crosshair/z8_crosshair.c")
     # The opt-in build exercises the real native menu controller and its
     # simulator with a two-slot memory card. Keep the default snapshot intact.
     "${CC:-clang}" "${FLAGS[@]}" -DZ8_UI_PLUGIN_MANAGER "$ROOT/tests/ui/test_plugin_menu.c" \
       "${SOURCES[@]}" "$ROOT/core/runtime/ext_menu/ext_menu_ro_tables.c" \
-      "$ROOT/core/ui/z8_plugin_settings.c" "$ROOT/core/ui/z8_plugin_store.c" -o "$OUT/test_plugin_menu"
+      "$UI_ROOT/runtime/z8_plugin_settings.c" "$UI_ROOT/runtime/z8_plugin_store.c" -o "$OUT/test_plugin_menu"
     "$OUT/test_plugin_menu"
-    "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_focus_plugin.c" \
-      "${ui[@]}" "${overlay[@]}" -o "$OUT/test_focus_plugin"
-    "$OUT/test_focus_plugin"
     "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_focus.c" \
       "${ui[@]}" "${overlay[@]}" "${crosshair[@]}" "$ROOT/core/overlays/z8_focus_scene.c" \
       "-I$ROOT/core/display/include" "$ROOT/core/display/scene.c" "$ROOT/core/display/memory.c" \

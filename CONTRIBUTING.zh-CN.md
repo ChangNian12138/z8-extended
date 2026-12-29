@@ -66,6 +66,7 @@ python3 -B verify.py --audit-source
 python3 -B build.py --check-paths --profile full
 python3 -B build.py --check-paths --profile core-no-lut
 python3 -B -m unittest discover -s tests -v
+git submodule update --init -- ui
 bash tests/run_host_c_tests.sh
 ```
 

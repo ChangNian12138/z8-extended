@@ -4,6 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$ROOT/tools/ui_paths.sh"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -14,9 +15,10 @@ test_display_cleanroom() {
     -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
     -Wall -Wextra -Wno-unused-function -Wno-unused-parameter "$@" \
     -include "$ROOT/tests/ui/test_painter.inc" \
+    -I"$UI_ROOT/sdk" "$UI_ROOT/runtime/z8_refresh.c" "$UI_ROOT/examples/marker.c" \
     -I"$ROOT/core/display/include" -I"$ROOT/core/include" -I"$ROOT/core/ui" \
-    "$ROOT/core/ui/z8_present.c" "$ROOT/core/ui/z8_present_scene.c" \
-    "$ROOT/core/ui/z8_present_native.c" "$ROOT/core/ui/z8_output.c" \
+    "$UI_ROOT/runtime/z8_present.c" "$ROOT/core/ui/z8_present_scene.c" \
+    "$ROOT/core/ui/z8_present_native.c" "$UI_ROOT/runtime/z8_output.c" \
     "$ROOT/tests/test_display_cleanroom_host.c" \
     "$ROOT/core/display/memory.c" "$ROOT/core/display/scene.c" \
     "$ROOT/core/display/fx_glyph_export.c" "$ROOT/core/display/native_display.c" \

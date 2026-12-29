@@ -2,7 +2,7 @@
 
 [English](ui-framework.md) | **简体中文**
 
-接入 LVGL 或自定义 OpenVG 效果时，参见[直绘后端和刷新调度](ui-backend.zh-CN.md)。
+[子模块版本与双仓联调](ui-integration.zh-CN.md) · 接入 LVGL 或自定义 OpenVG 效果时，参见[直绘后端和刷新调度](https://github.com/YCX81/z8-ui/blob/main/docs/ui-backend.zh-CN.md)。
 
 这是修改 `设置 → Z8 扩展设置` 菜单的统一标准。一个页面就是一张行表：你只写这张表，以及模块特有的小函数；行数、绘制、置灰、隐藏、`?` 说明、`OK` / `LEFT` 按键和光标都由框架处理。
 

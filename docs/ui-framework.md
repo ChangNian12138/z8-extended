@@ -2,7 +2,7 @@
 
 **English** | [简体中文](ui-framework.zh-CN.md)
 
-For the LVGL port or custom OpenVG effects, see the [direct paint API and owner loop](ui-backend.md).
+For the LVGL port or custom OpenVG effects, see the [direct paint API and owner loop](https://github.com/YCX81/z8-ui/blob/main/docs/ui-backend.md).
 
 This is the standard for changing the menu behind `Setup → Z8 Extensions`. A page is a table of rows. You write the table and small functions for what is special about your module; the framework counts the rows, draws them, greys and hides them, shows the `?` text, handles `OK` and `LEFT`, and keeps the cursor.
 
@@ -16,6 +16,8 @@ You do not touch `ext_menu_ui.c`, native page or text IDs, ROM addresses or the 
 | [`tests/ui/menu.sh`](../tests/ui/menu.sh) | Preview and check on a computer, without a camera or firmware file |
 
 [`lut_page.c`](../modules/lut-3d/ui/lut_page.c) is the simplest page to copy from.
+
+For the pinned SDK and local overrides, see [Integrating z8-ui](ui-integration.md).
 
 ## Add a row
 

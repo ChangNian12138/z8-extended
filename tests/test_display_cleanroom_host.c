@@ -553,7 +553,9 @@ static FxResult probe_paint(void *context, const ZpPaintTarget *t) {
     PaintProbe *p = context;
     ZpNative *n = &p->native;
     assert(g_gui_lock_held && g_gfx_lock_held && g_rpc_lock_held);
-    assert(!n->display.scene && g_inserted_obj && t->vg == &fx_native_display_profile);
+    assert(!n->display.scene && g_inserted_obj && t->vg == &n->vg);
+    assert(t->vg->vgClear == mock_vg_clear && t->vg->vgSetfv == mock_vg_setfv);
+    assert(t->vg->create_path && t->vg->create_path() == 7u);
     assert(t->now_ms == p->now && t->generation == p->view.generation);
     assert(t->output.epoch == n->output.epoch && t->output.target == n->output.target);
     assert(t->output.width == 1024 && t->output.height == 682);
@@ -574,15 +576,13 @@ static FxResult probe_paint(void *context, const ZpPaintTarget *t) {
     assert(g_matrix_mode == 0x1400 && g_blend_mode == 0x2001 && !g_scissor_state);
     assert(g_matrices[0][0] == 0x3f800000u && g_matrices[1][0] == 0x3f800000u);
     const uint32_t data[9] = {0, 0, 0, 0x3f800000u};
-    void (*seti)(uint32_t, int32_t) = (void (*)(uint32_t, int32_t))t->vg->vgSeti;
-    void (*load)(const void *) = (void (*)(const void *))t->vg->vgLoadMatrix;
-    load(data);
-    seti(0x1100, 0x1401);
-    load(data);
-    seti(0x1104, 0x2002);
-    ((void (*)(uint32_t, uint32_t))t->vg->vgSetPaint)(11, 2);
-    ((void (*)(uint32_t, int32_t, const void *))t->vg->vgSetfv)(0x1121, 4, data);
-    ((void (*)(int32_t, int32_t, int32_t, int32_t))t->vg->vgClear)(r.x, r.y, r.w, r.h);
+    t->vg->vgLoadMatrix(data);
+    t->vg->vgSeti(0x1100, 0x1401);
+    t->vg->vgLoadMatrix(data);
+    t->vg->vgSeti(0x1104, 0x2002);
+    t->vg->vgSetPaint(11, 2);
+    t->vg->vgSetfv(0x1121, 4, data);
+    t->vg->vgClear(r.x, r.y, r.w, r.h);
     return p->paint_rc;
 }
 
@@ -696,6 +696,15 @@ static void test_direct_paint(void) {
     g_refuse_remove = 0;
     g_releasing = n;
     assert(zp_native_release(n) == FX_OK && !n->backend && !g_inserted_obj && !g_releasing);
+
+    /* Link a backend compiled entirely against the separate public SDK. */
+    extern const ZpBackend zp_marker;
+    assert(zp_open(&p.session, &probe_plugin, &p.view));
+    assert(zp_native_set_backend(n, &zp_marker, NULL) == FX_OK);
+    uint32_t clears = g_vg_clears;
+    assert(zp_native_present(n, p.page, &p.session, &p.view, 22) == FX_OK);
+    assert(g_vg_clears == clears + 1 && !n->display.scene);
+    assert(zp_native_release(n) == FX_OK && !g_inserted_obj);
 
     /* No callback and VG failure are both failed frames. A later scene can
      * reuse the object without retaining a painter or its error state. */
