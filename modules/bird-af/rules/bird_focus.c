@@ -11,12 +11,12 @@ struct layer { double in, out, d; };
 enum { OTHER, OPEN, SEEN, BIRD_CELL };          /* what a cell belongs to */
 
 /* The map of the last picture, or of an older one. */
-static OPT_PRESERVE_ALL struct bird_map *past(struct bird_focus *f, int age) { return f->map + (f->k - 1 - age + POOLED) % POOLED; }
+static struct bird_map *past(struct bird_focus *f, int age) { return f->map + (f->k - 1 - age + POOLED) % POOLED; }
 
-static OPT_PRESERVE_ALL double nine(double v) { return (double)(long)(v * 1e9 + .5) / 1e9; }
-static OPT_PRESERVE_ALL int usable(int d) { return d < 1 << 30 && d > -(1 << 30); }
+static double nine(double v) { return (double)(long)(v * 1e9 + .5) / 1e9; }
+static int usable(int d) { return d < 1 << 30 && d > -(1 << 30); }
 
-static OPT_PRESERVE_ALL struct bird_box on_sensor(struct bird_box b) { return (struct bird_box){ b.x0 * 8256, b.y0 * 5504, b.x1 * 8256, b.y1 * 5504 }; }
+static struct bird_box on_sensor(struct bird_box b) { return (struct bird_box){ b.x0 * 8256, b.y0 * 5504, b.x1 * 8256, b.y1 * 5504 }; }
 
 /*
  * The part of a cell, or of what is smaller, that lies between two borders.
@@ -58,7 +58,7 @@ static inline __attribute__((always_inline)) int counts(const struct bird_map *m
  * does, also at the edge of its box, as far as the head there fills a cell: one
  * that holds a small head and the sky beside it reads the sky.
  */
-static OPT_PRESERVE_ALL double covered(const struct bird_map *m, int i)
+static double covered(const struct bird_map *m, int i)
 {
     const double head = 2 * ROUND * max2(m->b.x1 - m->b.x0, m->b.y1 - m->b.y0), w = max2(m->aim.x1 - m->aim.x0, head) / CELL_W, h = max2(m->aim.y1 - m->aim.y0, head) / CELL_H;
 
@@ -66,7 +66,7 @@ static OPT_PRESERVE_ALL double covered(const struct bird_map *m, int i)
 }
 
 /* The column, or row, of the grid that a place on the sensor is in, counted from its edge: -1 to their number, however far off the place is. */
-static OPT_PRESERVE_ALL int cell_line(double at, int from, int wide, int most)
+static int cell_line(double at, int from, int wide, int most)
 {
     double line = (at - from) / wide;
 
@@ -84,7 +84,7 @@ static OPT_PRESERVE_ALL int cell_line(double at, int from, int wide, int most)
  * place of the box in cells, cut to a whole number and one cell beyond on either side, leaves none out.
  * A side that is not a number touches wherever touch() says it does: every column and row is given then.
  */
-static OPT_PRESERVE_ALL void cell_span(struct bird_box b, double ring, int *x0, int *x1, int *y0, int *y1)
+static void cell_span(struct bird_box b, double ring, int *x0, int *x1, int *y0, int *y1)
 {
     const double lx = b.x0 - ring * CELL_W, hx = b.x1 + ring * CELL_W, ly = b.y0 - ring * CELL_H, hy = b.y1 + ring * CELL_H;
 
@@ -108,7 +108,7 @@ struct map_prep {
     double zlx, zhx, zly, zhy;                          /* the box itself */
 };
 
-static OPT_PRESERVE_ALL void prep_map(const struct bird_map *m, struct map_prep *q)
+static void prep_map(const struct bird_map *m, struct map_prep *q)
 {
     const struct bird_point mb = mid(m->b), ma = mid(m->aim);
     const double bw = (m->b.x1 - m->b.x0) / 2 * SHRINK, bh = (m->b.y1 - m->b.y0) / 2 * SHRINK;
@@ -140,7 +140,7 @@ static inline __attribute__((always_inline)) double covered_prep(const struct ma
  * what the picture counts on the bird and around it.  Returns how many there are.  Only the cells that can
  * touch the box or lie within RING of it are visited.
  */
-static OPT_PRESERVE_ALL int weigh_cells(struct bird_focus *f)
+static int weigh_cells(struct bird_focus *f)
 {
     int n = 0;
 
@@ -179,7 +179,7 @@ static OPT_PRESERVE_ALL int weigh_cells(struct bird_focus *f)
     return n;
 }
 
-static OPT_PRESERVE_ALL void sort(struct bird_cell *c, int n)
+static void sort(struct bird_cell *c, int n)
 {
     for (int gap = 701; gap; gap = gap > 1 ? imax(gap * 4 / 9, 1) : 0) {
         if (gap >= n)
@@ -196,7 +196,7 @@ static OPT_PRESERVE_ALL void sort(struct bird_cell *c, int n)
 }
 
 /* The distance at a share of the cells, which are sorted by it. */
-static OPT_PRESERVE_ALL double at_share(struct bird_cell *c, int n, double share)
+static double at_share(struct bird_cell *c, int n, double share)
 {
     int k;
     double t = between(share, n, &k);
@@ -210,7 +210,7 @@ static OPT_PRESERVE_ALL double at_share(struct bird_cell *c, int n, double share
  * the picture before (up: 0), over the cells that touch the box or lie within so many cells of it, in the
  * order of their numbers.  Returns how many there are.
  */
-static OPT_PRESERVE_ALL int pairs(const struct bird_map *now, const struct bird_map *with, int up, double ring, struct bird_cell *v)
+static int pairs(const struct bird_map *now, const struct bird_map *with, int up, double ring, struct bird_cell *v)
 {
     const double lx = now->b.x0 - ring * CELL_W, hx = now->b.x1 + ring * CELL_W, ly = now->b.y0 - ring * CELL_H, hy = now->b.y1 + ring * CELL_H;
     int x0, x1, y0, y1, n = 0;
@@ -245,7 +245,7 @@ static OPT_PRESERVE_ALL int pairs(const struct bird_map *now, const struct bird_
  * pictures.  Without a picture before there is a guess, from cells one above the
  * other: the lower quarter of those pairs lies on one surface.
  */
-static OPT_PRESERVE_ALL void scatter(struct bird_focus *f, const struct bird_map *before)
+static void scatter(struct bird_focus *f, const struct bird_map *before)
 {
     const struct bird_map *now = f->last, *with = before ? before : now;
     const int up = before ? 0 : CELLS_X;
@@ -270,7 +270,7 @@ static OPT_PRESERVE_ALL void scatter(struct bird_focus *f, const struct bird_map
 }
 
 /* Running sums over the cells by distance: what lies before a cell. */
-static OPT_PRESERVE_ALL void pool(struct bird_cell *c, int n)
+static void pool(struct bird_cell *c, int n)
 {
     double in = 0, out = 0;
 
@@ -286,7 +286,7 @@ static OPT_PRESERVE_ALL void pool(struct bird_cell *c, int n)
 }
 
 /* About where the bird is: cells of one distance are a layer; one that is frequent on the box and rare around it is the bird.  It tells the bird from twigs and background, and does not say where to focus.  0: there is none. */
-static OPT_PRESERVE_ALL int layer_of_bird(struct bird_focus *f, int n, double tol, double *best)
+static int layer_of_bird(struct bird_focus *f, int n, double tol, double *best)
 {
     const struct bird_cell *c = f->cell;
     double chosen[LAYERS], top = 0, all = c[n].in, around = c[n].out;
@@ -340,20 +340,20 @@ static OPT_PRESERVE_ALL int layer_of_bird(struct bird_focus *f, int n, double to
  * the picture: r / (2 * radius), or `bow` * r for the head, and nothing on a
  * bird is rounder.
  */
-static OPT_PRESERVE_ALL double bent(const struct bird_focus *f, double r) { return min2(f->bow * f->bow * r * r, f->steep * f->steep * r); }
+static double bent(const struct bird_focus *f, double r) { return min2(f->bow * f->bow * r * r, f->steep * f->steep * r); }
 
 /* `steep` and `bow`, from the magnification that the lens gives and from the bird, where there is one: it is not shorter than the shortest. */
-static OPT_PRESERVE_ALL void leans(struct bird_focus *f)
+static void leans(struct bird_focus *f)
 {
     f->steep = max2(f->size > 0 ? min2(f->large, f->size / SHORTEST) : f->large, 1e-6);
     f->bow = f->steep / (2 * ROUND * max2(f->size, 1));
 }
 
 /* What a bird does at so many um/s, seen in the focus. */
-static OPT_PRESERVE_ALL double seen_at(const struct bird_focus *f, double speed) { return speed * f->steep * f->steep; }
+static double seen_at(const struct bird_focus *f, double speed) { return speed * f->steep * f->steep; }
 
 /* How far the middle of cell i lies from a place on the sensor, um; returns the square. */
-static OPT_PRESERVE_ALL double aside(int i, struct bird_point from, double *u, double *v)
+static double aside(int i, struct bird_point from, double *u, double *v)
 {
     *u = (corner(i).x + CELL_W / 2 - from.x) * PX;
     *v = (corner(i).y + CELL_H / 2 - from.y) * PX;
@@ -361,7 +361,7 @@ static OPT_PRESERVE_ALL double aside(int i, struct bird_point from, double *u, d
 }
 
 /* What hangs together with cell `start` among the cells of the mark `from`: it goes from cell to cell without a leap.  They get the mark `to` and stand in f->line; gives how many. */
-static OPT_PRESERVE_ALL int spread_from(struct bird_focus *f, int start, int from, int to)
+static int spread_from(struct bird_focus *f, int start, int from, int to)
 {
     const struct bird_cell *c = f->cell;
     int n = 0;
@@ -393,7 +393,7 @@ static OPT_PRESERVE_ALL int spread_from(struct bird_focus *f, int start, int fro
  * the other lies elsewhere in depth.  Gives its number of cells, 0 when no piece
  * is the bird.
  */
-static OPT_PRESERVE_ALL int pieces(struct bird_focus *f, double about, double wide)
+static int pieces(struct bird_focus *f, double about, double wide)
 {
     const struct bird_point to = mid(f->last->aim);
     struct bird_cell *c = f->cell;
@@ -502,7 +502,7 @@ static OPT_PRESERVE_ALL int pieces(struct bird_focus *f, double about, double wi
  * Gives the square of its scatter, 0: no cell reads the bird; f->blind is the
  * square of what is not known of the shape, which no further reading takes away.
  */
-static OPT_PRESERVE_ALL double surface(struct bird_focus *f, int cells, double *at)
+static double surface(struct bird_focus *f, int cells, double *at)
 {
     const struct bird_point to = mid(f->last->aim);
     const double ball = ROUND * f->size * (f->by == BIRD_BODY ? 3 : 1), bow = f->steep / (2 * ball);          /* the head or the body, um, and how round it is */
@@ -608,7 +608,7 @@ int bird_read(struct bird_focus *f, double ms, int of, int by, const struct bird
 void bird_follow_start(struct bird_focus *f) { f->started = f->doubts = f->side = 0; }
 
 /* What is read at d for the first time, and may fly already; n: the square of the scatter there. */
-static OPT_PRESERVE_ALL struct bird_way way_from(const struct bird_focus *f, double d, double n)
+static struct bird_way way_from(const struct bird_focus *f, double d, double n)
 {
     const double fast = seen_at(f, FLIGHT);
 
@@ -616,7 +616,7 @@ static OPT_PRESERVE_ALL struct bird_way way_from(const struct bird_focus *f, dou
 }
 
 /* It goes on for h seconds; its speed changes by `swing` within one. */
-static OPT_PRESERVE_ALL void goes(struct bird_way *w, double h, double swing)
+static void goes(struct bird_way *w, double h, double swing)
 {
     const double a = swing * swing;
 
@@ -627,7 +627,7 @@ static OPT_PRESERVE_ALL void goes(struct bird_way *w, double h, double swing)
 }
 
 /* The reading d is of it. */
-static OPT_PRESERVE_ALL void reads(struct bird_way *w, double d, double n)
+static void reads(struct bird_way *w, double d, double n)
 {
     const double e = d - w->x, s = w->xx + n, x = w->xx / s, v = w->xv / s;
 
@@ -650,10 +650,10 @@ void bird_follow_as(struct bird_focus *f, int wait, int steady)
 }
 
 /* The mean of the last readings lies off the place by chance: one time in six by more than the root of this. */
-static OPT_PRESERVE_ALL double chance(const struct bird_focus *f) { return 2 * OFF_PACE / (2 - OFF_PACE) * (f->is.xx + f->spread * f->spread); }
+static double chance(const struct bird_focus *f) { return 2 * OFF_PACE / (2 - OFF_PACE) * (f->is.xx + f->spread * f->spread); }
 
 /* By how much more they lie off it the place is late: the square of that. */
-static OPT_PRESERVE_ALL double late(const struct bird_focus *f) { return max2(f->off * f->off - chance(f), 0); }
+static double late(const struct bird_focus *f) { return max2(f->off * f->off - chance(f), 0); }
 
 /*
  * Whether the bird, expected at `from`, can be at x after h seconds without a
@@ -661,7 +661,7 @@ static OPT_PRESERVE_ALL double late(const struct bird_focus *f) { return max2(f-
  * place, of how late that is and of the turn that the bird can have made in the
  * time.
  */
-static OPT_PRESERVE_ALL int can_be(const struct bird_focus *f, double x, double from, double h)
+static int can_be(const struct bird_focus *f, double x, double from, double h)
 {
     const double turn = seen_at(f, TURNS), gate = TIGHT * f->gate;
 
@@ -672,7 +672,7 @@ static OPT_PRESERVE_ALL int can_be(const struct bird_focus *f, double x, double 
  * Whether the bird is back at x after something else took the lens: it can have
  * gone there, and it is not on the side where that stands.
  */
-static OPT_PRESERVE_ALL int returns(const struct bird_focus *f, double x, double ms)
+static int returns(const struct bird_focus *f, double x, double ms)
 {
     return can_be(f, x, f->from, (ms - f->left) / 1000) && f->side * (x - f->from) <= f->steep * f->size + TIGHT * f->gate;
 }
@@ -687,7 +687,7 @@ static OPT_PRESERVE_ALL int returns(const struct bird_focus *f, double x, double
  * photographer wants it.  Beyond `most` nothing counts, but it may last.
  * 0: not yet; 1: it is the bird; -1: it is something else.
  */
-static OPT_PRESERVE_ALL int jumped(struct bird_focus *f, double ms, double d, double n, double most)
+static int jumped(struct bird_focus *f, double ms, double d, double n, double most)
 {
     struct bird_way *o = &f->other;
     double wait;
