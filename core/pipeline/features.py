@@ -176,6 +176,71 @@ def shown_characters(root: Path, manifests: dict[str, dict]) -> dict[str, str]:
     return {n: ''.join(sorted({c for row in rows for c in row[i] if ord(c) > 127})) for i, n in enumerate(LANGUAGES)}
 
 
+def z8ui_shown_characters(root: Path, z8ui_repo: Path | None = None) -> dict[str, str]:
+    """Non-ASCII characters used by Z8UI LVGL menu adapters and LiveView face overlays, per language.
+
+    4-string-literal quads (pick_str4 / P0_LABEL4) map each slot to its own language.
+    Single-language UTF-8 overlay literals (e.g. P0_F20_* / enroll HUD / face adapter)
+    may appear under any UI language, so they are required in every language bucket.
+    """
+    literal = r'u?"((?:[^"\\\n]|\\.)*)"'
+    quad_re = re.compile(r'\s*,\s*'.join([literal] * 4))
+    single_re = re.compile(literal)
+    buckets: dict[str, set[str]] = {n: set() for n in LANGUAGES}
+    paths = [
+        root / 'core/ui/z8_face_lvgl_adapter.c',
+        root / 'modules/face-priority/ui/p0_ui_labels.h',
+        root / 'modules/face-priority/ui/z8_enroll_hud_card.c',
+    ]
+    if z8ui_repo is not None:
+        zr = Path(z8ui_repo).resolve()
+        paths = [
+            zr / 'adapter/z8ui_page_lvgl.c',
+            zr / 'adapter/z8ui_face_lvgl.c',
+            zr / 'adapter/z8ui_z8ext_bridge.c',
+            *paths,
+        ]
+    for path in paths:
+        if not path.is_file():
+            continue
+        code = re.sub(r'/\*.*?\*/|//[^\n]*', '', path.read_text(encoding='utf-8'), flags=re.DOTALL)
+        for m in quad_re.finditer(code):
+            for i, lang in enumerate(LANGUAGES):
+                for ch in m.group(i + 1):
+                    if ord(ch) > 127:
+                        buckets[lang].add(ch)
+        rest = quad_re.sub('', code)
+        for m in single_re.finditer(rest):
+            for ch in m.group(1):
+                if ord(ch) > 127:
+                    for lang in LANGUAGES:
+                        buckets[lang].add(ch)
+    return {n: ''.join(sorted(buckets[n])) for n in LANGUAGES}
+
+
+def merge_shown_characters(*maps: dict[str, str]) -> dict[str, str]:
+    """Union multiple per-language shown_characters maps without losing language separation."""
+    return {
+        n: ''.join(sorted({c for mp in maps for c in mp.get(n, '') if ord(c) > 127}))
+        for n in LANGUAGES
+    }
+
+
+def audit_z8ui_glyphs(
+    by_lang: dict[str, str],
+    stock_cmaps: dict[str, set[int]],
+    extra_cmap: set[int],
+) -> dict[str, list[str]]:
+    """Audit per-language Z8UI strings against each language's exact runtime font chain."""
+    missing: dict[str, list[str]] = {}
+    for lang in LANGUAGES:
+        allowed = stock_cmaps[lang] | extra_cmap
+        miss = sorted({c for c in by_lang.get(lang, '') if ord(c) > 127 and ord(c) not in allowed})
+        if miss:
+            missing[lang] = miss
+    return missing
+
+
 def generate_c(modules: list[str], manifests: dict[str, dict], icons: dict[str, bytes] | None = None,
                *, max_root_rows: int = MAX_ROOT_ROWS) -> str:
     """The tables of the selected modules, in their order. Modules with a menu come first."""

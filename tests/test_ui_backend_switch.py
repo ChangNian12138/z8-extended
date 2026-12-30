@@ -70,6 +70,46 @@ class UiBackendSwitchTests(unittest.TestCase):
         src = features.generate_c(five, manifests, max_root_rows=20)
         self.assertIn('z8_feature_menus = 5;', src)
 
+    def test_z8ui_per_language_glyph_extraction_and_audit(self):
+        from core.pipeline import features
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'core/ui').mkdir(parents=True)
+            (root / 'modules/face-priority/ui').mkdir(parents=True)
+            (root / 'z8ui/adapter').mkdir(parents=True)
+            # 4-language quad in Z8UI bridge + single-language UTF-8 overlay in face adapter
+            (root / 'z8ui/adapter/z8ui_z8ext_bridge.c').write_text(
+                'pick_str4(lang, "EN", "简体", "繁體", "日本語");\n',
+                encoding='utf-8',
+            )
+            (root / 'core/ui/z8_face_lvgl_adapter.c').write_text(
+                'const char *s = "▶正面";\n',
+                encoding='utf-8',
+            )
+            got = features.z8ui_shown_characters(root, root / 'z8ui')
+            # Quads stay isolated per language
+            self.assertIn('简', got['sc'])
+            self.assertNotIn('简', got['tc'])
+            self.assertIn('繁', got['tc'])
+            self.assertNotIn('繁', got['ja'])
+            self.assertIn('語', got['ja'])
+            # Single-language overlay strings are required in all 4 language chains
+            for lang in features.LANGUAGES:
+                self.assertIn('▶', got[lang])
+                self.assertIn('正', got[lang])
+
+            # Per-language audit must reject a glyph present only in another language's stock font
+            stock_cmaps = {
+                'en': {ord('▶'), ord('正'), ord('面')},
+                'sc': {ord('▶'), ord('正'), ord('面'), ord('简'), ord('体')},
+                'tc': {ord('▶'), ord('正'), ord('面'), ord('繁')},  # deliberately missing '體'
+                'ja': {ord('▶'), ord('正'), ord('面'), ord('日'), ord('本'), ord('語')},
+            }
+            miss = features.audit_z8ui_glyphs(got, stock_cmaps, set())
+            self.assertEqual(miss, {'tc': ['體']})
+            # Adding '體' to extra_cmap (cjk_ext_1/2) makes all 4 languages pass
+            self.assertEqual(features.audit_z8ui_glyphs(got, stock_cmaps, {ord('體')}), {})
+
     def test_unknown_ui_backend_rejected(self):
         with self.assertRaises(ValueError):
             build_plan(profile='full', ui_backend='slint')

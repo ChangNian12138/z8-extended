@@ -829,7 +829,7 @@ def main():
     # Build ordered priority queue of codepoints to pack into CJK_EXT_1 (<=556 KiB) and CJK_EXT_2 (<=472 KiB)
     # Tier 0: Characters of our own texts that the stock font of a language lacks
     shown = json.loads(args.text.read_text(encoding='utf-8')) if args.text else {}
-    tier0 = sorted({ord(c) for name, cps in (('sc', stock2_cps), ('tc', stock0_cps), ('ja', stock13_cps))
+    tier0 = sorted({ord(c) for name, cps in (('en', stock2_cps), ('sc', stock2_cps), ('tc', stock0_cps), ('ja', stock13_cps))
                     for c in shown.get(name, '') if ord(c) not in cps and ord(c) not in stock18_cps})
     # Tier 1: CJK punctuation missing from any of Font[2]/Font[0]/Font[13] + Font[18]
     tier1 = [

@@ -568,6 +568,7 @@ def check_paths_for_plan(plan: dict, *, font_path: Path | None = None, with_z8ui
                for p in required_paths_for_plan(plan, font_path=font_path) if not p.is_file()]
     if plan.get('ui_backend') == 'lvgl':
         for extra in (
+            REPO_ROOT / 'core/ui/z8ui_entry_abi.h',
             REPO_ROOT / 'core/ui/z8_face_lvgl_adapter.c',
             REPO_ROOT / 'modules/face-priority/ui/z8_face_lvgl_bridge.h',
             REPO_ROOT / 'modules/face-priority/ui/z8_face_lvgl_bridge.c',
@@ -1613,7 +1614,13 @@ SECTIONS {
         s3_fonts = s3 / 'fonts'
         s3_fonts.mkdir(parents=True, exist_ok=True)
         font_zh = REPO_ROOT / 'core/font-cjk'
-        shown = json.dumps(features.shown_characters(REPO_ROOT, manifests), ensure_ascii=False)
+        shown_map = features.shown_characters(REPO_ROOT, manifests)
+        if use_z8ui_lvgl:
+            shown_map = features.merge_shown_characters(
+                shown_map,
+                features.z8ui_shown_characters(REPO_ROOT, Path(with_z8ui_repo) if with_z8ui_repo else None),
+            )
+        shown = json.dumps(shown_map, ensure_ascii=False)
         font_key = hashlib.sha256(
             (font_sha + sha256_file(font_zh / 'build_cjk_hif.py') + STOCK_MAIN_SHA256 + shown).encode()
         ).hexdigest()[:24]
@@ -3033,42 +3040,47 @@ SECTIONS {
     if plan.get('ui_backend') == 'lvgl':
         assert with_z8ui_repo is not None
         if plan['font_cjk_enabled']:
-            # Independent Z8UI-side + dynamic module glyph audit against shared firmware fonts.
+            # Per-language Z8UI + dynamic module glyph audit matching runtime z8_font_chain_init_stock() chains.
             gen_ext = load_mod('z8ext_gen_ext', REPO_ROOT / 'core/runtime/ext_menu/gen_ext_menu_tables.py')
             s3_fonts = out / 'stage3/fonts'
             mb_stock = stock_main_path.read_bytes()
-            cov_all = (
-                gen_ext.parse_hif_cmap(gen_ext.extract_stock_font(mb_stock, 0))
-                | gen_ext.parse_hif_cmap(gen_ext.extract_stock_font(mb_stock, 2))
-                | gen_ext.parse_hif_cmap(gen_ext.extract_stock_font(mb_stock, 13))
-                | gen_ext.parse_hif_cmap(gen_ext.extract_stock_font(mb_stock, 18))
-                | gen_ext.parse_hif_cmap((s3_fonts / 'cjk_ext_1.hif').read_bytes())
+            f0 = gen_ext.parse_hif_cmap(gen_ext.extract_stock_font(mb_stock, 0))
+            f2 = gen_ext.parse_hif_cmap(gen_ext.extract_stock_font(mb_stock, 2))
+            f13 = gen_ext.parse_hif_cmap(gen_ext.extract_stock_font(mb_stock, 13))
+            f18 = gen_ext.parse_hif_cmap(gen_ext.extract_stock_font(mb_stock, 18))
+            f20 = gen_ext.parse_hif_cmap(gen_ext.extract_stock_font(mb_stock, 20))
+            extra_cmap = (
+                gen_ext.parse_hif_cmap((s3_fonts / 'cjk_ext_1.hif').read_bytes())
                 | gen_ext.parse_hif_cmap((s3_fonts / 'cjk_ext_2.hif').read_bytes())
                 | {0x21A9, 0x2713}
             )
-            z8ui_missing = set()
-            for rel_p in (
-                'adapter/z8ui_page_lvgl.c', 'adapter/z8ui_face_lvgl.c', 'adapter/z8ui_z8ext_bridge.c',
-                str(REPO_ROOT / 'core/ui/z8_face_lvgl_adapter.c'),
-                str(REPO_ROOT / 'modules/face-priority/ui/p0_ui_labels.h'),
-                str(REPO_ROOT / 'modules/face-priority/ui/z8_enroll_hud_card.c'),
-            ):
-                fp_z = Path(with_z8ui_repo).resolve() / rel_p
-                if not fp_z.is_file():
-                    continue
-                txt = re.sub(r'/\*.*?\*/', '', fp_z.read_text(encoding='utf-8'), flags=re.DOTALL)
-                txt = re.sub(r'//[^\n]*', '', txt)
-                for m in re.finditer(r'"((?:[^"\\\n]|\\.)*)"', txt):
-                    for ch in m.group(1):
-                        if ord(ch) > 127 and ord(ch) not in cov_all:
-                            z8ui_missing.add(ch)
-            for m in re.finditer(r'"((?:[^"\\\n]|\\.)*)"', features.label_source(selected)):
-                for ch in m.group(1):
-                    if ord(ch) > 127 and ord(ch) not in cov_all:
-                        z8ui_missing.add(ch)
-            assert not z8ui_missing, (
-                'Z8UI text contains glyphs absent from shared firmware fonts: '
-                + ', '.join(f'{c} U+{ord(c):04X}' for c in sorted(z8ui_missing))
+            stock_cmaps = {
+                'en': f20 | f2 | f18,
+                'sc': f2 | f18,
+                'tc': f0 | f18,
+                'ja': f13 | f18,
+            }
+            selected_chars = {
+                lang: ''.join(sorted({
+                    ch
+                    for m in selected.values()
+                    for t in features.texts(m)
+                    for ch in t[lang]
+                    if ord(ch) > 127
+                }))
+                for lang in features.LANGUAGES
+            }
+            z8ui_by_lang = features.merge_shown_characters(
+                features.z8ui_shown_characters(REPO_ROOT, Path(with_z8ui_repo)),
+                selected_chars,
+            )
+            missing_by_lang = features.audit_z8ui_glyphs(z8ui_by_lang, stock_cmaps, extra_cmap)
+            assert not missing_by_lang, (
+                'Z8UI text contains glyphs absent from per-language runtime font chains: '
+                + '; '.join(
+                    f'[{lang}] ' + ', '.join(f'{c} U+{ord(c):04X}' for c in chars)
+                    for lang, chars in missing_by_lang.items()
+                )
             )
         z_lo = symbols['z8_zone_code_lo']
         z_hi = symbols['z8_zone_code_hi']
