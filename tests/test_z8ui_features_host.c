@@ -34,6 +34,7 @@ static int mock_stock_down(void *a) { (void)a; ++g_stock_down_calls; return 12; 
 
 Z8NfControlState z8_nf_host_ctrl;
 Z8UiSharedState z8_z8ui_host_state;
+const FxNativeDisplayProfile fx_native_display_profile = { 0 };
 const ExtMenuDescriptor v71nf_ext_child_desc;
 const Z8UiPage z8ui_page_live = { 0 };
 const Z8UiPage z8ui_page_filmsim = { 0 };

@@ -2962,7 +2962,7 @@ SECTIONS {
             raise ValueError('compat/wav enabled: pass --with-wav <PIPA12344/z8-card-wav checkout>')
         (out / 'ownership.json').write_text(json.dumps(ledger.report(), indent=0) + '\n', encoding='utf-8')
         ledger.finish(img_f)
-        wav_mod = load_mod('z8ext_relocate_wav', REPO_ROOT / 'compat/wav/relocate_wav.py')
+        from compat.wav import relocate_wav as wav_mod
         eg_grown, wav_report = wav_mod.apply_wav(bytearray(final_main.read_bytes()),
                                                  pkg.eg, with_wav_repo, str(lbin))
         img_g = bytearray(eg_grown[:-2])
@@ -2996,6 +2996,9 @@ SECTIONS {
             ('feature_zone', *bounds['feature_zone']),
         ]
         alias_audit_spaf = scan_physical_aliases_dual(bytes(img_s), spaf_banks)
+        alias_audit_spaf = drop_own_state_uses(
+            alias_audit_spaf, placed, (symbols['z8_zone_state_lo'], symbols['z8_zone_state_hi']), BOOT_ZONE,
+        )
         assert alias_audit_spaf['total_hits'] == 0, (
             f"SPAF physical-alias collision: {alias_audit_spaf['literal_hits'][:5]} "
             f"{alias_audit_spaf['movz_movk_hits'][:5]}")

@@ -26,12 +26,14 @@ _Static_assert(sizeof(FxNativePage) == 96u, "C3.11 page stride");
 #include "z8_face_vault.h"
 #include "z8_p0_ux_bridge.h"
 #ifdef __clang__
-#define EXT_Z8UI_SEC_AUX    __attribute__((section(".menu_aux.mp.z8ui"), noinline, minsize))
-#define EXT_Z8UI_SEC_FONTB  __attribute__((section(".reserve_font_b.z8ui"), noinline, minsize))
+#define EXT_Z8UI_SEC_AUX    __attribute__((section(".z8ui.ext_menu"), noinline, minsize))
+#define EXT_Z8UI_SEC_FONTB  __attribute__((section(".z8ui.ext_menu"), noinline, minsize))
+#define EXT_Z8UI_SEC_ZONE   __attribute__((section(".z8ui.ext_menu"), noinline, minsize))
 #define EXT_Z8UI_MINSIZE    __attribute__((noinline, minsize))
 #else
-#define EXT_Z8UI_SEC_AUX    __attribute__((section(".menu_aux.mp.z8ui"), noinline))
-#define EXT_Z8UI_SEC_FONTB  __attribute__((section(".reserve_font_b.z8ui"), noinline))
+#define EXT_Z8UI_SEC_AUX    __attribute__((section(".z8ui.ext_menu"), noinline))
+#define EXT_Z8UI_SEC_FONTB  __attribute__((section(".z8ui.ext_menu"), noinline))
+#define EXT_Z8UI_SEC_ZONE   __attribute__((section(".z8ui.ext_menu"), noinline))
 #define EXT_Z8UI_MINSIZE    __attribute__((noinline))
 #endif
 
@@ -514,7 +516,7 @@ static void st_u16(uint8_t *m, uint16_t v);
 
 extern const ExtZ8UiEntryTable z8ui_entry_table;
 
-static const ExtZ8UiEntryTable *ext_z8ui_table(void) {
+EXT_Z8UI_SEC_ZONE static const ExtZ8UiEntryTable *ext_z8ui_table(void) {
     const ExtZ8UiEntryTable *tbl = &z8ui_entry_table;
     if (tbl->magic != EXT_Z8UI_ENTRY_MAGIC || tbl->version != EXT_Z8UI_ENTRY_VER ||
         !tbl->view_is_config || !tbl->host_open || !tbl->host_sync_state || !tbl->host_close)
@@ -522,12 +524,12 @@ static const ExtZ8UiEntryTable *ext_z8ui_table(void) {
     return tbl;
 }
 
-static uint32_t ext_z8ui_page_id(const ExtUiCtx *u) {
+EXT_Z8UI_SEC_ZONE static uint32_t ext_z8ui_page_id(const ExtUiCtx *u) {
     if (!u) return 0u;
     return (u->view == VIEW_FEATURE) ? (0x100u + u->feature) : u->view;
 }
 
-static uint32_t ext_z8ui_get_focus_mem(const ExtUiCtx *u) {
+EXT_Z8UI_SEC_ZONE static uint32_t ext_z8ui_get_focus_mem(const ExtUiCtx *u) {
     if (!u) return 0u;
     if (u->view == VIEW_FEATURE) {
         return (u->feature < EXT_Z8UI_MAX_FEATURES) ? (uint32_t)u->z8ui_feat_focus_mem[u->feature] : 0u;
@@ -535,7 +537,7 @@ static uint32_t ext_z8ui_get_focus_mem(const ExtUiCtx *u) {
     return (u->view < Z8UI_VIEW_COUNT) ? (uint32_t)u->z8ui_focus_mem[u->view] : 0u;
 }
 
-static void ext_z8ui_set_focus_mem(ExtUiCtx *u, uint32_t focus) {
+EXT_Z8UI_SEC_ZONE static void ext_z8ui_set_focus_mem(ExtUiCtx *u, uint32_t focus) {
     if (!u) return;
     if (u->view == VIEW_FEATURE) {
         if (u->feature < EXT_Z8UI_MAX_FEATURES) u->z8ui_feat_focus_mem[u->feature] = (uint8_t)focus;
@@ -551,7 +553,7 @@ static int ext_is_off_on_choices(const Z8Text *choices) {
            b[0] == 'O' && b[1] == 'n' && b[2] == 0u;
 }
 
-static void ext_feature_row_meta(uint32_t feat, const Z8FeatureRow *r, int is_root,
+EXT_Z8UI_SEC_ZONE static void ext_feature_row_meta(uint32_t feat, const Z8FeatureRow *r, int is_root,
                                  uint8_t *kind, uint8_t *checked) {
     *checked = 0u;
     if (feat >= z8_feature_menus || !r) {
@@ -609,7 +611,7 @@ static void ext_z8ui_set_native_content_vis(uint8_t *page, uint32_t vis) {
 }
 
 EXT_Z8UI_SEC_FONTB
-static void ext_z8ui_legacy_meta(const ExtUiCtx *u, const ExtSnapshot *s, uint32_t lr,
+EXT_Z8UI_SEC_ZONE static void ext_z8ui_legacy_meta(const ExtUiCtx *u, const ExtSnapshot *s, uint32_t lr,
                                  uint8_t *kind, uint8_t *state, uint8_t *checked) {
     uint8_t k = Z8UI_KIND_ACTION, st = 0u, ch = 0u;
     switch (u->view) {
@@ -680,7 +682,7 @@ static void ext_z8ui_legacy_meta(const ExtUiCtx *u, const ExtSnapshot *s, uint32
 }
 
 EXT_Z8UI_MINSIZE
-static int ext_z8ui_build_model(void *ud, ExtZ8UiPageModel *m) {
+EXT_Z8UI_SEC_ZONE static int ext_z8ui_build_model(void *ud, ExtZ8UiPageModel *m) {
     ExtUiCtx *u = (ExtUiCtx *)ud;
     const ExtZ8UiEntryTable *tbl = ext_z8ui_table();
     if (!u || !m || !tbl || !tbl->utf16_to_utf8) return -1;
@@ -1654,6 +1656,7 @@ static void maybe_timer(ExtUiCtx *u) {
     }
 }
 
+__attribute__((section(".menu_render")))
 static uint32_t ext_layout_and_hash(ExtUiCtx *u, const Z8UiPage *table, const ExtSnapshot *snap,
                                     uint32_t lang, uint32_t strip_back, uint32_t *out_hash) {
     uint32_t cnt = table ? ext_layout_table(u, table, snap, strip_back) : view_row_count(u->view, u->feature, snap);

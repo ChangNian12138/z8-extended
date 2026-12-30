@@ -93,10 +93,12 @@ class UiBackendSwitchTests(unittest.TestCase):
             self.assertIn('繁', got['tc'])
             self.assertNotIn('繁', got['ja'])
             self.assertIn('語', got['ja'])
-            # Single-language overlay strings are required in all 4 language chains
-            for lang in features.LANGUAGES:
-                self.assertIn('▶', got[lang])
-                self.assertIn('正', got[lang])
+            # Single-language SC overlay strings are required in sc (Font[2]+cjk_ext_1/2,
+            # loaded by all 4 runtime z8_font chains without duplicating Font[2] glyphs into tc/ja)
+            self.assertIn('▶', got['sc'])
+            self.assertIn('正', got['sc'])
+            self.assertNotIn('正', got['tc'])
+            self.assertNotIn('正', got['ja'])
 
             # Per-language audit must reject a glyph present only in another language's stock font
             stock_cmaps = {

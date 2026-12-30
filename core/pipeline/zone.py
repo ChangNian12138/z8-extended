@@ -313,7 +313,9 @@ def linker_sections(modules: list[str], start: int, stateless: tuple[str, ...] =
     return f"""
   .feature_zone {lo:#x} : {{
     z8_zone_code_lo = .;
-{code}  }}
+{code}    . = ALIGN(16);
+    *(.z8ui.ext_menu .z8ui.ext_menu.*)
+  }}
   z8_zone_code_hi = ALIGN(z8_zone_code_lo + SIZEOF(.feature_zone), {PAGE:#x});
   ASSERT(z8_zone_code_hi <= {hi:#x}, "feature zone is full")
 """, f"""

@@ -180,8 +180,9 @@ def z8ui_shown_characters(root: Path, z8ui_repo: Path | None = None) -> dict[str
     """Non-ASCII characters used by Z8UI LVGL menu adapters and LiveView face overlays, per language.
 
     4-string-literal quads (pick_str4 / P0_LABEL4) map each slot to its own language.
-    Single-language UTF-8 overlay literals (e.g. P0_F20_* / enroll HUD / face adapter)
-    may appear under any UI language, so they are required in every language bucket.
+    Single-language Simplified Chinese UTF-8 overlay literals (e.g. P0_F20_* / enroll HUD /
+    face adapter) are checked against the zh-CN chain (Font[2] + Font[18] + cjk_ext_1/2),
+    which z8_font_chain_init_stock() loads for every runtime UI language (en/sc/tc/ja).
     """
     literal = r'u?"((?:[^"\\\n]|\\.)*)"'
     quad_re = re.compile(r'\s*,\s*'.join([literal] * 4))
@@ -213,8 +214,7 @@ def z8ui_shown_characters(root: Path, z8ui_repo: Path | None = None) -> dict[str
         for m in single_re.finditer(rest):
             for ch in m.group(1):
                 if ord(ch) > 127:
-                    for lang in LANGUAGES:
-                        buckets[lang].add(ch)
+                    buckets['sc'].add(ch)
     return {n: ''.join(sorted(buckets[n])) for n in LANGUAGES}
 
 
