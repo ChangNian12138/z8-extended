@@ -65,6 +65,8 @@ if __name__ == '__main__':
         run(args.run)
     elif args.build:
         build(args.clang, args.build)
+        print(f'bird-af: built {args.build} (tests not run)')
+        raise SystemExit(0)
     else:
         with tempfile.TemporaryDirectory() as folder:
             build(args.clang, Path(folder)/'test_bird_af_host.elf')

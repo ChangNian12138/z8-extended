@@ -801,6 +801,46 @@ static void test_t3_3_m1_slot36_quarantine(void) {
     printf("[PASS] T3.3: M1 Slot 36 overlap enters quarantine, blocks reuse+Loader, drains cleanly on late complete\n");
 }
 
+static void t3_request_during_lock(uint32_t pt, uint32_t tag, uint32_t owner) {
+    if (pt == Z8_CONC_PT_WS_AFTER_ENTERING && tag == 2u && owner == Z8_AI_C2_PART_DISPATCH)
+        g_conc.hub.reserved_tail[26] = 1u; /* request in flight */
+}
+
+static void test_t3_4_bird_recovery_requires_idle_core(void) {
+    conc_env_reset();
+    uint8_t *rt = g_conc.slot3_arena + Z8_XM6_C2_OFF_RT_OBJ;
+    uint8_t expected[256];
+    memset(expected, 0xA5, sizeof(expected));
+    memcpy(rt, expected, sizeof(expected));
+
+    /* A rejected bird dispatch must leave the loader's runtime intact. */
+    g_conc.hub.loader_state = Z8_AI_LDR_STREAMING;
+    assert(z8_xm6_c2_dispatch_neupro_registry(CONC_SLOT3_DSP_BASE + 0x51000u,
+                                              CONC_SLOT3_DSP_BASE + 0x1000u,
+                                              CONC_SLOT3_DSP_BASE + 0x13000u,
+                                              24u, 576u, 24u, 576u) == -4);
+    z8_xm6_c2_begin_anew();
+    assert(memcmp(rt, expected, sizeof(expected)) == 0);
+    g_conc.hub.loader_state = Z8_AI_LDR_IDLE;
+
+    g_conc.hub.router_breaker_tripped = 1u;
+    conc_set_inject_hook(t3_request_during_lock);
+    z8_xm6_c2_begin_anew();
+    conc_set_inject_hook(NULL);
+    assert(g_conc.hub.reserved_tail[26] == 1u);
+    assert(g_conc.hub.router_breaker_tripped == 1u);
+    assert(memcmp(rt, expected, sizeof(expected)) == 0);
+
+    g_conc.hub.reserved_tail[26] = 0u;
+    z8_xm6_c2_begin_anew();
+    memset(expected, 0, sizeof(expected));
+    assert(memcmp(rt, expected, sizeof(expected)) == 0);
+    assert(g_conc.hub.router_breaker_tripped == 0u);
+    assert(g_conc.rg.c2_ticket[Z8_AI_C2_PART_DISPATCH] == 0u);
+    assert(g_conc.rg.owner_lease[Z8_AI_OWN_C2_DISPATCH] == 0u);
+    printf("[PASS] T3.4: Bird recovery waits for the loader and in-flight work\n");
+}
+
 /* ============================================================================
  * GROUP 4: Generation / Epoch Validation (Reject Stale Results Across All Paths)
  * ============================================================================ */
@@ -1291,6 +1331,7 @@ int main(void) {
     test_t3_1_slot35_timeout_quarantine_and_late_cb();
     test_t3_2_slot35_stale_cb_no_pollution();
     test_t3_3_m1_slot36_quarantine();
+    test_t3_4_bird_recovery_requires_idle_core();
     test_t4_1_worker_stale_epoch_reject();
     test_t4_2_hook_b1_wave2_epoch_check();
     test_t4_3_enroll_and_album_stale_epoch_reject();
@@ -1301,6 +1342,6 @@ int main(void) {
     test_j10_video_router_neupro_xl();
     test_t5_5_pbf_trust_refresh_on_fp_off();
     conc_env_destroy();
-    printf("=== ALL 18 PRODUCTION CONCURRENCY SCENARIOS PASSED (0 VIOLATIONS) ===\n");
+    printf("=== ALL 19 PRODUCTION CONCURRENCY SCENARIOS PASSED (0 VIOLATIONS) ===\n");
     return 0;
 }

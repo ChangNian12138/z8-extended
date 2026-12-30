@@ -20,19 +20,29 @@ PIXELS static void rows_of(const struct bird_plane *v, int x0, int y0, int k, in
 {
     const unsigned char *in[COARSEST];
 
+    const int left = iclip(x0 + from, 0, v->w - 1);
+    int x = from;
+
     for (int i = 0; i < k; i++)
-        in[i] = v->y + (long)iclip(y0 + i, 0, v->h - 1) * v->stride + x0;
-    for (int x = from; x < to; x += 16) {
+        in[i] = v->y + (long)iclip(y0 + i, 0, v->h - 1) * v->stride + left;
+    for (; x + 16 <= to; x += 16) {
         uint16x8_t a = vdupq_n_u16(0), b = a;
 
         for (int i = 0; i < k; i++) {
-            const uint8x16_t q = u8x16(in[i] + x);
+            const uint8x16_t q = u8x16(in[i] + (x - from));
 
             a = vaddw_u8(a, vget_low_u8(q));
             b = vaddw_high_u8(b, q);
         }
         u16x8_to(sum + x, a);
         u16x8_to(sum + x + 8, b);
+    }
+    /* The final row may end exactly at the buffer boundary. */
+    for (; x < to; x++) {
+        unsigned t = 0;
+        for (int i = 0; i < k; i++)
+            t += in[i][x - from];
+        sum[x] = (unsigned short)t;
     }
 }
 
@@ -45,8 +55,11 @@ PIXELS static void sample(const struct bird_plane *v, int x0, int y0, int k, int
     const int32x4_t down = vdupq_n_s32(-15 - order);
     unsigned short sum[PLANE_MOST + 2 * EDGE];
 
+    /* Masked lanes in the final reduction must have defined input too. */
+    for (int i = 0; i < EDGE; i++)
+        sum[wide + i] = 0;
     for (int row = 0; row < n; row++, out += n) {
-        if (k <= 2 && to - from == wide) {
+        if (k <= 2 && !(n % 8) && to - from == wide) {
             const unsigned char *a = v->y + (long)iclip(y0 + row * k, 0, v->h - 1) * v->stride + x0, *b = v->y + (long)iclip(y0 + row * k + 1, 0, v->h - 1) * v->stride + x0;
 
             for (int i = 0; i < n; i += 8)
@@ -58,7 +71,8 @@ PIXELS static void sample(const struct bird_plane *v, int x0, int y0, int k, int
             sum[x] = sum[from];
         for (int x = to; x < wide; x++)
             sum[x] = sum[to - 1];
-        for (int i = 0; i < n; i += 8) {
+        int i = 0;
+        for (; i + 8 <= n; i += 8) {
             const unsigned short *q = sum + i * k;
             uint16x8_t all[8], t;
 
@@ -69,6 +83,12 @@ PIXELS static void sample(const struct bird_plane *v, int x0, int y0, int k, int
             }
             t = pairs(pairs(pairs(all[0], all[1]), pairs(all[2], all[3])), pairs(pairs(all[4], all[5]), pairs(all[6], all[7])));
             u8x8_to(out + i, vmovn_u16(vuzp1q_u16(vreinterpretq_u16_u32(vrshlq_u32(vmull_u16(vget_low_u16(t), vget_low_u16(share)), down)), vreinterpretq_u16_u32(vrshlq_u32(vmull_high_u16(t, share), down)))));
+        }
+        for (; i < n; i++) {
+            unsigned t = 0;
+            for (int j = 0; j < k; j++)
+                t += sum[i*k + j];
+            out[i] = (unsigned char)((t * share[0] + (1u << (14 + order))) >> (15 + order));
         }
     }
 }
@@ -347,11 +367,14 @@ PIXELS static float like_middle(const struct middle *m, const unsigned char *in,
     return (weight * (float)(vaddvq_s32(both) - 128 * m->all) - (float)m->all * (float)all) / __builtin_sqrtf((d < least ? least : d) * (m->own < least ? least : m->own));
 }
 
-struct near { struct model of; const struct middle *by; const unsigned char *in; struct bird_origin at; int row; float r[2 * NEAR + 1][2 * NEAR + 1], spare[3]; };
+/* Each SIMD store initializes four adjacent scores, including the padded tail. */
+enum { NEAR_SIDE = 2 * NEAR + 1, NEAR_CAPACITY = (NEAR_SIDE * NEAR_SIDE + 3) & ~3 };
+
+struct near { struct model of; const struct middle *by; const unsigned char *in; struct bird_origin at; int row; float r[NEAR_CAPACITY]; };
 
 static float near_at(struct near *q, int x, int y)
 {
-    float *r = &q->r[y + NEAR][x + NEAR];
+    float *r = &q->r[(y + NEAR) * NEAR_SIDE + (x + NEAR)];
 
     if (*r < -8)
         *r = q->by ? like_middle(q->by, q->in + y * q->row + x, q->row) : like(&q->of, q->in + y * q->row + x, q->row);
@@ -380,8 +403,8 @@ static float refine(struct near *q, struct bird_origin from, struct bird_point *
     struct bird_origin at;
     float top;
 
-    for (int i = 0; i < (2 * NEAR + 1) * (2 * NEAR + 1); i += 4)
-        f32x4_to(q->r[0] + i, vdupq_n_f32(-9));
+    for (int i = 0; i < NEAR_CAPACITY; i += 4)
+        f32x4_to(q->r + i, vdupq_n_f32(-9));
     at = q->at = climb(q, from);
     top = near_at(q, at.x, at.y);
     *by = (struct bird_point){ at.x + (__builtin_abs(at.x) < NEAR ? peak(near_at(q, at.x - 1, at.y), top, near_at(q, at.x + 1, at.y)) : 0), at.y + (__builtin_abs(at.y) < NEAR ? peak(near_at(q, at.x, at.y - 1), top, near_at(q, at.x, at.y + 1)) : 0) };
@@ -405,17 +428,28 @@ static double lasts(struct near *q)
 
 PIXELS static void smaller(const unsigned char *in, int row, int n, unsigned char *out)
 {
-    for (int y = 0; y < n; y++, in += BY * row, out += n)
-        for (int x = 0; x < n; x += 8) {
+    for (int y = 0; y < n; y++, out += n) {
+        const unsigned char *src = in + y * BY * row;
+        int x = 0;
+
+        for (; x + 8 <= n; x += 8) {
             uint16x8_t sum = vdupq_n_u16(BY * BY / 2);
 
             for (int i = 0; i < BY; i++) {
-                const uint8x8x3_t q = vld3_u8(in + i * row + BY * x);
+                const uint8x8x3_t q = vld3_u8(src + i * row + BY * x);
 
                 sum = vaddw_u8(vaddw_u8(vaddw_u8(sum, q.val[0]), q.val[1]), q.val[2]);
             }
             u8x8_to(out + x, vmovn_u16(vuzp2q_u16(vreinterpretq_u16_u32(vmull_n_u16(vget_low_u16(sum), 7282)), vreinterpretq_u16_u32(vmull_high_n_u16(sum, 7282)))));
         }
+        for (; x < n; x++) {
+            unsigned sum = BY * BY / 2;
+            for (int i = 0; i < BY; i++)
+                for (int j = 0; j < BY; j++)
+                    sum += src[i * row + x * BY + j];
+            out[x] = (unsigned char)(sum / (BY * BY));
+        }
+    }
 }
 
 struct windows { int all[SMALL + 2 * WIDE + 8], square[SMALL + 2 * WIDE + 8]; };
@@ -486,8 +520,11 @@ PIXELS static void seeks(struct bird_patch *p, const struct model *m, int steps,
     const float32x4_t one = vdupq_n_f32(1), own = vdupq_n_f32(spread(m->square, m->all, SMALL));
     signed char *all_of = (signed char *)p->coarse;
     int8x8_t of[SMALL];
-    struct windows w;
+    struct windows w = { 0 };
 
+    /* Rounded-up lanes are ignored by the mask but still read their values. */
+    for (int i = 0; i < EDGE; i++)
+        all_of[small * small + i] = 0;
     for (int i = 0; i < small * small; i += 16)
         s8x16_to(all_of + i, veorq_s8(s8x16(all_of + i), vdupq_n_s8(-128)));
     for (int y = 0; y < SMALL; y++)
@@ -533,17 +570,20 @@ PIXELS static float least_of(const float *v, int n)
 PIXELS static void copy_out(const struct bird_plane *v, int x0, int y0, int n, unsigned char *out)
 {
     const int from = iclip(-x0, 0, n - 1), to = iclip(v->w - x0, from + 1, n);
+    const int left = iclip(x0 + from, 0, v->w - 1);
 
     for (int row = 0; row < n; row++, out += n) {
-        const unsigned char *in = v->y + (long)iclip(y0 + row, 0, v->h - 1) * v->stride + x0;
-        const uint8x16_t before = vdupq_n_u8(in[from]), after = vdupq_n_u8(in[to - 1]);
+        const unsigned char *in = v->y + (long)iclip(y0 + row, 0, v->h - 1) * v->stride + left;
+        int x = 0;
 
-        for (int x = 0; x < from; x += 16)
-            u8x16_to(out + x, before);
-        for (int x = from; x < to; x += 16)
-            u8x16_to(out + x, u8x16(in + x));
-        for (int x = to; x < n; x += 16)
-            u8x16_to(out + x, after);
+        for (; x < from; x++)
+            out[x] = in[0];
+        for (; x + 16 <= to; x += 16)
+            u8x16_to(out + x, u8x16(in + (x - from)));
+        for (; x < to; x++)
+            out[x] = in[x - from];
+        for (; x < n; x++)
+            out[x] = in[to - from - 1];
     }
 }
 
@@ -664,7 +704,7 @@ enum { GRAIN = 5, LOBE = 4, STEPS_OF = 16, POOL = 4 };
 #define TWICE_ACROSS 1.72f
 #define TWICE_DOWN 2.7f
 
-struct profile { short v[ACROSS + 16]; unsigned long energy[ACROSS + 1]; };
+struct profile { short v[ACROSS + 16]; uint64_t energy[ACROSS + 1]; };
 
 static inline uint64x2_t adds_up(uint64x2_t v, uint64x2_t before) { return vaddq_u64(vaddq_u64(v, vextq_u64(vdupq_n_u64(0), v, 1)), vdupq_laneq_u64(before, 1)); }
 
@@ -685,7 +725,7 @@ PIXELS static void energy_of(struct profile *p, int n)
         s16x8_to(p->v + x, vdupq_n_s16(0));
 }
 
-PIXELS static void profile(const unsigned short *in, unsigned int keep, int n, float share, struct profile *out)
+PIXELS static void profile(int n, const unsigned short in[][n], unsigned int keep, float share, struct profile *out)
 {
     unsigned int pad[ACROSS + 2 * GRAIN + 8], up[ACROSS + 2 * GRAIN + 8], *all = pad + GRAIN;
     const unsigned short *band[LANES];
@@ -693,7 +733,7 @@ PIXELS static void profile(const unsigned short *in, unsigned int keep, int n, f
     int kept = 0;
 
     for (; keep; keep &= keep - 1)
-        band[kept++] = in + __builtin_ctz(keep) * n;
+        band[kept++] = in[__builtin_ctz(keep)];
     for (int x = 0; x < n; x += 8) {
         uint32x4_t a = vdupq_n_u32(0), b = a;
 
@@ -710,6 +750,9 @@ PIXELS static void profile(const unsigned short *in, unsigned int keep, int n, f
         all[-i] = all[0];
         all[n - 1 + i] = all[n - 1];
     }
+    /* The final prefix sum reads up to three padded lanes. */
+    for (int i = 0; i < 3; i++)
+        pad[n + 2 * GRAIN + i] = 0;
     up[0] = 0;
     for (int x = 0; x < n + 2 * GRAIN; x += 4) {
         const uint32x4_t v = u32x4(pad + x), two = vaddq_u32(v, vextq_u32(vdupq_n_u32(0), v, 3));
@@ -748,7 +791,7 @@ PIXELS static float same(const struct profile *a, const struct profile *b, int n
     return (float)vaddlvq_s32(sum) / __builtin_sqrtf((float)(a->energy[from + m] - a->energy[from]) * (float)(b->energy[to + m] - b->energy[to]));
 }
 
-static int slide(const unsigned short *was, const unsigned short *is, int bands, unsigned int free, int gone, int n, int pixels, double *by)
+static int slide(int n, const unsigned short was[][n], const unsigned short is[][n], int bands, unsigned int free, int gone, int pixels, double *by)
 {
     enum { ASKED = 3, UNREAD = -9 };
     const unsigned int all = (1u << bands) - 1, keep = gone < 0 ? free & free >> -gone : free & free << gone & all, from_was = gone < 0 ? keep << -gone : keep >> gone;
@@ -759,8 +802,8 @@ static int slide(const unsigned short *was, const unsigned short *is, int bands,
 
     if (left < 2)
         return 0;
-    profile(was, from_was, n, 1.f / (float)(left * pixels), &a);
-    profile(is, keep, n, 1.f / (float)(left * pixels), &b);
+    profile(n, was, from_was, 1.f / (float)(left * pixels), &a);
+    profile(n, is, keep, 1.f / (float)(left * pixels), &b);
     pooled(&a, n, &c);
     pooled(&b, n, &d);
     for (int u = -low; u <= low; u++)
@@ -808,10 +851,10 @@ int bird_scene_find(const struct bird_scene *was, const struct bird_scene *is, s
         floors |= (unsigned int)((b.y0 * FLOORS >= i + 1 || b.y1 * FLOORS <= i) && frame.y0 * FLOORS < i + .5 && frame.y1 * FLOORS > i + .5) << i;
     for (int i = 0; i < LANES; i++)
         lanes |= (unsigned int)((b.x0 * LANES >= i + 1 || b.x1 * LANES <= i) && frame.x0 * LANES < i + .5 && frame.x1 * LANES > i + .5) << i;
-    across = slide(was->across[0], is->across[0], FLOORS, floors, 0, ACROSS, 2 * (DOWN / FLOORS), &by->x);
-    down = slide(was->down[0], is->down[0], LANES, lanes, across ? bands_gone(by->x, LANES) : 0, DOWN, 2 * ACROSS / LANES, &by->y);
+    across = slide(ACROSS, was->across, is->across, FLOORS, floors, 0, 2 * (DOWN / FLOORS), &by->x);
+    down = slide(DOWN, was->down, is->down, LANES, lanes, across ? bands_gone(by->x, LANES) : 0, 2 * ACROSS / LANES, &by->y);
     if (down && !across)
-        across = slide(was->across[0], is->across[0], FLOORS, floors, bands_gone(by->y, FLOORS), ACROSS, 2 * (DOWN / FLOORS), &by->x);
+        across = slide(ACROSS, was->across, is->across, FLOORS, floors, bands_gone(by->y, FLOORS), 2 * (DOWN / FLOORS), &by->x);
     *by = (struct bird_point){ across ? by->x : 0, down ? by->y : 0 };
     return across | down << 1;
 }

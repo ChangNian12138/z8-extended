@@ -17,7 +17,15 @@
 
 #if __STDC_HOSTED__
 #include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+static _Noreturn void fails(int code)
+{
+    fprintf(stderr, "bird-af test failed (%d)\n", code);
+    abort();
+}
 #else
 volatile int failed;
 
@@ -543,6 +551,70 @@ static void test_looks_say_where(void)
     assert(q.can.far >= ANYWHERE);
 }
 
+static void test_patch_edges(void)
+{
+    enum { W = 97, H = 53, MAX_N = 36, TAIL = 16 };
+    unsigned char image[W * H], out[MAX_N * MAX_N + TAIL];
+    const struct bird_plane v = { .y = image, .w = W, .h = H, .stride = W };
+
+    /* No padding, even on the last row. Check clipped windows against the
+     * same fixed-point quantizer applied to individual source pixels. */
+    for (int i = 0; i < W * H; i++)
+        image[i] = (unsigned char)(i * 131 + i / W * 13);
+    for (int n = PATCH; n <= MAX_N; n += 12) {
+        for (int k = 1; k <= COARSEST; k++) {
+            const int width = n * k, half = width / 2;
+            const int corners[][2] = {
+                { -half, -half }, { W - half, -half }, { -half, H - half },
+                { W - half, H - half }, { W - width, H - width },
+                { -width - 1, -width - 1 }, { W + 1, H + 1 }, { 1, 1 }
+            };
+            int order = 0;
+            while ((1 << order) < k * k)
+                order++;
+            const unsigned scale = (((1u << (16 + order)) / (k * k)) + 1) / 2;
+            for (unsigned c = 0; c < sizeof corners / sizeof *corners; c++) {
+                const int x0 = corners[c][0], y0 = corners[c][1];
+                memset(out, 0xa5, sizeof out);
+                sample(&v, x0, y0, k, n, out);
+                for (int p = 0; p < n * n; p++) {
+                    unsigned sum = 0;
+                    for (int i = 0; i < k; i++)
+                        for (int j = 0; j < k; j++)
+                            sum += image[iclip(y0 + (p / n) * k + i, 0, H - 1) * W +
+                                         iclip(x0 + (p % n) * k + j, 0, W - 1)];
+                    assert(out[p] == ((sum * scale + (1u << (14 + order))) >> (15 + order)));
+                }
+                for (int i = 0; i < TAIL; i++)
+                    assert(out[n * n + i] == 0xa5);
+                if (k == 1) {
+                    memset(out, 0xa5, sizeof out);
+                    copy_out(&v, x0, y0, n, out);
+                    for (int p = 0; p < n * n; p++)
+                        assert(out[p] == image[iclip(y0 + p / n, 0, H - 1) * W + iclip(x0 + p % n, 0, W - 1)]);
+                    for (int i = 0; i < TAIL; i++)
+                        assert(out[n * n + i] == 0xa5);
+                }
+            }
+        }
+    }
+    enum { N = 10, ROW = N * BY };
+    unsigned char src[ROW * ROW];
+    for (int i = 0; i < ROW * ROW; i++)
+        src[i] = (unsigned char)(i * 71 + 5);
+    memset(out, 0xa5, sizeof out);
+    smaller(src, ROW, N, out);
+    for (int p = 0; p < N * N; p++) {
+        unsigned sum = BY * BY / 2;
+        for (int i = 0; i < BY; i++)
+            for (int j = 0; j < BY; j++)
+                sum += src[(p / N * BY + i) * ROW + p % N * BY + j];
+        assert(out[p] == sum / (BY * BY));
+    }
+    for (int i = 0; i < TAIL; i++)
+        assert(out[N * N + i] == 0xa5);
+}
+
 static void test_motion_piece(void)
 {
     const struct bird_plane p0 = { .y = before, .w = OWN_PX, .h = OWN_ROWS, .stride = OWN_PX }, p1 = { .y = after, .w = OWN_PX, .h = OWN_ROWS, .stride = OWN_PX };
@@ -696,8 +768,9 @@ static int bird_at(struct bird_hit *hit, double x, double score, int eye)
 {
     hit[0] = (struct bird_hit){ .cls = 4, .score = score, .b = { x, 0.35, x + 0.12, 0.53 } };
     hit[1] = (struct bird_hit){ .cls = 1, .score = 860.0, .b = { x + 0.04, 0.36, x + 0.08, 0.42 } };
+    if (!eye) return 2;
     hit[2] = (struct bird_hit){ .cls = 2, .score = 960.0, .b = { x + 0.05, 0.37, x + 0.07, 0.40 } };
-    return eye ? 3 : 2;
+    return 3;
 }
 
 static void test_leap_and_first_bird(void)
@@ -799,7 +872,7 @@ static void test_sits_beside_others(void)
     const struct bird_view win = { 0.0, 0.0, 1.0, 1.0, 1.0 };
     struct bird *s = ROOM(struct bird);
     struct bird_net net;
-    struct bird_hit hit[8];
+    struct bird_hit hit[3 * 3]; /* body, head and eye for each of the three birds */
     make_test_net(&net);
 
     for (int k = 0; k < 4; k++) {
@@ -1099,6 +1172,7 @@ static void every_test(void)
     test_search_strays();
     test_point_between_strips();
     test_looks_say_where();
+    test_patch_edges();
     test_motion_piece();
     test_rules_lifecycle();
     test_leap_and_first_bird();
