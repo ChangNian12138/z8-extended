@@ -954,6 +954,7 @@ def run_build(
     with_spaf_repo: Path | None = None,
     with_wav_repo: Path | None = None,
     with_z8ui_repo: Path | None = None,
+    bird_spaf_gates: bool = False,
     main_only: bool = False,
     ui_direct_paint: bool = False,
     jobs: int = 0,
@@ -1720,7 +1721,7 @@ SECTIONS {
         o = obj / f'v71nf_bird_{Path(name).name}.o'
         bird_objs.append(o)
         if name.endswith('.S'):
-            bird_flags = ['--target=aarch64-none-elf', '-mcpu=cortex-a53', *(['-DZ8_SPAF'] if plan['compat_spaf_enabled'] else [])]
+            bird_flags = ['--target=aarch64-none-elf', '-mcpu=cortex-a53', *(['-DZ8_SPAF'] if (plan['compat_spaf_enabled'] or bird_spaf_gates) else [])]
         elif name in BIRD_AF_SCALAR:
             bird_flags = [*bird_common, '-Oz', '-mgeneral-regs-only']
         elif name in BIRD_AF_LOOPS:

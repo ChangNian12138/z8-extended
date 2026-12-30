@@ -80,6 +80,8 @@ def main(argv: list[str] | None = None) -> int:
                     help='UI presentation backend (default: scene; lvgl enables direct paint and requires --with-z8ui)')
     ap.add_argument('--with-z8ui', type=Path, default=None,
                     help='Path to external GoldJohnKing/Z8UI checkout (required when --ui-backend lvgl)')
+    ap.add_argument('--bird-spaf-gates', action='store_true',
+                    help='Compile bird_areas.S with -DZ8_SPAF for downstream SPAF composition')
     ap.add_argument('--jobs', type=int, default=0, help='Parallel compile workers (0 = auto CPU count)')
     ap.add_argument('--zone-start', type=lambda v: int(v, 0), default=None,
                     help='Move the automatic placement of modules. Only for tests that need a build with other addresses')
@@ -155,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
         with_spaf_repo=args.with_spaf,
         with_wav_repo=args.with_wav,
         with_z8ui_repo=args.with_z8ui,
+        bird_spaf_gates=args.bird_spaf_gates,
         main_only=args.main_only,
         ui_direct_paint=args.ui_direct_paint or (args.ui_backend == 'lvgl'),
         jobs=args.jobs,
