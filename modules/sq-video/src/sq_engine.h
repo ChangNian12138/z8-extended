@@ -290,6 +290,7 @@ uint32_t sq_pb_group_resolve(uint32_t stock_group, uint32_t safe_bypass,
                              uint32_t mp4_ctts_state);
 uint32_t sq_on_pb_group_fix(uint32_t stock_group);
 uint32_t sq_pb_ring_bytes(const uint32_t plan[4], uint32_t stock_bytes);
+int32_t  sq_pb_prores_1080p_fps(uint32_t fps_id);
 
 /* Video i-menu (Page 0x5D8 / 0x61F) Hooks 7..11, 23, 25 + REC UI Orient Lock Hook 12 + g2/g1 Hooks 17..18 */
 int            z8_sq_is_imenu_page_id(uint32_t page_id);

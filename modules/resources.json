@@ -179,6 +179,7 @@
     {"va": "0x40CF92C8", "owner": "module:live-photo", "handler": "live_pb_dec_res_wrap"},
     {"va": "0x40CF9A04", "owner": "module:sq-video", "handler": "sq_pb_group_fix_entry"},
     {"va": "0x40CFA384", "owner": "module:live-photo", "handler": "live_pb_dec_res_wrap"},
+    {"va": "0x40CFA3D8", "owner": "module:sq-video", "handler": "sq_pb_prores_1080p_entry"},
     {"va": "0x40D08514", "owner": "module:sq-video", "handler": "sq_isp_gate_entry"},
     {"va": "0x40D09094", "owner": "module:sq-video", "handler": "sq_muxer_fps_entry"},
     {"va": "0x40D201DC", "owner": "module:sq-video", "handler": "sq_isp_gate_b_entry"},
