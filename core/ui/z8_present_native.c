@@ -83,8 +83,48 @@ FxResult zp_native_set_backend(ZpNative *n, const ZpBackend *b, void *context) {
 }
 #endif
 
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+/* Quiet page-exit detach: remove painter object under gui_mutex without
+ * clearing a1b441800, repainting the exiting page, or submitting a blank
+ * frame right before Nikon transitions to the next menu page. */
+static void quiet_detach_painter(FxNativeDisplay *d) {
+    if (!d || !d->attached || d->paint_stage != 0u) return;
+    const FxNativeDisplayProfile *p = &fx_native_display_profile;
+    void (*acq)(void *) = (void (*)(void *))(uintptr_t)p->native_mutex_acquire;
+    void (*rel)(void *) = (void (*)(void *))(uintptr_t)p->native_mutex_release;
+    uint32_t (*rem)(void *, void *) =
+        (uint32_t (*)(void *, void *))(uintptr_t)p->gui_object_remove;
+    void *mtx = (void *)(uintptr_t)p->gui_mutex;
+    if (acq) acq(mtx);
+    if (d->attached) {
+        uint32_t removed = rem ? rem(d->surface, d->object) : 1u;
+        if (!d->paint || (removed & 1u)) {
+            d->paint = 0;
+            d->paint_context = 0;
+            d->attached = 0u;
+            ++d->restores;
+        }
+    }
+    if (rel) rel(mtx);
+}
+#endif
+
 static FxResult release_display(ZpNative *n) {
-    if (n->display.attached) fx_native_display_detach(&n->display);
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+    if (n->defer_armed) {
+        uint32_t exp = 2u; /* PAINT_ARMED */
+        (void)atomic_compare_exchange_strong(&n->display.paint_stage, &exp, 0u);
+        n->defer_armed = 0;
+    }
+#endif
+    if (n->display.attached) {
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+        if (!n->display.global_overlay && (n->display.exact_colors & 2u)) {
+            quiet_detach_painter(&n->display);
+        } else
+#endif
+        fx_native_display_detach(&n->display);
+    }
     if (n->display.attached) return FX_BUSY;
 #if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
     n->backend = NULL;
@@ -138,7 +178,26 @@ static FxResult paint_backend(void *context, const FxNativeDisplayProfile *vg) {
     ZpPaintTarget target = n->target;
     if (vg != &fx_native_display_profile) return FX_STALE;
     target.vg = &n->vg;
-    return n->backend->paint(n->backend_context, &target);
+    FxResult rc = n->backend->paint(n->backend_context, &target);
+    if (rc == FX_OK && n->defer_armed) {
+        n->defer_armed = 0;
+        ++n->display.frames;
+        if (n->display.page && n->display.surface && !n->display.global_overlay) {
+            void *content = *(void **)((uint8_t *)n->display.page + 32u);
+            uintptr_t a = (uintptr_t)content;
+            if (content && content != n->display.surface &&
+                a >= vg->ram_begin && a + 0x118u <= vg->ram_end) {
+                void (*vis_fn)(void *, uint32_t) =
+                    (void (*)(void *, uint32_t))(uintptr_t)vg->gui_set_visible;
+                void (*en_fn)(uint32_t, uint32_t, uint32_t, uint32_t) =
+                    (void (*)(uint32_t, uint32_t, uint32_t, uint32_t))(uintptr_t)vg->native_graphics_target_enable;
+                const uint32_t *tuple = (const uint32_t *)((const uint8_t *)content + 0x108u);
+                if (vis_fn) vis_fn(content, 0u);
+                if (en_fn) en_fn(tuple[0], tuple[1], tuple[2], 0u);
+            }
+        }
+    }
+    return rc;
 }
 
 static FxResult present_backend(ZpNative *n, void *page, ZpSession *s,
@@ -173,6 +232,20 @@ static FxResult present_backend(ZpNative *n, void *page, ZpSession *s,
     }
     if (d->width != n->output.width || d->height != n->output.height)
         return restore(n, s, FX_STALE);
+    if (n->defer_present) {
+        n->defer_present = 0;
+        uint32_t exp = 0u; /* PAINT_IDLE */
+        if (atomic_compare_exchange_strong(&d->paint_stage, &exp, 2u /* PAINT_ARMED */)) {
+            d->object[0x2Cu] = 1u; /* Z8_GUI_OFF_DIRTY: arm for Nikon's own page-open draw pass */
+            n->defer_armed = 1;
+            return FX_OK;
+        }
+    }
+    if (n->defer_armed) {
+        uint32_t exp = 2u; /* Cancel unused deferred arm before explicit present */
+        (void)atomic_compare_exchange_strong(&d->paint_stage, &exp, 0u);
+        n->defer_armed = 0;
+    }
     rc = fx_native_display_present_painter(d);
     return rc == FX_OK ? rc : restore(n, s, rc);
 }

@@ -230,6 +230,7 @@ void z8_p0_grid_build_slots(P0GridPersonSlot out_slots[P0_GRID_SLOTS],
     }
 }
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 void z8_p0_grid_render_into_buf(const Z8FaceVault *vault,
                                 uint64_t           now_us,
                                 uint8_t           *rgba_600x380) {
@@ -265,6 +266,7 @@ void z8_p0_grid_render_into_buf(const Z8FaceVault *vault,
     gv->c0.active_person_mask = mask;
     gv->c0.vault_gen_seen     = vgen1;
 }
+#endif /* !Z8_UI_LVGL */
 
 int z8_p0_grid_handle_keys(int               in_any_lv,
                            const uint8_t    *raw_body,

@@ -384,8 +384,6 @@ def required_paths_for_plan(plan: dict) -> list[Path]:
         r / 'modules/face-priority/ui/p0_ui_labels.h',
         r / 'modules/face-priority/ui/p0_face_grid.h',
         r / 'modules/face-priority/ui/p0_face_grid.c',
-        r / 'modules/face-priority/ui/z8_face_lvgl_bridge.h',
-        r / 'modules/face-priority/ui/z8_face_lvgl_bridge.c',
         r / 'modules/face-priority/ui/p0_strict_enroll.h',
         r / 'modules/face-priority/ui/p0_strict_enroll.c',
         r / 'modules/face-priority/ui/p0_enroll_plan.h',
@@ -510,6 +508,13 @@ def validate_z8ui_checkout(z8ui_dir: Path | None) -> list[str]:
 def check_paths_for_plan(plan: dict, *, with_z8ui_repo: Path | None = None) -> list[str]:
     missing = [str(p.relative_to(REPO_ROOT)) for p in required_paths_for_plan(plan) if not p.is_file()]
     if plan.get('ui_backend') == 'lvgl':
+        for extra in (
+            REPO_ROOT / 'core/ui/z8_face_lvgl_adapter.c',
+            REPO_ROOT / 'modules/face-priority/ui/z8_face_lvgl_bridge.h',
+            REPO_ROOT / 'modules/face-priority/ui/z8_face_lvgl_bridge.c',
+        ):
+            if not extra.is_file():
+                missing.append(str(extra))
         missing.extend(validate_z8ui_checkout(with_z8ui_repo))
     return missing
 
@@ -1232,7 +1237,11 @@ def run_build(
     # so it can import z8_pbface_* / z8_p0_direct_* directly; Stage 0 links z8_display_lib
     # against 5 deterministic placeholder addresses inside 0x40196000..0x40196014, which
     # Stage 1 relocates to the exact linked pb_output_* targets.
-    display_flags = ['-DZ8_UI_DIRECT_PAINT=1'] if ui_direct_paint else []
+    use_z8ui_lvgl = (plan.get('ui_backend') == 'lvgl')
+    display_flags = (
+        (['-DZ8_UI_DIRECT_PAINT=1'] if ui_direct_paint else [])
+        + (['-DZ8_UI_LVGL=1'] if use_z8ui_lvgl else [])
+    )
     common_cflags = [
         *display_flags,
         '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-Oz', '-ffreestanding', '-fno-builtin',
@@ -1735,7 +1744,10 @@ SECTIONS {
     uxgrid_objs = [obj / 'v71nf_uxgrid_z8_face_inspector.c.o']
     cc_pool.add([live_clang, *ext_flags, '-c', str(fp_ui / 'z8_face_inspector.c'), '-o', str(uxgrid_objs[0])], uxgrid_objs[0])
     p0ux_objs: list[Path] = []
-    for rel in ('p0_face_grid.c', 'p0_strict_enroll.c', 'p0_enroll_plan.c', 'z8_p0_ux_bridge.c', 'z8_face_lvgl_bridge.c'):
+    p0ux_rel = ['p0_face_grid.c', 'p0_strict_enroll.c', 'p0_enroll_plan.c', 'z8_p0_ux_bridge.c']
+    if use_z8ui_lvgl:
+        p0ux_rel.append('z8_face_lvgl_bridge.c')
+    for rel in p0ux_rel:
         o = obj / f'v71nf_p0ux_{rel}.o'
         p0ux_objs.append(o)
         cc_pool.add([live_clang, *ext_flags, '-c', str(fp_ui / rel), '-o', str(o)], o)
@@ -2388,6 +2400,15 @@ SECTIONS {{
         exports_s1.update({'z8_bird_hits', 'z8_bird_window', 'z8_bird_lens'})
     if ui_direct_paint:
         exports_s1.add('z8ui_checked')
+    if use_z8ui_lvgl:
+        # Stage 1 helpers imported by z8ui_lvgl.elf (z8_face_lvgl_adapter.c)
+        exports_s1.update({
+            'z8_enroll_hud_title_utf8',
+            'z8_enroll_hud_coach_utf8',
+            'p0_core_thumb',
+            'z8_face_vault_ctrl',
+            'z8_enroll_shared_ctrl',
+        })
     defined_g = {
         r.split()[-1]
         for r in subprocess.check_output(['llvm-nm', '--defined-only', '-g', *map(str, all_s1_objs)], text=True).splitlines()

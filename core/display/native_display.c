@@ -550,6 +550,7 @@ static uint32_t draw_painter(FxNativeDisplay *disp)
     if (rc == FX_OK) {
         ++disp->callbacks;
     }
+    disp->paint_stage = PAINT_IDLE;
     return rc == FX_OK;
 }
 #endif

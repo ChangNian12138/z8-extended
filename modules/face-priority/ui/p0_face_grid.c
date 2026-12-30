@@ -20,6 +20,7 @@
  * 1. Pure-Integer RGBA8888 Primitives (600x380 Canvas, Nikon Charcoal/Yellow)
  * ============================================================================ */
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 static inline void grid_set_px(uint8_t *rgba, int32_t x, int32_t y,
                                uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     if (x < 0 || y < 0 || x >= (int32_t)P0_GRID_W || y >= (int32_t)P0_GRID_H) return;
@@ -192,6 +193,7 @@ static void grid_draw_text(uint8_t *rgba, int32_t x, int32_t y, int32_t max_x,
                            uint8_t r, uint8_t g, uint8_t b) {
     z8_font20_draw_utf8_buf(rgba, P0_GRID_W, P0_GRID_H, x, y, max_x, s, track, r, g, b);
 }
+#endif /* !Z8_UI_LVGL */
 
 const uint16_t *p0_core_thumb(const Z8FaceVault *vault, uint32_t pslot) {
     if (!vault || vault->hdr.magic != Z8_FACE_VAULT_MAGIC || pslot >= Z8_FACE_VAULT_PERSONS) {
@@ -580,6 +582,7 @@ static P0_UX_FONT_SEC void grid_draw_keycap(uint8_t *rgba, uint32_t w, uint32_t 
     }
 }
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 /* Stock Nikon Z8 Playback Page 0x5CA translucent "是否删除?" confirmation modal:
  *   - Centered 420x166 box, 80% translucent black (#000000CC) over underlying canvas
  *   - 2px solid medium-gray border (#787878)
@@ -676,6 +679,8 @@ P0_UX_FONT_SEC void p0_draw_delete_confirm_overlay(uint8_t *rgba, uint32_t w, ui
                      P0_F20_DEL_CONFIRM_YES, g_size, lg, lg, lg);
 }
 
+#endif /* !Z8_UI_LVGL */
+
 /* Space-separated key / action pairs. Right align to the safe area.
  * Key tokens OK / DISP / DEL / MENU render genuine stock Nikon Z8 pill icons. */
 P0_UX_FONT_SEC void p0_key_strip(uint8_t *rgba, uint32_t w, uint32_t h, int y, const char *labels) {
@@ -723,6 +728,7 @@ P0_UX_FONT_SEC void p0_key_strip(uint8_t *rgba, uint32_t w, uint32_t h, int y, c
     }
 }
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 static void grid_render_tile(uint8_t *rgba, const Z8FaceVault *vault,
                              const P0GridPersonSlot *ps, uint32_t slot, int is_sel, int add) {
     const int tw=138, th=134, tx=12+(int)(slot&3u)*146, ty=54+(int)(slot>>2)*143;
@@ -901,3 +907,4 @@ void p0_face_grid_render_rgba(const P0FaceGridState  *st,
         p0_draw_delete_confirm_overlay(rgba_out, (uint32_t)W, (uint32_t)H);
     }
 }
+#endif /* !Z8_UI_LVGL */

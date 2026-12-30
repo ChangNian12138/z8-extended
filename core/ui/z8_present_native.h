@@ -28,6 +28,8 @@ typedef struct {
     ZpPaintTarget target;
     uint32_t delay_ms;
     uint8_t busy;
+    uint8_t defer_present;
+    uint8_t defer_armed;
 #endif
 } ZpNative;
 

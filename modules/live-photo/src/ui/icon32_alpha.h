@@ -234,7 +234,7 @@ restore:
 static inline uint32_t icon32_paint(FxNativeDisplay *d,const FxNativeDisplayProfile *p,int erase,uintptr_t *last_backing) {
     return icon32_paint_scene(d,p,erase,last_backing,d->scene);
 }
-#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(V71R7_HOST_TEST)
+#if defined(Z8_UI_LVGL) && Z8_UI_LVGL && !defined(V71R7_HOST_TEST)
 extern uint32_t z8_face_lvgl_paint_locked(int32_t vx,int32_t vy,int32_t vw,int32_t vh,
                                           int32_t surf_h,uint8_t clear_transp);
 extern void z8_face_lvgl_release_locked(void);
