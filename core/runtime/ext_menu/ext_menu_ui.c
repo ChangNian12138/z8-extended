@@ -782,9 +782,25 @@ static void ext_z8ui_show_notice(ExtUiCtx *u, uint32_t lang) {
 }
 
 EXT_Z8UI_SEC_AUX
+static void ext_z8ui_mirror_focus(ExtUiCtx *u, const ExtZ8UiEntryTable *tbl) {
+    if (!u || !u->z8ui_host || !tbl || !tbl->host_get_focus) return;
+    if (tbl->host_is_defer_pending && tbl->host_is_defer_pending(u->z8ui_host)) return;
+    uint32_t f = tbl->host_get_focus(u->z8ui_host);
+    u->z8ui_last_focus = f;
+    ext_z8ui_set_focus_mem(u, f);
+    if (u->page && f < EXT_CHILD_ROWS) {
+        st_u16(u->page + 0x32u, (uint16_t)f);
+        st_u16(u->page + 0x58u, 0u);
+    }
+}
+
+EXT_Z8UI_SEC_AUX
 static void ext_z8ui_close(ExtUiCtx *u) {
     if (!u) return;
     const ExtZ8UiEntryTable *tbl = ext_z8ui_table();
+    if (u->z8ui_active && u->z8ui_host && tbl) {
+        ext_z8ui_mirror_focus(u, tbl);
+    }
     if (u->page && u->z8ui_content_hidden) {
         ext_z8ui_set_native_content_vis(u->page, 1u);
     }
@@ -793,18 +809,6 @@ static void ext_z8ui_close(ExtUiCtx *u) {
     if (u->z8ui_host && tbl) (void)tbl->host_close(u->z8ui_host);
     u->z8ui_last_focus = UINT32_MAX;
     u->z8ui_last_hash = 0u;
-}
-
-EXT_Z8UI_SEC_AUX
-static void ext_z8ui_mirror_focus(ExtUiCtx *u, const ExtZ8UiEntryTable *tbl) {
-    if (!u || !u->z8ui_host || !tbl || !tbl->host_get_focus) return;
-    uint32_t f = tbl->host_get_focus(u->z8ui_host);
-    u->z8ui_last_focus = f;
-    ext_z8ui_set_focus_mem(u, f);
-    if (u->page && f < EXT_CHILD_ROWS) {
-        st_u16(u->page + 0x32u, (uint16_t)f);
-        st_u16(u->page + 0x58u, 0u);
-    }
 }
 
 EXT_Z8UI_SEC_AUX
@@ -1820,14 +1824,12 @@ int ext_menu_entry(void *page) {
         u->reset_done = 0u;
         u->language = UINT32_MAX;
 #if EXT_USE_Z8UI
-        uint8_t saved_root_focus = u->z8ui_focus_mem[VIEW_ROOT];
+        /* Preserve focus memory across all menu levels (root, submenus, sub-submenus,
+         * and per-module VIEW_FEATURE pages) when exiting and re-entering Page 0x5D5. */
         u->z8ui_active = 0u;
         u->z8ui_content_hidden = 0u;
         u->z8ui_settle_ticks = 0u;
         u->widgets_leased = 0u;
-        memset(u->z8ui_focus_mem, 0, sizeof(u->z8ui_focus_mem));
-        memset(u->z8ui_feat_focus_mem, 0, sizeof(u->z8ui_feat_focus_mem));
-        u->z8ui_focus_mem[VIEW_ROOT] = saved_root_focus;
 #else
         widgets_lease(u, 1);
 #endif
@@ -1941,6 +1943,11 @@ void ext_menu_timer(void) {
 }
 
 static void leave_subview(ExtUiCtx *u) {
+#if EXT_USE_Z8UI
+    if (u->z8ui_active) {
+        ext_z8ui_mirror_focus(u, ext_z8ui_table());
+    }
+#endif
     if (u->bound == 1u) u->bound = 2u;
     u->reset_armed = 0u;
     u->reset_done = 0u;
@@ -2098,6 +2105,11 @@ ENROLL_WIRE_SECTION __attribute__((unused)) static int ext_try_start_face_enroll
 }
 
 static void open_view(ExtUiCtx *u, uint32_t view) {
+#if EXT_USE_Z8UI
+    if (u->z8ui_active) {
+        ext_z8ui_mirror_focus(u, ext_z8ui_table());
+    }
+#endif
     if (u->view == VIEW_ROOT) {
         u->root_row = (uint16_t)ld_u16(u->page + 0x32u);
         u->root_scroll = (uint16_t)ld_u16(u->page + 0x58u);
@@ -2105,13 +2117,6 @@ static void open_view(ExtUiCtx *u, uint32_t view) {
         ROM_VIEW_RECT(ROM_VIEW_ID(2u), u->root_view);
     }
     u->view = view;
-#if EXT_USE_Z8UI
-    if (view == VIEW_FEATURE) {
-        if (u->feature < EXT_Z8UI_MAX_FEATURES) u->z8ui_feat_focus_mem[u->feature] = 0u;
-    } else if (view < Z8UI_VIEW_COUNT) {
-        u->z8ui_focus_mem[view] = 0u;
-    }
-#endif
     u->reset_armed = 0u;
     u->reset_done = 0u;
     u->face_del_armed = 0u;

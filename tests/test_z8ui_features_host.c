@@ -115,6 +115,10 @@ static uint32_t mock_host_sync_state(void *h, uint32_t v, uint32_t l, uint32_t f
     return 0u;
 }
 static uint32_t mock_host_close(void *h) { (void)h; return 0u; }
+static uint32_t g_mock_focus = 0u;
+static int g_mock_defer_pending = 0;
+static uint32_t mock_host_get_focus(const void *h) { (void)h; return g_mock_focus; }
+static int mock_host_is_defer_pending(const void *h) { (void)h; return g_mock_defer_pending; }
 
 const ExtZ8UiEntryTable z8ui_entry_table = {
     .magic = EXT_Z8UI_ENTRY_MAGIC,
@@ -124,6 +128,8 @@ const ExtZ8UiEntryTable z8ui_entry_table = {
     .host_open = mock_host_open,
     .host_sync_state = mock_host_sync_state,
     .host_close = mock_host_close,
+    .host_get_focus = mock_host_get_focus,
+    .host_is_defer_pending = mock_host_is_defer_pending,
     .utf16_to_utf8 = host_utf16_to_utf8,
 };
 
@@ -256,11 +262,41 @@ int main(void) {
     assert(ext_z8ui_build_model(&u, &m) == 0);
     assert(strcmp(m.rows[9].value, "Custom") == 0);
 
-    /* 4. Per-feature focus memory isolation */
+    /* 4. All-level menu focus memory (root + submenus + sub-submenus + per-feature)
+     *    must persist across subpage navigation and across defer_pending open/close. */
+    u.view = VIEW_ROOT;        ext_z8ui_set_focus_mem(&u, 7u);
+    u.view = VIEW_AF_OPT;      ext_z8ui_set_focus_mem(&u, 4u);
+    u.view = VIEW_AF_MORE;     ext_z8ui_set_focus_mem(&u, 2u);
+    u.view = VIEW_FACEPRIO;    ext_z8ui_set_focus_mem(&u, 3u);
+    u.view = VIEW_FACE_LIST;   ext_z8ui_set_focus_mem(&u, 1u);
+    u.view = VIEW_FACE_DETAIL; ext_z8ui_set_focus_mem(&u, 5u);
     u.view = VIEW_FEATURE; u.feature = 0u; ext_z8ui_set_focus_mem(&u, 2u);
     u.view = VIEW_FEATURE; u.feature = 1u; ext_z8ui_set_focus_mem(&u, 1u);
+
+    /* Guard: defer_pending must NOT clobber saved focus with uninitialized 0 */
+    u.view = VIEW_ROOT;
+    u.z8ui_host = (void *)&u;
+    g_mock_focus = 0u;
+    g_mock_defer_pending = 1;
+    ext_z8ui_mirror_focus(&u, &z8ui_entry_table);
+    assert(ext_z8ui_get_focus_mem(&u) == 7u);
+
+    /* Closing from a deep submenu captures its live focus without wiping other levels */
+    u.view = VIEW_AF_MORE;
+    u.z8ui_active = 1u;
+    g_mock_defer_pending = 0;
+    g_mock_focus = 3u;
+    ext_z8ui_close(&u);
+    assert(u.z8ui_active == 0u);
+    assert(ext_z8ui_get_focus_mem(&u) == 3u);
+    u.view = VIEW_ROOT;        assert(ext_z8ui_get_focus_mem(&u) == 7u);
+    u.view = VIEW_AF_OPT;      assert(ext_z8ui_get_focus_mem(&u) == 4u);
+    u.view = VIEW_FACEPRIO;    assert(ext_z8ui_get_focus_mem(&u) == 3u);
+    u.view = VIEW_FACE_LIST;   assert(ext_z8ui_get_focus_mem(&u) == 1u);
+    u.view = VIEW_FACE_DETAIL; assert(ext_z8ui_get_focus_mem(&u) == 5u);
     u.view = VIEW_FEATURE; u.feature = 0u; assert(ext_z8ui_get_focus_mem(&u) == 2u);
     u.view = VIEW_FEATURE; u.feature = 1u; assert(ext_z8ui_get_focus_mem(&u) == 1u);
+    u.z8ui_host = NULL;
 
     /* 5. Out-of-range VIEW_FEATURE (cnt==1 Back only) produces 0 rows instead of phantom row */
     u.view = VIEW_FEATURE;
