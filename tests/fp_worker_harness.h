@@ -771,7 +771,6 @@ static void hw463_reset(uint32_t lv_w, uint32_t lv_h) {
     g_hw.fp_state.reserved[Z8_FP_RES_ACTIVE_PRIO_RANK]  = 255u;
 
     g_hw.fp_state.l0_tap.seq       = 2u;
-    g_hw.fp_state.l0_tap.route     = 0u;
     g_hw.fp_state.l0_tap.y_raw     = (uint64_t)(uintptr_t)g_hw.raw_y;
     g_hw.fp_state.l0_tap.uv_raw    = (uint64_t)(uintptr_t)g_hw.raw_uv;
     g_hw.fp_state.l0_tap.width     = (uint16_t)lv_w;

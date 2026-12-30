@@ -458,20 +458,16 @@ _Static_assert(offsetof(z8_nf_ctrl_view_t, reserved) == 0x64u, "reserved +0x64")
  * 4. Runtime State & Telemetry Block (256 B @ 0x0A1171B900, readable via USB!)
  * ============================================================================ */
 
-/*
- * Lock-free Layer 0 NV12 frame descriptor written in ~20 ns at 0x40E9A540
- * using seqlock discipline (seq odd = writing, seq even = committed).
- */
 typedef struct z8_l0_tap_slot {
-    uint32_t seq;              /* +0x00: even when stable, odd while writer updates */
-    uint32_t route;            /* +0x04: 0=LCD (1024x682), 3=EVF (1280x852)         */
-    uint64_t y_raw;            /* +0x08: uncached DMA Y plane VA                    */
-    uint64_t uv_raw;           /* +0x10: uncached DMA UV plane VA (y_raw+0x12C000)  */
-    uint16_t width;            /* +0x18: active width (1024 or 1280)                */
-    uint16_t height;           /* +0x1A: active height (682 or 852)                 */
-    uint16_t y_stride;         /* +0x1C: bytes per Y row                            */
-    uint16_t uv_stride;        /* +0x1E: bytes per UV row                           */
+    uint32_t seq;
+    uint32_t completed_ms;
+    uint64_t y_raw;
+    uint64_t uv_raw;
+    uint16_t width, height;
+    uint16_t y_stride, uv_stride;
 } z8_l0_tap_slot_t;
+
+static inline uint32_t z8_l0_tap_seq_of(uint32_t picture_number) { return picture_number * 2u; }
 
 _Static_assert(sizeof(z8_l0_tap_slot_t) == 32u, "z8_l0_tap_slot_t must be 32 B");
 

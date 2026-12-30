@@ -1,0 +1,88 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+
+#ifndef BIRD_CAMERA_H
+#define BIRD_CAMERA_H
+
+#include <stdint.h>
+
+typedef uint64_t (*stock_call)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+#define STOCK(at, ...) STOCK_OF(at, __VA_ARGS__, 0, 0, 0, 0, 0, 0, 0)
+#define STOCK_OF(at, a, b, c, d, e, f, g, h, ...) ((stock_call)(uintptr_t)(at))(a, b, c, d, e, f, g, h)
+#define OTHERS uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f, uintptr_t g, uintptr_t h
+
+static inline int byte(uintptr_t at) { return *(const volatile uint8_t *)at; }
+static inline int half(uintptr_t at) { return *(const volatile int16_t *)at; }
+static inline int32_t word(uintptr_t at) { return *(const volatile int32_t *)at; }
+static inline int64_t wide(uintptr_t at) { return *(const volatile int64_t *)at; }
+static inline void put_byte(uintptr_t at, int v) { *(volatile uint8_t *)at = (uint8_t)v; }
+static inline void put_half(uintptr_t at, int v) { *(volatile uint16_t *)at = (uint16_t)v; }
+static inline void put_word(uintptr_t at, int32_t v) { *(volatile int32_t *)at = v; }
+static inline int in_dram(uintptr_t at) { return (at >= 0xA00000000u && at < 0xA80000000u) || (at >= 0xE00000000u && at < 0xE80000000u); }
+
+#define CAMERA_TAKES_HITS 0x40FEEDF4u
+#define CAMERA_WINDOW 0x410B4ECCu
+#define WINDOW_FIELD_W 0xA047CE260u
+#define WINDOW_FIELD_H 0xA047CE268u
+#define LENS_TABLE 0x40DB2A1Cu
+#define LENS_STEPS_OF 0x40DB76B0u
+#define FOCUS_CELLS 0x40E20E70u
+#define CAMERA_CHOOSES_CELLS 0x40E1D6A0u
+#define LENS_PLACE 0x40DB7D28u
+#define CAMERA_LEADS_LENS 0x40E0F660u
+#define CAMERA_TICKS 0x40DB3F5Cu
+#define LENS_NEWEST 0x4117A320u
+#define LENS_RECORD_OF 0x4117A4E0u
+#define LENS_STATES 0xA037DBF50u
+#define TOKENS 0x41F87A44u
+#define TOKEN_CURVES 0x41F87A74u
+#define PICTURES_KIND 0x410439ACu
+#define TRY_LOCK 0x40D2C698u
+#define LET_GO 0x40D2C660u
+#define SHUTTER_BULB 0xA03D7C760u
+#define MAPS_AT ((const uintptr_t *)(uintptr_t)0xA037D9710u)
+#define DRAM 0xA00000000u
+#define SHUTTER_SPEED 0xA03D7C710u
+enum { EXPOSES_BY_TIME = 2, EXPOSES_BY_BULB = 3 };
+static inline int open_by_hand(void) { return word(SHUTTER_BULB) == EXPOSES_BY_TIME || word(SHUTTER_BULB) == EXPOSES_BY_BULB; }
+#define LIVE_VIEW_HZ 0xA038FBC8Cu
+#define PICTURES_LOCK 0xA03B6B53Cu
+#define PICTURES_POOL 0xA03B6B538u
+#define SECOND_STATE 0xA02E7FA64u
+#define CACHED_WINDOW 0x400000000u
+
+enum { EXAMINER_PRIORITY = 38, LOCK_PRIORITY = 15 };
+
+struct task { uint32_t attributes, reserved; uintptr_t context, entry; uint32_t priority, reserved2; uint64_t stack_bytes; uintptr_t stack; uint32_t processor, affinity; };
+_Static_assert(sizeof(struct task) == 56u && __builtin_offsetof(struct task, processor) == 48u, "task record of C 3.11");
+
+static inline int start_task(void (*entry)(void *), uint32_t priority, uint32_t processor, uintptr_t stack, uint32_t bytes)
+{
+    const struct task q = { .entry = (uintptr_t)entry, .priority = priority, .stack_bytes = bytes, .stack = stack, .processor = processor, .affinity = 1u << (processor - 1u) };
+    const int32_t id = (int32_t)STOCK(0x40185064u, (uintptr_t)&q);
+
+    return id > 0 && !(int32_t)STOCK(0x401855E0u, (uintptr_t)id) ? id : 0;
+}
+
+static inline void sleep_task(uint32_t ms) { (void)STOCK(0x40186F14u, ms); }
+static inline void wake_task(int32_t id) { (void)STOCK(0x401870A0u, (uintptr_t)id); }
+static inline void set_priority(uint32_t priority) { (void)STOCK(0x401861B0u, 0, priority); }
+
+static inline uintptr_t from_heap(uint32_t bytes)
+{
+    const uintptr_t raw = (uintptr_t)STOCK(0x40D2C408u, bytes + 64u, 0);
+
+    return raw ? (raw + 63u) & ~(uintptr_t)63u : 0;
+}
+
+static inline uintptr_t cached(uintptr_t at) { return (uintptr_t)STOCK(0x41186718u, at); }
+
+static inline void flush(uintptr_t at, uint32_t bytes)
+{
+    for (uint32_t n; bytes; at += n, bytes -= n) {
+        n = bytes > 0x80000u ? 0x80000u : bytes;
+        (void)STOCK(0x40D2B9C8u, at, n);
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+#endif

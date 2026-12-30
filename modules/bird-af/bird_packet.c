@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-/* Birds: when the module is on, and the subject that the camera shows and focuses on.  Whole numbers only. */
+
 #include "z8_bird_af.h"
 #include "bird_link.h"
 #include "z8_faceprio_abi.h"
@@ -9,14 +9,7 @@ int z8_bird_af_on(void)
 {
     const volatile Z8NfControlState *c = z8_nf_ctrl();
 
-#ifdef Z8_BIRD_AF_HOST_TEST
-    return c->magic == Z8_NF_CTRL_MAGIC && !c->safe_bypass
-        && !__atomic_load_n(&bird_anchor()->off_flag, __ATOMIC_ACQUIRE);
-#else
-    return c->magic == Z8_NF_CTRL_MAGIC && !c->safe_bypass && !*(const volatile uint32_t *)Z8_NF_STANDBY_QUIESCE_VA
-        && !*(const volatile uint32_t *)Z8_DRAM_PHOTO_VIDEO_SW_VA && (*(const volatile uint32_t *)Z8_DRAM_PHOTO_SUBJ_DETECT_VA & 15u) == BIRD_SUBJECT
-        && !__atomic_load_n(&bird_anchor()->off_flag, __ATOMIC_ACQUIRE);
-#endif
+    return c->magic == Z8_NF_CTRL_MAGIC && !c->safe_bypass && bird_is_subject() && !__atomic_load_n(&bird_anchor()->off_flag, __ATOMIC_ACQUIRE);
 }
 
 void z8_bird_af_set(int on)
@@ -24,17 +17,15 @@ void z8_bird_af_set(int on)
     __atomic_store_n(&bird_anchor()->off_flag, on ? 0u : 1u, __ATOMIC_RELEASE);
 }
 
-/* The stock firmware makes its own subject out of the parts that bird_hits hands it, some looks late.  Here it gets the places of now. */
 int z8_bird_af_packet(z8_af_subject_packet_t *pkt)
 {
-    static const uint8_t at[BIRD_PARTS] = { offsetof(z8_af_subject_entry_t, head), offsetof(z8_af_subject_entry_t, face), offsetof(z8_af_subject_entry_t, eye_right), offsetof(z8_af_subject_entry_t, eye_left) };          /* an animal has its body where people have the head */
-    struct bird_memory *m = bird_mem();
+    static const uint8_t at[BIRD_PARTS] = { offsetof(z8_af_subject_entry_t, head), offsetof(z8_af_subject_entry_t, face), offsetof(z8_af_subject_entry_t, eye_right), offsetof(z8_af_subject_entry_t, eye_left) };
+    const struct bird_memory *m = bird_mem();
+    const struct bird_frame frame = { pkt->roi_w, pkt->roi_h };
     struct bird_target t;
     z8_af_subject_entry_t *e = pkt->entries;
-    int fw = (int)pkt->roi_w, fh = (int)pkt->roi_h;
 
-    if (!m || !bird_runs_m(m) || !bird_dim_ok(fw, fh) || !bird_get(&t, &m->target, sizeof t) ||
-        t.fw != fw || t.fh != fh || !bird_state_current(m, t.area, fw, fh))
+    if (!bird_runs(m) || !bird_get(&t, &m->target, sizeof t) || !bird_same_frame(t.frame, frame) || !bird_of_now(m, &t))
         return 0;
     pkt->entry_count = t.shown != 0;
     if (!t.shown)
@@ -47,17 +38,15 @@ int z8_bird_af_packet(z8_af_subject_packet_t *pkt)
     e->eye_left.detect_status = e->eye_right.detect_status = e->face.detect_status = e->head.detect_status = e->body_alt.detect_status = e->body.detect_status = 8u;
     for (int i = 0; i < BIRD_PARTS; i++) {
         z8_af_subject_part_t *p = (z8_af_subject_part_t *)((uint8_t *)e + at[i]);
-        int cx, cy, pw, ph;
+        const struct bird_side x = bird_fits(t.part[i].x - bird_left(frame), t.part[i].w, frame.w), y = bird_fits(t.part[i].y - bird_top(frame), t.part[i].h, frame.h);
 
         if (!t.part[i].on)
             continue;
-        bird_fit_axis(t.part[i].x, t.part[i].w, fw, &cx, &pw);
-        bird_fit_axis(t.part[i].y, t.part[i].h, fh, &cy, &ph);
         p->detect_status = 1u;
-        p->cx = (int16_t)cx;
-        p->cy = (int16_t)cy;
-        p->w = (int16_t)pw;
-        p->h = (int16_t)ph;
+        p->cx = (int16_t)x.at;
+        p->cy = (int16_t)y.at;
+        p->w = (int16_t)x.wide;
+        p->h = (int16_t)y.wide;
         p->conf = t.part[i].score;
     }
     return 1;

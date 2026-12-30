@@ -43,7 +43,7 @@ class SpafAdapterTests(unittest.TestCase):
         self.assertTrue(plan['usb_diag_enabled'])
         names = {b['name'] for b in plan['banks']}
         self.assertIn('spaf_core', names)
-        self.assertIn('bird_af', names)
+        self.assertIn('bird-af', plan['enabled_modules'])
 
         plain = build_plan(profile='full')
         self.assertFalse(plain['compat_spaf_enabled'])

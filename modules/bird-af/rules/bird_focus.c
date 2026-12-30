@@ -1,535 +1,576 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-/* Where the frame stands, there the lens focuses: the distance of the bird at the middle of the part that the frame shows, from the phase cells, and its way over time.  One cell scatters by 0.07 mm in daylight and 0.4 mm in the dark, a sharp picture at f/5.6 needs 0.075 mm: no cell decides alone. */
+
 #include "bird_inside.h"
+#include "bird_vector.h"
 
-enum { CELL_W = 256, CELL_H = 288, LEFT = (8256 - CELLS_X * CELL_W) / 2, ABOVE = (5504 - CELLS_Y * CELL_H) / 2 };          /* px of the sensor */
-#define WIDE (CELL_W * PX)                /* um */
-#define HIGH (CELL_H * PX)
+enum { STRIP_H = CELL_H / STRIPS, LEFT = (SENSOR_W - CELLS_X * CELL_W) / 2, ABOVE = (SENSOR_H - CELLS_Y * CELL_H) / 2 };
+#define CELL_WIDE (CELL_W * PX)
+#define CELL_HIGH (CELL_H * PX)
+#define FLAT (STRIP_H * PX)
 
-struct layer { double in, out, d; };
-#define SHARE(age) ((age) ? (age) > 1 ? OLD * OLD : OLD : 1)          /* what a picture counts against those after it */
-enum { OTHER, OPEN, SEEN, BIRD_CELL };          /* what a cell belongs to */
+#define SHARE(age) ((age) ? (age) > 1 ? OLD * OLD : OLD : 1)
+#define NO_MORE 1e30
+#define EACH_ROW 0x0001010101010101ul
+#define PLACE 512
+#define NO_CELL 4
 
-/* The map of the last picture, or of an older one. */
 static struct bird_map *past(struct bird_focus *f, int age) { return f->map + (f->k - 1 - age + POOLED) % POOLED; }
 
 static double nine(double v) { return (double)(long)(v * 1e9 + .5) / 1e9; }
 static int usable(int d) { return d < 1 << 30 && d > -(1 << 30); }
+static int parted(const struct bird_near *q) { return q->part < 1; }
+static int has_read(const struct bird_map *m, int i) { return m->at.rank[i] < 2 && usable(m->at.d[i]); }
 
-static struct bird_box on_sensor(struct bird_box b) { return (struct bird_box){ b.x0 * 8256, b.y0 * 5504, b.x1 * 8256, b.y1 * 5504 }; }
+static struct bird_box on_sensor(struct bird_box b) { return (struct bird_box){ b.x0 * SENSOR_W, b.y0 * SENSOR_H, b.x1 * SENSOR_W, b.y1 * SENSOR_H }; }
 
-/*
- * The part of a cell, or of what is smaller, that lies between two borders.
- * The smallest helpers of the reading are inlined by hand: at -Oz it leaves them as calls, once for every cell.
- */
-static inline __attribute__((always_inline)) double part(double a, double n, double low, double high)
-{
-    return max2(min2(a + n, high) - max2(a, low), 0) / min2(n, max2(high - low, 1));
-}
+static double left(const struct bird_cells *at, int x) { return LEFT + at->first * CELL_W + x * at->step; }
+static double above(const struct bird_cells *at, int y) { return ABOVE + (y * STRIPS + at->strip) * STRIP_H; }
+static struct bird_point cell_at(const struct bird_map *m, int i) { return (struct bird_point){ left(&m->at, i % CELLS_X), above(&m->at, i / CELLS_X) }; }
 
-static inline __attribute__((always_inline)) int touch(double a, double n, double low, double high) { return min2(a + n, high) > max2(a, low); }
+static double part(double a, double n, double low, double high) { return max2(min2(a + n, high) - max2(a, low), 0) / min2(n, max2(high - low, 1)); }
+static int touch(double a, double n, double low, double high) { return min2(a + n, high) > max2(a, low); }
 
-static inline __attribute__((always_inline)) struct bird_point corner(int i) { return (struct bird_point){ LEFT + CELL_W * (i % CELLS_X), ABOVE + CELL_H * (i / CELLS_X) }; }
-
-/* The share of a cell that lies in the box b, of which `of` counts. */
-static inline __attribute__((always_inline)) double share_of(struct bird_point p, struct bird_box b, double of)
+static struct bird_box shrunk(struct bird_box b)
 {
     const struct bird_point a = mid(b);
-    const double w = (b.x1 - b.x0) / 2 * of, h = (b.y1 - b.y0) / 2 * of;
+    const double w = (b.x1 - b.x0) / 2 * SHRINK, h = (b.y1 - b.y0) / 2 * SHRINK;
 
-    return part(p.y, CELL_H, a.y - h, a.y + h) * part(p.x, CELL_W, a.x - w, a.x + w);
+    return (struct bird_box){ a.x - w, a.y - h, a.x + w, a.y + h };
 }
 
-/* Cell i touches the box, or lies within so many cells of it. */
-static inline __attribute__((always_inline)) int touches(int i, struct bird_box b, double ring)
-{
-    const struct bird_point p = corner(i);
+static double share_of(struct bird_point p, struct bird_box b) { return part(p.y, STRIP_H, b.y0, b.y1) * part(p.x, CELL_W, b.x0, b.x1); }
+static double covered(const struct bird_map *m, struct bird_point p) { return max2(share_of(p, m->inner), m->small * share_of(p, m->aim)); }
 
-    return touch(p.y, CELL_H, b.y0 - ring * CELL_H, b.y1 + ring * CELL_H) && touch(p.x, CELL_W, b.x0 - ring * CELL_W, b.x1 + ring * CELL_W);
+static int cell(double v, int n) { return (int)clip(v, 0, n - 1); }
+
+static struct bird_span span(const struct bird_cells *at, struct bird_box b, double wide, double high)
+{
+    return (struct bird_span){ cell((b.x0 - wide - CELL_W - left(at, 0)) / at->step, CELLS_X), cell((b.y0 - high - STRIP_H - above(at, 0)) / CELL_H, CELLS_Y),
+                               cell((b.x1 + wide - left(at, 0)) / at->step, CELLS_X), cell((b.y1 + high - above(at, 0)) / CELL_H, CELLS_Y) };
 }
 
-/* Whether cell i says anything: its rank is 0 or 1, as the stock firmware wants it.  All of them count alike.  The scatter is measured on them together, and to weigh the better ones more would gain a twentieth. */
-static inline __attribute__((always_inline)) int has_read(const struct bird_map *m, int i) { return m->rank[i] < 2 && usable(m->d[i]); }
-/* It does, and lies on the bird or beside it. */
-static inline __attribute__((always_inline)) int counts(const struct bird_map *m, int i) { return has_read(m, i) && touches(i, m->b, RING); }
-
-/*
- * The share of cell i that lies on the bird.  What lies on the part that decides
- * does, also at the edge of its box, as far as the head there fills a cell: one
- * that holds a small head and the sky beside it reads the sky.
- */
-static double covered(const struct bird_map *m, int i)
+struct bird_span bird_near(const struct bird_cells *at, const struct bird_box *body, const struct bird_box *aim)
 {
-    const double head = 2 * ROUND * max2(m->b.x1 - m->b.x0, m->b.y1 - m->b.y0), w = max2(m->aim.x1 - m->aim.x0, head) / CELL_W, h = max2(m->aim.y1 - m->aim.y0, head) / CELL_H;
+    const struct bird_box b = on_sensor(*body), a = on_sensor(*aim);
 
-    return max2(share_of(corner(i), m->b, SHRINK), min2(w, 1) * min2(h, 1) * share_of(corner(i), m->aim, 1));
+    return span(at, (struct bird_box){ min2(b.x0, a.x0), min2(b.y0, a.y0), max2(b.x1, a.x1), max2(b.y1, a.y1) }, RING * CELL_W + 1, RING * CELL_H + 1);
 }
 
-/* The column, or row, of the grid that a place on the sensor is in, counted from its edge: -1 to their number, however far off the place is. */
-static int cell_line(double at, int from, int wide, int most)
+static void sort(struct bird_focus *f, struct bird_map *m)
 {
-    double line = (at - from) / wide;
+    const int n = m->n;
+    long *key = f->key;
 
-    if (line < -1)
-        line = -1;
-    else if (line > most)
-        line = most;
-    return (int)line;
-}
-
-/*
- * The cells that can touch the box b, or lie within so many cells of it: the columns x0 to x1 and the rows y0
- * to y1.  A cell outside them is one that touches for certain not, and of those inside each one is asked.
- * x0 > x1: there can be none.  A cell is a whole number of pixels wide and begins at a whole number, so the
- * place of the box in cells, cut to a whole number and one cell beyond on either side, leaves none out.
- * A side that is not a number touches wherever touch() says it does: every column and row is given then.
- */
-static void cell_span(struct bird_box b, double ring, int *x0, int *x1, int *y0, int *y1)
-{
-    const double lx = b.x0 - ring * CELL_W, hx = b.x1 + ring * CELL_W, ly = b.y0 - ring * CELL_H, hy = b.y1 + ring * CELL_H;
-
-    *x0 = 0; *x1 = CELLS_X - 1; *y0 = 0; *y1 = CELLS_Y - 1;
-    if (hx <= lx || hy <= ly) {          /* shut on a side: nothing touches */
-        *x0 = 1; *x1 = 0;
-    } else if (lx == lx && hx == hx && ly == ly && hy == hy) {
-        *x0 = imax(cell_line(lx, LEFT, CELL_W, CELLS_X) - 1, 0);
-        *x1 = imin(cell_line(hx, LEFT, CELL_W, CELLS_X) + 1, CELLS_X - 1);
-        *y0 = imax(cell_line(ly, ABOVE, CELL_H, CELLS_Y) - 1, 0);
-        *y1 = imin(cell_line(hy, ABOVE, CELL_H, CELLS_Y) + 1, CELLS_Y - 1);
-    }
-}
-
-/* What does not change from cell to cell while the cells of a picture are weighed. */
-struct map_prep {
-    double bx0, bx1, by0, by1;                          /* the box of the bird, shrunk */
-    double ax0, ax1, ay0, ay1;                          /* the same for the part that decides */
-    double aim_scale;                                    /* what a share of that part counts against one of the bird */
-    double rlx, rhx, rly, rhy;                          /* the box grown by RING cells */
-    double zlx, zhx, zly, zhy;                          /* the box itself */
-};
-
-static void prep_map(const struct bird_map *m, struct map_prep *q)
-{
-    const struct bird_point mb = mid(m->b), ma = mid(m->aim);
-    const double bw = (m->b.x1 - m->b.x0) / 2 * SHRINK, bh = (m->b.y1 - m->b.y0) / 2 * SHRINK;
-    const double aw = (m->aim.x1 - m->aim.x0) / 2, ah = (m->aim.y1 - m->aim.y0) / 2;
-    const double head = 2 * ROUND * max2(m->b.x1 - m->b.x0, m->b.y1 - m->b.y0);
-
-    q->bx0 = mb.x - bw; q->bx1 = mb.x + bw;
-    q->by0 = mb.y - bh; q->by1 = mb.y + bh;
-    q->ax0 = ma.x - aw; q->ax1 = ma.x + aw;
-    q->ay0 = ma.y - ah; q->ay1 = ma.y + ah;
-    q->aim_scale = min2(max2(m->aim.x1 - m->aim.x0, head) / CELL_W, 1) * min2(max2(m->aim.y1 - m->aim.y0, head) / CELL_H, 1);
-    q->rlx = m->b.x0 - RING * CELL_W; q->rhx = m->b.x1 + RING * CELL_W;
-    q->rly = m->b.y0 - RING * CELL_H; q->rhy = m->b.y1 + RING * CELL_H;
-    q->zlx = m->b.x0; q->zhx = m->b.x1;
-    q->zly = m->b.y0; q->zhy = m->b.y1;
-}
-
-/* The share of the cell at the corner (px, py) that lies on the bird: covered(), with the work of prep_map() done. */
-static inline __attribute__((always_inline)) double covered_prep(const struct map_prep *q, double px, double py)
-{
-    const double bird = part(py, CELL_H, q->by0, q->by1) * part(px, CELL_W, q->bx0, q->bx1);
-    const double aim = part(py, CELL_H, q->ay0, q->ay1) * part(px, CELL_W, q->ax0, q->ax1);
-
-    return max2(bird, q->aim_scale * aim);
-}
-
-/*
- * The cells of the last pictures that lie on the bird or beside it, one entry for each: their distance, and
- * what the picture counts on the bird and around it.  Returns how many there are.  Only the cells that can
- * touch the box or lie within RING of it are visited.
- */
-static int weigh_cells(struct bird_focus *f)
-{
-    int n = 0;
-
-    for (int age = 0; age < f->maps; age++) {
-        struct bird_map *m = past(f, age);
-        struct map_prep q;
-        const double sh = SHARE(age);
-        int x0, x1, y0, y1;
-
-        m->move += age && f->started ? f->apart / 1000 * f->is.v : 0;
-        cell_span(m->b, RING, &x0, &x1, &y0, &y1);
-        prep_map(m, &q);
-        for (int cy = y0; cy <= y1; cy++) {
-            const double py = ABOVE + CELL_H * cy;
-
-            if (!touch(py, CELL_H, q.rly, q.rhy))
-                continue;
-            const int on_bird_y = touch(py, CELL_H, q.zly, q.zhy);          /* the row touches the box of the bird itself */
-
-            for (int cx = x0; cx <= x1; cx++) {
-                const double px = LEFT + CELL_W * cx;
-                const int i = cy * CELLS_X + cx;
-
-                if (!has_read(m, i) || !touch(px, CELL_W, q.rlx, q.rhx))
-                    continue;
-                double cin = covered_prep(&q, px, py), cout = on_bird_y && touch(px, CELL_W, q.zlx, q.zhx) ? 0 : 1;
-
-                if (cin > 0 || cout > 0) {
-                    f->cell[n].d = m->d[i] / 256. + m->move;
-                    f->cell[n].in = cin * sh;
-                    f->cell[n++].out = cout * sh;
-                }
-            }
-        }
-    }
-    return n;
-}
-
-static void sort(struct bird_cell *c, int n)
-{
-    for (int gap = 701; gap; gap = gap > 1 ? imax(gap * 4 / 9, 1) : 0) {
-        if (gap >= n)
-            continue;
+    for (int i = 0; i < n; i++)
+        key[i] = (long)(f->unsorted[i].d * 256) * PLACE + i;
+    for (int gap = 701; gap; gap = gap > 1 ? imax(gap * 4 / 9, 1) : 0)
         for (int i = gap; i < n; i++) {
-            struct bird_cell x = c[i];
+            const long x = key[i];
             int j = i;
 
-            for (; j >= gap && c[j - gap].d > x.d; j -= gap)
-                c[j] = c[j - gap];
-            c[j] = x;
+            for (; j >= gap && key[j - gap] > x; j -= gap)
+                key[j] = key[j - gap];
+            key[j] = x;
         }
-    }
+    for (int i = 0; i < n; i++)
+        m->near[i] = f->unsorted[key[i] & (PLACE - 1)];
 }
 
-/* The distance at a share of the cells, which are sorted by it. */
-static double at_share(struct bird_cell *c, int n, double share)
+static double placed(double *v, int n, int k)
+{
+    for (int low = 0, high = n - 1; low < high;) {
+        const double x = v[k];
+        int i = low, j = high;
+
+        while (i <= j) {
+            for (; v[i] < x; i++)
+                ;
+            for (; v[j] > x; j--)
+                ;
+            if (i <= j) {
+                const double y = v[i];
+
+                v[i++] = v[j];
+                v[j--] = y;
+            }
+        }
+        if (j < k)
+            low = i;
+        if (i > k)
+            high = j;
+    }
+    return v[k];
+}
+
+static double at_share(double *v, int n, double share)
 {
     int k;
-    double t = between(share, n, &k);
+    const double t = between(share, n, &k), a = placed(v, n, k);
+    double b = k + 1 < n ? v[k + 1] : a;
 
-    sort(c, n);
-    return mix(c[k].d, c[imin(k + 1, n - 1)].d, t);
+    for (int i = k + 2; i < n; i++)
+        b = min2(b, v[i]);
+    return mix(a, b, t);
 }
 
-/*
- * The differences between one cell and the one a row above it (up: CELLS_X), or between a cell and itself in
- * the picture before (up: 0), over the cells that touch the box or lie within so many cells of it, in the
- * order of their numbers.  Returns how many there are.
- */
-static int pairs(const struct bird_map *now, const struct bird_map *with, int up, double ring, struct bird_cell *v)
+static double bent(const struct bird_focus *f, double r) { return min2(f->bow * f->bow * r * r, f->steep * f->steep * r); }
+
+struct depth { double d, all, errs; int lines; };
+
+static int depths(const struct bird_line *l, double lean, struct depth *q)
 {
-    const double lx = now->b.x0 - ring * CELL_W, hx = now->b.x1 + ring * CELL_W, ly = now->b.y0 - ring * CELL_H, hy = now->b.y1 + ring * CELL_H;
-    int x0, x1, y0, y1, n = 0;
+    const float32x4x2_t v = vld2q_f32(&l->d);
+    const uint32x4_t on = vcgtq_f32(v.val[1], vdupq_n_f32(0));
+    const float32x4_t d = v.val[0], errs = v.val[1], none = vdupq_n_f32(1e30f);
+    const float32x4_t some = vbslq_f32(on, errs, vdupq_n_f32(0));
+    const double wide = (double)vmaxvq_f32(vbslq_f32(on, d, vnegq_f32(none))) - vminvq_f32(vbslq_f32(on, d, none));
+    struct bird_line by[LINES];
+    int n = 0, of = 0;
 
-    cell_span(now->b, ring, &x0, &x1, &y0, &y1);
-    if (up && y0 < 1)
-        y0 = 1;
-    for (int cy = y0; cy <= y1; cy++) {
-        const double py = ABOVE + CELL_H * cy;
+    if (wide <= lean + SIGMAS * vminvq_f32(vbslq_f32(on, errs, none))) {
+        const float64x2_t low = vcvt_f64_f32(vget_low_f32(some)), high = vcvt_high_f64_f32(some);
 
-        if (!touch(py, CELL_H, ly, hy) || (up && !touch(py - CELL_H, CELL_H, ly, hy)))
-            continue;
-        for (int cx = x0; cx <= x1; cx++)
-            if (touch(LEFT + CELL_W * cx, CELL_W, lx, hx)) {
-                const int i = cy * CELLS_X + cx;
-
-                if (has_read(now, i) && has_read(with, i - up))
-                    v[n++].d = (now->d[i] - with->d[i - up]) / 256.;
-            }
+        *q = (struct depth){ .errs = vaddvq_f64(vaddq_f64(vmulq_f64(low, low), vmulq_f64(high, high))), .lines = (int)vaddvq_u32(vshrq_n_u32(on, 31)) };
+        return q->lines > 0;
     }
-    return n;
+    for (int i = 0; i < LINES; i++)
+        if (l[i].errs > 0) {
+            int j = n++;
+
+            for (; j && by[j - 1].d > l[i].d; j--)
+                by[j] = by[j - 1];
+            by[j] = l[i];
+        }
+    for (int i = 0; i < n; i++) {
+        const double t = 1 / square(by[i].errs);
+
+        if (!of || by[i].d - q[of - 1].d > lean + SIGMAS * root(1 / t + 1 / q[of - 1].all)) {
+            q[of++] = (struct depth){ by[i].d, t, square(by[i].errs), 1 };
+            continue;
+        }
+        q[of - 1].all += t;
+        q[of - 1].d += t / q[of - 1].all * (by[i].d - q[of - 1].d);
+        q[of - 1].errs += square(by[i].errs);
+        q[of - 1].lines++;
+    }
+    return of;
 }
 
-/*
- * The scatter of one cell of the bird, from the same cells in the picture
- * before: those of its box, and where these are few those beside it as well.
- * The rest of the picture says nothing about it: what is out of focus, or runs
- * past behind a bird that is followed, scatters twice as much.  What all of them
- * have in common is the way of the bird, and takes one pair to know.  Every
- * other one counts the same, whichever picture it is from: a large bird tells its
- * scatter at once, one that has two or three cells in the sky after some
- * pictures.  Without a picture before there is a guess, from cells one above the
- * other: the lower quarter of those pairs lies on one surface.
- */
-static void scatter(struct bird_focus *f, const struct bird_map *before)
+static int surrounds(struct bird_focus *f)
 {
-    const struct bird_map *now = f->last, *with = before ? before : now;
-    const int up = before ? 0 : CELLS_X;
-    struct bird_cell *v = f->cell;
-    double m;
+    struct bird_map *m = f->last;
+    const double lean = root(bent(f, FLAT * FLAT));
+    int more = (m->span.x1 - m->span.x0 + 1) * (m->span.y1 - m->span.y0 + 1);
+    const double whole = m->at.step / (double)CELL_W;
+    struct { double in, aim; int ring, off, beside; } column[CELLS_X], *c;
+    int bare = 1;
+
+    m->n = 0;
+    clear(m->errs, sizeof m->errs);
+    for (int x = m->span.x0; x <= m->span.x1; x++) {
+        const double at = left(&m->at, x);
+
+        c = column + x;
+        c->in = part(at, CELL_W, m->inner.x0, m->inner.x1);
+        c->aim = part(at, CELL_W, m->aim.x0, m->aim.x1);
+        c->ring = touch(at, CELL_W, m->b.x0 - RING * CELL_W, m->b.x1 + RING * CELL_W);
+        c->off = !touch(at, CELL_W, m->b.x0, m->b.x1);
+        c->beside = !touch(at, CELL_W, m->b.x0 - CELL_W / 2, m->b.x1 + CELL_W / 2);
+    }
+    for (int y = m->span.y0; y <= m->span.y1; y++) {
+        const double at = above(&m->at, y), in = part(at, STRIP_H, m->inner.y0, m->inner.y1), aim = m->small * part(at, STRIP_H, m->aim.y0, m->aim.y1);
+        const int off = !touch(at, STRIP_H, m->b.y0, m->b.y1), beside = !touch(at, STRIP_H, m->b.y0 - CELL_H / 2, m->b.y1 + CELL_H / 2), ring = touch(at, STRIP_H, m->b.y0 - RING * CELL_H, m->b.y1 + RING * CELL_H);
+
+        for (int x = m->span.x0; x <= m->span.x1; x++) {
+            const int i = y * CELLS_X + x;
+            const double on = max2(in * column[x].in, aim * column[x].aim);
+
+            struct bird_near q = { m->at.d[i] / 256., (float)(whole * on), 1, 0, (unsigned char)x, (unsigned char)y, off | column[x].off, beside | column[x].beside };
+            struct depth part[LINES];
+            int parts, lines = 0;
+
+            bare &= !(on > 0);
+            more--;
+            if (!ring || !column[x].ring)
+                continue;
+            parts = m->at.rank[i] < NO_CELL ? depths(f->lines[i], lean, part) : 0;
+            q.errs = m->errs[i] = (float)(parts == 1 ? part[0].errs / square(part[0].lines) : f->said);
+            if (parts < 2 || m->n + parts + more > CELLS) {
+                if (has_read(m, i))
+                    f->unsorted[m->n++] = q;
+                continue;
+            }
+            for (int k = 0; k < parts; k++)
+                lines += part[k].lines;
+            for (int k = 0; k < parts; k++) {
+                q.d = part[k].d;
+                q.part = (float)part[k].lines / (float)lines;
+                q.errs = (float)(part[k].errs / square(part[k].lines));
+                f->unsorted[m->n++] = q;
+            }
+        }
+    }
+    return bare;
+}
+
+static void scatter(struct bird_focus *f)
+{
+    const struct bird_map *now = f->last;
     int n = 0;
 
-    for (int ring = 0; ring < 2 && n < 8; ring++)
-        n = pairs(now, with, up, ring * RING, v);
-    if (n < (before ? 2 : 8))
-        return;
-    m = before ? at_share(v, n, .5) : 0;
-    for (int i = 0; i < n; i++)
-        v[i].d = mag(v[i].d - m);
-    if (!before) {
-        f->noise = clip(at_share(v, n, .25) / .3186 / 1.4142135623730951, NOISE_LEAST, NOISE_MOST);
-        return;
+    for (int k = 0; k < now->n; k++)
+        if (now->near[k].in > 0 && !parted(now->near + k))
+            f->pair[n++] = now->near[k].errs;
+    if (n) {
+        f->known = imin(f->known + n, RECENT);
+        f->said += n / (double)f->known * (at_share(f->pair, n, .5) - f->said);
     }
-    m = at_share(v, n, .5) * 1.4826 / 1.4142135623730951 * n / (n - .8);          /* the median of so few lies too near to their own middle */
-    f->known = imin(f->known + n - 1, NOISE_PAIRS);
-    f->noise += min2((n - 1.) / f->known, 1) * (clip(m, NOISE_LEAST, NOISE_MOST) - f->noise);
+    f->noise = clip(root(f->said), NOISE_LEAST, NOISE_MOST);
 }
 
-/* Running sums over the cells by distance: what lies before a cell. */
-static void pool(struct bird_cell *c, int n)
+static double counts(const struct bird_focus *f, const struct bird_near *q) { return f->said / q->errs; }
+
+static int allowed(const struct bird_focus *f, double d) { return d >= f->can.near && d <= f->can.far; }
+
+static struct bird_cell *moved_on(struct bird_focus *f, int age, struct bird_cell *to)
 {
-    double in = 0, out = 0;
+    const struct bird_map *m = past(f, age);
+    const struct bird_reach can = f->can, bare = f->bare;
+    const double move = m->move, in = SHARE(age), out = m->at.step / (double)CELL_W * SHARE(age);
+    int barred = 0;
 
-    sort(c, n);
-    for (int i = 0; i <= n; i++) {
-        struct bird_cell x = c[i];
+    for (const struct bird_near *q = m->near, *end = q + m->n; q < end; q++) {
+        const double d = q->d + move, seen = q->in * in;
+        const int fits = d >= can.near && d <= can.far;
 
-        c[i].in = in;
-        c[i].out = out;
-        in += x.in;
-        out += x.out;
+        barred |= !fits && q->in > 0;
+        if (!fits || (d > bare.near && d < bare.far) || (!(q->in > 0) && !q->out))
+            continue;
+        *to++ = (struct bird_cell){ d, seen * (age ? 1 : q->part), q->out * out * q->part, seen };
+    }
+    f->barred |= barred && !age;
+    *to++ = (struct bird_cell){ .d = NO_MORE };
+    return to;
+}
+
+static int pool(struct bird_focus *f)
+{
+    static const struct bird_cell none = { .d = NO_MORE };
+    const struct bird_cell *run[POOLED];
+    struct bird_cell *c = f->pool, *end = f->cell;
+    double in = 0, out = 0, seen = 0;
+
+    f->barred = 0;
+    for (int age = 0; age < POOLED; age++) {
+        run[age] = age < f->maps ? end : &none;
+        end = age < f->maps ? moved_on(f, age, end) : end;
+    }
+    for (;; c++) {
+        int next = 0;
+
+#pragma clang loop unroll(full)
+        for (int r = 1; r < POOLED; r++)
+            next = run[r]->d < run[next]->d ? r : next;
+        *c = (struct bird_cell){ run[next]->d, in, out, seen };
+        if (run[next]->d >= NO_MORE)
+            return (int)(c - f->pool);
+        in += run[next]->in;
+        out += run[next]->out;
+        seen += run[next]->per;
+        run[next]++;
     }
 }
 
-/* About where the bird is: cells of one distance are a layer; one that is frequent on the box and rare around it is the bird.  It tells the bird from twigs and background, and does not say where to focus.  0: there is none. */
-static int layer_of_bird(struct bird_focus *f, int n, double tol, double *best)
+static int layer_of_bird(struct bird_focus *f, double tol, double *best)
 {
-    const struct bird_cell *c = f->cell;
-    double chosen[LAYERS], top = 0, all = c[n].in, around = c[n].out;
-    struct layer x;
-    int k = 0, found = 0;
+    const struct bird_cell *c = f->pool;
+    const int n = pool(f);
+    const double all = c[n].in, around = c[n].out, least = .15 * OLD * OLD * f->last->at.step / CELL_W;
+    double top = 0, way = 0;
+    int layers = 0, found = 0;
 
-    if (!(all > 0))
-        return 0;
-    for (; k < LAYERS; k++) {          /* the largest first, each further than `tol` from those before it */
-        struct layer l = { -1, 0, 0 };
-        double way = 0;          /* weight times distance from a to b */
+    for (int i = 0, a = 0, b = 0; i < n; i++) {
+        for (; c[i].d - c[a].d > tol; a++)
+            way -= (c[a + 1].in - c[a].in) * c[a].d;
+        for (; b < n && c[b].d - c[i].d <= tol; b++)
+            way += (c[b + 1].in - c[b].in) * c[b].d;
+        if (c[i + 1].in - c[i].in > least) {
+            const double in = nine(c[b].in - c[a].in);
 
-        for (int i = 0, a = 0, b = 0; i < n; i++) {
-            int free = 1;
-
-            for (; c[i].d - c[a].d > tol; a++)
-                way -= (c[a + 1].in - c[a].in) * c[a].d;
-            for (; b < n && c[b].d - c[i].d <= tol; b++)
-                way += (c[b + 1].in - c[b].in) * c[b].d;
-            if (!(c[i + 1].in - c[i].in > .15 * OLD * OLD))          /* it hardly touches the bird */
-                continue;
-            x = (struct layer){ nine(c[b].in - c[a].in), nine(c[b].out - c[a].out), way / (c[b].in - c[a].in) };
-            for (int j = 0; j < k; j++)
-                free &= mag(x.d - chosen[j]) > tol;
-            if (free && (x.in > l.in || (x.in == l.in && (x.out > l.out || (x.out == l.out && x.d > l.d)))))
-                l = x;
+            if (nine(c[b].per - c[a].per) >= GROUP_LEAST && in / all >= GROUP_SHARE)
+                f->cell[layers++] = (struct bird_cell){ way / (c[b].in - c[a].in), in, nine(c[b].out - c[a].out), 0 };
         }
-        if (l.in < 0)
+    }
+    while (layers) {
+        struct bird_cell l = f->cell[0];
+        double s, v;
+        int left = 0;
+
+        for (int i = 1; i < layers; i++) {
+            const struct bird_cell *x = f->cell + i;
+
+            if (x->in > l.in || (x->in == l.in && (x->out > l.out || (x->out == l.out && x->d > l.d))))
+                l = *x;
+        }
+        s = l.in / all;
+        if (found && s * ln((s + SOFT) / SOFT) <= top)
             break;
-        chosen[k] = l.d;
-        if (l.in >= GROUP_LEAST && l.in / all >= GROUP_SHARE) {
-            double s = l.in / all, v = s * ln((s + SOFT) / ((around > 0 ? l.out / around : 0) + SOFT));
-
-            if (!found || v > top) {
-                found = 1;
-                top = v;
-                *best = l.d;
-            }
+        v = s * ln((s + SOFT) / ((around > 0 ? l.out / around : 0) + SOFT));
+        if (!found || v > top) {
+            found = 1;
+            top = v;
+            *best = l.d;
         }
+        for (int i = 0; i < layers; i++)
+            if (mag(f->cell[i].d - l.d) > tol)
+                f->cell[left++] = f->cell[i];
+        layers = left;
     }
     return found;
 }
 
-/*
- * The square of what a bird can go back beside a place, um of focus; r: the
- * square of the distance from there on the sensor.  Two things bound it.
- * At the magnification m, what lies z behind the eye comes into focus m * m * z
- * behind it, and what lies z beside it lies m * z beside it in the picture: a
- * slope of 45 degrees goes back by m um for each um across, which is `steep`.
- * And a ball looks as round in the focus as in the hand, however large it is in
- * the picture: r / (2 * radius), or `bow` * r for the head, and nothing on a
- * bird is rounder.
- */
-static double bent(const struct bird_focus *f, double r) { return min2(f->bow * f->bow * r * r, f->steep * f->steep * r); }
-
-/* `steep` and `bow`, from the magnification that the lens gives and from the bird, where there is one: it is not shorter than the shortest. */
 static void leans(struct bird_focus *f)
 {
-    f->steep = max2(f->size > 0 ? min2(f->large, f->size / SHORTEST) : f->large, 1e-6);
+    const double most = (f->of ? f->size : CELL_WIDE) / SHORTEST;
+
+    f->steep = max2(f->large > 0 && (!f->of || f->large < most) ? f->large : most, 1e-6);
     f->bow = f->steep / (2 * ROUND * max2(f->size, 1));
 }
 
-/* What a bird does at so many um/s, seen in the focus. */
 static double seen_at(const struct bird_focus *f, double speed) { return speed * f->steep * f->steep; }
 
-/* How far the middle of cell i lies from a place on the sensor, um; returns the square. */
-static double aside(int i, struct bird_point from, double *u, double *v)
+double bird_walks(const struct bird_focus *f, double h) { return seen_at(f, WALKS) * h; }
+
+static double aside(struct bird_point p, struct bird_point from, double *u, double *v)
 {
-    *u = (corner(i).x + CELL_W / 2 - from.x) * PX;
-    *v = (corner(i).y + CELL_H / 2 - from.y) * PX;
+    *u = (p.x + CELL_W / 2 - from.x) * PX;
+    *v = (p.y + STRIP_H / 2 - from.y) * PX;
     return *u * *u + *v * *v;
 }
 
-/* What hangs together with cell `start` among the cells of the mark `from`: it goes from cell to cell without a leap.  They get the mark `to` and stand in f->line; gives how many. */
-static int spread_from(struct bird_focus *f, int start, int from, int to)
+static struct bird_point corner(const struct bird_map *m, int p) { return (struct bird_point){ left(&m->at, p % CELLS_X), ABOVE + p / CELLS_X * STRIP_H }; }
+
+static int spread_from(struct bird_focus *f, int start, int at)
 {
     const struct bird_cell *c = f->cell;
-    int n = 0;
+    const double same = KEEP * KEEP * f->noise * f->noise;
+    const int wide = CELL_W / f->last->at.step;
+    unsigned int *open = f->open + STRIPS;
+    int n = at + 1;
 
-    f->piece[start] = (unsigned char)to;
-    f->line[n++] = (short)start;
-    for (int k = 0; k < n; k++)
-        for (int j = 0; j < 9; j++) {
-            const int i = f->line[k], right = j % 3 - 1, down = j / 3 - 1, x = i % CELLS_X + right, y = i / CELLS_X + down, o = y * CELLS_X + x;
+    f->line[at] = (short)start;
+    open[start / CELLS_X] &= ~(1u << start % CELLS_X);
+    for (int k = at; k < n; k++) {
+        const int i = f->line[k], x = i % CELLS_X, y = i / CELLS_X, first = imax(x - wide, 0);
+        const uint32x4_t within = vdupq_n_u32((uint32_t)((2ul << (x + wide)) - (1ul << first)));
+        const uint32x4_t above = u32x4(open + y - STRIPS) & within, below = u32x4(open + y + 1) & within;
+        const uint16x8_t any = vcombine_u16(vqmovn_u32(above), vqmovn_u32(below));
+        unsigned int rows[2 * STRIPS + 2];
 
-            if (x < 0 || x >= CELLS_X || y < 0 || y >= CELLS_Y || f->piece[o] != from)
-                continue;
-            if (mag(c[i].d - c[o].d) > KEEP * f->noise * root(1 / c[i].in + 1 / c[o].in) + root(bent(f, right * right * WIDE * WIDE + down * down * HIGH * HIGH)))
-                continue;
-            f->piece[o] = (unsigned char)to;
-            f->line[n++] = (short)o;
+        u32x4_to(rows, above);
+        u32x4_to(rows + STRIPS + 1, below);
+        for (unsigned long hit = vget_lane_u64(vreinterpret_u64_u8(vmovn_u16(vtstq_u16(any, any))), 0) & EACH_ROW; hit; hit &= hit - 1) {
+            const int of = __builtin_ctzl(hit) / 8, t = y - STRIPS + of;
+            const struct bird_cell *row = c + t * CELLS_X;
+            const double *bend = f->bend[__builtin_abs(t - y)];
+
+            for (unsigned int near = rows[of]; near; near &= near - 1) {
+                const int s = __builtin_ctz(near);
+                const double apart = mag(c[i].d - row[s].d) - bend[__builtin_abs(s - x)];
+
+                if (apart > 0 && apart * apart > same * (min2(c[i].per, 1 / SHARE(2)) + min2(row[s].per, 1 / SHARE(2))))
+                    continue;
+                open[t] &= ~(1u << s);
+                f->line[n++] = (short)(t * CELLS_X + s);
+            }
         }
+    }
     return n;
 }
 
-/*
- * Which cells are the bird where the frame stands, by the mean of its last
- * pictures as far as they say the same.  None is farther off the layer of the
- * bird than a neck reaches; the others fall into pieces that hang together.  The
- * one with most of that layer is the body.  Another one is the head, or what a
- * twig leaves of it, when it ends with the box: what goes on beyond it at the
- * same distance is a twig or the ground.  Smaller than half a head and nearer
- * than the body it is a leaf.  Of the two the one nearer to the place counts, for
- * the other lies elsewhere in depth.  Gives its number of cells, 0 when no piece
- * is the bird.
- */
-static int pieces(struct bird_focus *f, double about, double wide)
+static void gathers(struct bird_focus *f, double about)
 {
-    const struct bird_point to = mid(f->last->aim);
+    const struct bird_map *now = f->last;
+    const double deep = f->steep * f->size, wide = KEEP * f->noise, same = KEEP * KEEP * f->noise * f->noise, said = f->said;
     struct bird_cell *c = f->cell;
-    const double deep = f->steep * f->size, ball = ROUND * f->size, head = 1.57 * ball * ball / (WIDE * HIGH), same = KEEP * KEEP * f->noise * f->noise;
-    double body = 1e30, part = 1e30, u, v;
-    int most = 0, start = -1, of_part = -1;
+    unsigned int *open = f->open + STRIPS;
 
-    const struct bird_map *mp[POOLED];
-    double rlx[POOLED], rhx[POOLED], rly[POOLED], rhy[POOLED], hlx[POOLED], hhx[POOLED], hly[POOLED], hhy[POOLED];
-    int ux0 = CELLS_X, ux1 = -1, uy0 = CELLS_Y, uy1 = -1;
+    clear(f->open, sizeof f->open);
+    clear(f->bird, sizeof f->bird);
+    for (int age = 0; age < f->maps; age++) {
+        const struct bird_map *m = past(f, age);
+        const double move = m->move;
+        int column[CELLS_X];
 
-    for (int age = 0; age < f->maps; age++) {          /* what does not change from cell to cell, once for each picture */
-        int x0, x1, y0, y1;
+        for (int x = 0; x < CELLS_X; x++) {
+            const int at = (m->at.first - now->at.first) * CELL_W + x * m->at.step;
 
-        mp[age] = past(f, age);
-        cell_span(mp[age]->b, RING, &x0, &x1, &y0, &y1);
-        if (x0 <= x1 && y0 <= y1) {          /* a picture whose bird can touch no cell adds nothing */
-            ux0 = imin(ux0, x0); ux1 = imax(ux1, x1); uy0 = imin(uy0, y0); uy1 = imax(uy1, y1);
+            column[x] = at >= 0 && at % now->at.step == 0 && at / now->at.step < CELLS_X ? at / now->at.step : -1;
         }
-        rlx[age] = mp[age]->b.x0 - RING * CELL_W; rhx[age] = mp[age]->b.x1 + RING * CELL_W;
-        rly[age] = mp[age]->b.y0 - RING * CELL_H; rhy[age] = mp[age]->b.y1 + RING * CELL_H;
-        hlx[age] = mp[age]->b.x0 - .5 * CELL_W; hhx[age] = mp[age]->b.x1 + .5 * CELL_W;
-        hly[age] = mp[age]->b.y0 - .5 * CELL_H; hhy[age] = mp[age]->b.y1 + .5 * CELL_H;
-    }
-    for (int i = 0; i < CELLS; i++) {
-        c[i] = (struct bird_cell){ 0, 0, 0 };          /* distance, weight, and how much of that lies outside the box, by more than its own error */
-        f->piece[i] = OTHER;
-    }
-    for (int cy = uy0; cy <= uy1; cy++) {          /* only the cells that can lie within RING of the bird in some picture are asked */
-        const double py = ABOVE + CELL_H * cy;
+        for (const struct bird_near *q = m->near, *end = q + m->n; q < end; q++) {
+            const int x = column[q->x], y = q->y * STRIPS + m->at.strip, p = y * CELLS_X + x;
+            const double sure = said / q->errs, t = SHARE(age) * sure;
+            double e;
 
-        for (int cx = ux0; cx <= ux1; cx++) {
-            const double px = LEFT + CELL_W * cx;
-            const int i = cy * CELLS_X + cx;
-
-            for (int age = 0; age < f->maps; age++) {
-                const struct bird_map *m = mp[age];
-
-                if (has_read(m, i) && touch(py, CELL_H, rly[age], rhy[age]) && touch(px, CELL_W, rlx[age], rhx[age])) {
-                    const double t = SHARE(age), e = m->d[i] / 256. + m->move - c[i].d;
-
-                    if (c[i].in > 0 && e * e > 2 * same)
-                        continue;
-                    c[i].in += t;
-                    c[i].d += t / c[i].in * e;
-                    c[i].out += touch(py, CELL_H, hly[age], hhy[age]) && touch(px, CELL_W, hlx[age], hhx[age]) ? 0 : t;
-                }
-            }
-            if (c[i].in > 0) {
-                u = c[i].d - about;
-                v = root(same / max2(c[i].in, 1e-9));
-                if (u >= -NECK_NEAR * deep - v && u <= NECK_FAR * deep + v)
-                    f->piece[i] = OPEN;
-            }
-        }
-    }
-    for (int i = 0; i < CELLS; i++) {
-        double next = 1e30, beyond = 0, w = 0, e;
-        int n, in = 0, layer = 0, first = i;
-
-        if (f->piece[i] != OPEN)
-            continue;
-        n = spread_from(f, i, OPEN, SEEN);
-        for (int k = 0; k < n; k++) {
-            const int o = f->line[k];
-            const double r = aside(o, to, &u, &v);
-
-            if (c[o].out >= c[o].in) {
-                beyond += c[o].in * c[o].d;
-                w += c[o].in;
+            if (x < 0)
+                continue;
+            if (!(open[y] >> x & 1)) {
+                open[y] |= 1u << x;
+                c[p] = (struct bird_cell){ q->d + move, t, q->beside * t, 0 };
                 continue;
             }
-            in++;
-            layer += mag(c[o].d - about) <= wide;
-            if (r < next && covered(f->last, o) > 0) {
-                next = r;
-                first = o;
-            }
-        }
-        e = w > 0 ? beyond / w - c[first].d : 1e30;          /* from its part at the place to that beyond the box */
-        if (layer > most) {
-            most = layer;
-            body = next;
-            start = i;
-        }
-        if (next < part && (in >= head || c[first].d >= about - wide) && e * e > same * (1 / c[first].in + 1 / max2(w, 1e-9))) {
-            part = next;
-            of_part = i;
+            e = q->d + move - c[p].d;
+            if (e * e > same * (1 / sure + 1 / c[p].in))
+                continue;
+            c[p].in += t;
+            c[p].d += t / c[p].in * e;
+            c[p].out += q->beside * t;
         }
     }
-    if (part < body)
-        start = of_part;
-    return start < 0 ? 0 : spread_from(f, start, SEEN, BIRD_CELL);
+    for (int y = 0; y < ROWS; y++)
+        for (unsigned int row = open[y]; row; row &= row - 1) {
+            const int x = __builtin_ctz(row);
+            struct bird_cell *q = c + y * CELLS_X + x;
+            const double u = q->d - about, v = wide * root(q->per = 1 / q->in);
+
+            if (u < -NECK_NEAR * deep - v || u > NECK_FAR * deep + v)
+                open[y] &= ~(1u << x);
+        }
+    for (int i = 0; i <= STRIPS; i++)
+        for (int k = 0; k < 3; k++)
+            f->bend[i][k] = root(bent(f, square(k * now->at.step * PX) + square(i * FLAT)));
 }
 
-/*
- * The distance of the bird at the middle of the part in the frame.  Beside that
- * place the bird leans one way and goes back on all sides, so a mean of the
- * cells there lies behind it.  How it runs is one thing with three numbers, the
- * lean to the right, the lean down and the bow, and holds for longer than a
- * picture: it is learned over SHAPE ms, beginning with what any bird can have.
- * What this picture alone says is how far away that surface is.  A cell counts
- * by its scatter and by how far the bird can be off such a surface there, which
- * is the same in all its cells and in each of those pictures: in good light the
- * cells on the head decide, in the dark many.
- * Gives the square of its scatter, 0: no cell reads the bird; f->blind is the
- * square of what is not known of the shape, which no further reading takes away.
- */
-static double surface(struct bird_focus *f, int cells, double *at)
+static void settles(struct bird_focus *f, int known, double about)
 {
-    const struct bird_point to = mid(f->last->aim);
-    const double ball = ROUND * f->size * (f->by == BIRD_BODY ? 3 : 1), bow = f->steep / (2 * ball);          /* the head or the body, um, and how round it is */
-    const double lean = 4 / (f->steep * f->steep), first[3] = { lean, lean, 1 / (ROUNDER * bow * ROUNDER * bow) };          /* 1 / square of how far each number is off the first guess: a lean is 45 degrees at most, whichever way, all as likely: half of that in each direction */
-    const double share = clip(f->apart, 8, SHAPE) / SHAPE;          /* of the time from which the shape is learned; the camera reads every 8 ms at most */
-    double sum[4] = { 0 }, all = 0, err = 0, open = 0, a[3][5];
+    struct bird_map *m = f->last;
+    short *nearest_of = f->line;
+    int n = 0;
 
-    for (int i = 0; i < CELLS; i++) {
-        const struct bird_map *m = f->last;
-        const double on = f->piece[i] == BIRD_CELL ? covered(m, i) : 0;
-        double x[4], r, near, e, n, t;
+    for (int i = 0; i < m->n; i++)
+        if (parted(m->near + i))
+            nearest_of[m->near[i].y * CELLS_X + m->near[i].x] = -1;
+    for (int i = 0; i < m->n && known; i++)
+        if (parted(m->near + i)) {
+            short *at = nearest_of + m->near[i].y * CELLS_X + m->near[i].x;
 
+            *at = *at < 0 || mag(m->near[i].d - about) < mag(m->near[*at].d - about) ? (short)i : *at;
+        }
+    for (int i = 0; i < m->n; i++) {
+        const struct bird_near *q = m->near + i;
+        const int at = q->y * CELLS_X + q->x;
+
+        if (parted(q)) {
+            if (nearest_of[at] != i)
+                continue;
+            m->at.d[at] = (int)(q->d * 256);
+            m->at.rank[at] = 1;
+            m->errs[at] = q->errs;
+        }
+        m->near[n++] = *q;
+    }
+    m->n = n;
+}
+
+static void pieces(struct bird_focus *f, double about, double wide)
+{
+    const struct bird_map *now = f->last;
+    const struct bird_point to = mid(now->aim);
+    const struct bird_cell *c = f->cell;
+    const double ball = ROUND * f->size, same = KEEP * KEEP * f->noise * f->noise;
+    double body = 1e30, part = 1e30, head, u, v;
+    struct { int at, end; } layers = { 0, 0 }, of_part = { 0, 0 };
+    const unsigned int *open = f->open + STRIPS;
+    int most = 0, end = 0, strips = 0;
+
+    gathers(f, about);
+    for (int age = 0; age < f->maps; age++)
+        strips |= 1 << past(f, age)->at.strip;
+    head = 1.57 * ball * ball / (CELL_WIDE * CELL_HIGH * now->at.step / CELL_W) * __builtin_popcount((unsigned)strips);
+    for (int y = 0; y < ROWS; y++)
+        while (open[y]) {
+            const int p = y * CELLS_X + __builtin_ctz(open[y]), from = end;
+            double next = 1e30, beyond = 0, w = 0, e;
+            int in = 0, layer = 0, first = p;
+
+            end = spread_from(f, p, from);
+            for (int k = from; k < end; k++) {
+                const int o = f->line[k];
+                double r;
+
+                if (c[o].out >= c[o].in) {
+                    beyond += c[o].in * c[o].d;
+                    w += c[o].in;
+                    continue;
+                }
+                r = aside(corner(now, o), to, &u, &v);
+                in++;
+                layer += mag(c[o].d - about) <= wide;
+                if (r < next && covered(now, corner(now, o)) > 0) {
+                    next = r;
+                    first = o;
+                }
+            }
+            e = w > 0 ? beyond / w - c[first].d : 1e30;
+            if (layer > most) {
+                most = layer;
+                body = next;
+                layers.at = from;
+                layers.end = end;
+            }
+            if (next < part && (in >= head || c[first].d >= about - wide) && e * e > same * (c[first].per + 1 / max2(w, 1e-9))) {
+                part = next;
+                of_part.at = from;
+                of_part.end = end;
+            }
+        }
+    if (part < body)
+        layers = of_part;
+    for (int k = layers.at; k < layers.end; k++)
+        f->bird[f->line[k] / CELLS_X] |= 1u << f->line[k] % CELLS_X;
+}
+
+static double on_piece(const struct bird_focus *f, const struct bird_near *q) { return f->bird[q->y * STRIPS + f->last->at.strip] >> q->x & 1 ? q->in * CELL_W / f->last->at.step : 0; }
+
+static double surface(struct bird_focus *f, double *at, double *blind)
+{
+    const struct bird_map *m = f->last;
+    const struct bird_point to = mid(m->aim);
+    const double ball = ROUND * f->size * (f->by == BIRD_BODY ? 3 : 1), bow = f->steep / (2 * ball);
+    const double lean = 4 / (f->steep * f->steep), first[3] = { lean, lean, 1 / (ROUNDER * bow * ROUNDER * bow) };
+    const double share = clip(f->apart, 8, SHAPE) / SHAPE;
+    double sum[4] = { 0 }, all = 0, err = 0, open = 0, half, a[3][5];
+    struct { double x, y, r, e, n, t; } *q = (void *)f->cell;
+    int cells = 0, middle = 0;
+
+    for (int i = 0; i < m->n; i++)
+        cells += on_piece(f, m->near + i) > 0;
+    if (!cells)
+        return 0;
+    for (int i = 0; i < m->n; i++) {
+        const double on = on_piece(f, m->near + i);
+
+        q[i].t = 0;
         if (!(on > 0))
             continue;
-        for (int age = 1; age < f->maps && !counts(m, i); age++)          /* its newest distance: a cell of a piece has one */
-            m = past(f, age);
-        r = root(aside(i, to, x, x + 1) + (WIDE * WIDE + HIGH * HIGH) / 12);          /* in the mean, for a cell reads its whole area */
-        near = min2(ball / r, 1);          /* lean and bow end with the head ... */
-        x[0] *= near;
-        x[1] *= near;
-        x[2] = min2(r, ball) * min2(r, ball);
-        x[3] = m->d[i] / 256. + m->move - bow * x[2];
-        e = f->steep / 2 * max2(r - ball, 0);          /* ... and what lies beyond can lean another way from there on */
-        n = f->noise / on;
-        t = 1 / (n * n + cells * e * e / share);          /* that errs the same way in every cell and reading */
+        q[i].r = root(aside(cell_at(m, m->near[i].y * CELLS_X + m->near[i].x), to, &q[i].x, &q[i].y) + (CELL_WIDE * CELL_WIDE + FLAT * FLAT) / 12);
+        q[i].e = f->steep / 2 * max2(q[i].r - ball, 0);
+        q[i].n = f->noise * f->noise / (on * m->near[i].in * counts(f, m->near + i));
+        q[i].t = 1 / (q[i].n + cells * q[i].e * q[i].e / share);
+        all += q[i].t;
+    }
+    for (half = q[0].t; half < all / 2; half += q[middle].t)
+        middle++;
+    all = 0;
+    for (int i = 0; i < m->n; i++) {
+        const double r = min2(q[i].r, ball), near = r / q[i].r, n = q[i].n, t = q[i].t, e = q[i].e;
+        const double off = mag(m->near[i].d - m->near[middle].d) - root(bent(f, q[i].r * q[i].r));
+        const double x[4] = { q[i].x * near, q[i].y * near, r * r, m->near[i].d - bow * r * r };
+
+        if (!(t > 0) || (off > 0 && off * off > KEEP * KEEP * (n + q[middle].n)))
+            continue;
         all += t;
-        err += t * t * n * n;
+        err += t * t * n;
         open += t * e;
         for (int j = 0; j < 4; j++) {
             sum[j] += t * x[j];
@@ -537,8 +578,6 @@ static double surface(struct bird_focus *f, int cells, double *at)
                 f->shape[k][j] += t * x[k] * x[j];
         }
     }
-    if (!(all > 0))
-        return 0;
     for (int k = 0; k < 3; k++) {
         for (int j = 0; j < 4; j++)
             a[k][j] = f->shape[k][j] -= sum[k] * sum[j] / all;
@@ -550,64 +589,161 @@ static double surface(struct bird_focus *f, int cells, double *at)
             for (int l = 4; j != k && l >= k; l--)
                 a[j][l] -= a[j][k] / a[k][k] * a[k][l];
     *at = sum[3] / all;
-    f->blind = open * open / (all * all);          /* the rest of the bird is one thing: it is off as a whole */
+    *blind = open * open / (all * all);
     for (int k = 0; k < 3; k++) {
         *at -= a[k][3] / a[k][k] * sum[k] / all;
-        f->blind += a[k][4] / a[k][k] * sum[k] / all;
+        *blind += a[k][4] / a[k][k] * sum[k] / all;
         for (int j = 0; j < 4; j++)
             f->shape[k][j] *= 1 - share;
     }
     return err / (all * all);
 }
 
-/* The distance of the bird in its box `b` at the middle of `aim`, the part `by` of it that the frame shows; v is that of the camera, for the first reading.  BIRD_INVALID: none, the focus goes on as before. */
-int bird_read(struct bird_focus *f, double ms, int of, int by, const struct bird_box *b, const struct bird_box *aim, const int *d, const unsigned char *rank, int v)
+struct bird_cells *bird_next(struct bird_focus *f) { return &f->map[f->k % POOLED].at; }
+
+static void unsaid(struct bird_focus *f) { f->heard = f->triples[0] = f->triples[1] = 0; }
+
+static void hears(struct bird_focus *f, int source)
+{
+    if (f->source != source)
+        unsaid(f);
+    f->source = source;
+}
+
+static void opens(struct bird_focus *f, double more)
+{
+    for (int j = 0; j < BIRD_WAYS; j++)
+        f->way[j].xx += more;
+    f->is.xx += more;
+}
+
+static int take(struct bird_focus *f, double ms, int of, int by, const struct bird_box *b, const struct bird_box *aim)
 {
     struct bird_map *now = f->last = f->map + f->k++ % POOLED;
-    const struct bird_point was = mid(f->aim), is = mid(*aim);
-    const double way = hyp((was.x - is.x) * 8256, (was.y - is.y) * 5504) * PX;          /* from the part before to this one */
-    double about, wide, at, err;
-    int n = 0;
+    const struct bird_point at = mid(*aim);
+    const double way = hyp((f->aim.x - at.x) * SENSOR_W, (f->aim.y - at.y) * SENSOR_H) * PX;
+    double head;
+    int bare;
 
     f->apart = ms - f->seen;
     f->seen = ms;
-    for (int i = 0; i < CELLS; i++) {
-        now->d[i] = d[i];
-        now->rank[i] = rank[i];
-    }
     now->b = on_sensor(*b);
     now->aim = on_sensor(*aim);
+    now->inner = shrunk(now->b);
+    now->span = bird_near(&now->at, b, aim);
     now->move = 0;
-    f->aim = *aim;
-    f->size = max2(now->b.x1 - now->b.x0, now->b.y1 - now->b.y0) * PX;
-    leans(f);
-    scatter(f, f->k > 1 ? past(f, 1) : 0);
+    head = max2(now->b.x1 - now->b.x0, now->b.y1 - now->b.y0);
+    now->small = min2(max2(now->aim.x1 - now->aim.x0, 2 * ROUND * head) / CELL_W, 1) * min2(max2(now->aim.y1 - now->aim.y0, 2 * ROUND * head) / STRIP_H, 1);
+    f->aim = at;
+    f->size = head * PX;
     f->maps = of == f->of ? imin(f->maps + 1, POOLED) : 1;
-    if (of != f->of || by != f->by) {          /* another part: how it runs there is not known yet, and it can be nearer or farther than the one before by what a bird goes back on the way there */
-        clear(f->shape, sizeof f->shape);
-        f->is.xx += of == f->of ? bent(f, way * way) : 0;
-    }
     f->of = of;
+    leans(f);
+    bare = surrounds(f);
+    sort(f, now);
+    scatter(f);
+    if (f->maps == 1 || by != f->by) {
+        clear(f->shape, sizeof f->shape);
+        opens(f, f->maps > 1 ? bent(f, way * way) : 0);
+    }
     f->by = by;
-    /* the cells of the last pictures count together, those of the older ones moved along with the bird; sums over them by distance */
-    n = weigh_cells(f);
-    f->spread = root(f->noise * f->noise + TREMOR * TREMOR);
-    pool(f->cell, n);
-    wide = max2(NARROW * f->noise, root(bent(f, HIGH * HIGH)));          /* what a bird goes back from one cell to the next is still one layer */
-    if (!layer_of_bird(f, n, wide, &about))
-        return f->started ? BIRD_INVALID : v;
-    err = surface(f, pieces(f, about, wide), &at);
-    if (!(err > 0))
-        return f->started ? BIRD_INVALID : v;
-    f->spread = root(err + TREMOR * TREMOR);
-    return (int)(at * 256);
+    for (int age = 1; age < f->maps; age++)
+        past(f, age)->move += f->started ? f->apart / 1000 * f->is.v : 0;
+    hears(f, of);
+    return bare;
 }
 
-/* ---- over time ---- */
+static double shaken(double errs) { return root(errs + TREMOR * TREMOR); }
 
-void bird_follow_start(struct bird_focus *f) { f->started = f->doubts = f->side = 0; }
+struct bird_read bird_read(struct bird_focus *f, double ms, int of, int by, const struct bird_box *b, const struct bird_box *aim, int v)
+{
+    const int bare = take(f, ms, of, by, b, aim);
+    const double wide = max2(NARROW * f->noise, root(bent(f, CELL_HIGH * CELL_HIGH)));
+    struct bird_read r = { .d = BIRD_INVALID, .passed = bare, .spread = shaken(f->noise * f->noise) };
+    double about = 0, at, err = 0;
+    int found;
 
-/* What is read at d for the first time, and may fly already; n: the square of the scatter there. */
+    found = !bare && layer_of_bird(f, wide, &about);
+    settles(f, found, about);
+    if (bare)
+        return r;
+    if (found) {
+        pieces(f, about, wide);
+        err = surface(f, &at, &r.blind);
+    }
+    r.passed = f->barred && !(err > 0);
+    r.d = err > 0 ? (int)(at * 256) : f->started || (v != BIRD_INVALID && !allowed(f, v / 256.)) ? BIRD_INVALID : v;
+    r.spread = err > 0 ? shaken(err) : r.spread;
+    return r;
+}
+
+struct bird_read bird_read_point(struct bird_focus *f, double ms, struct bird_point at, int v, int rough)
+{
+    const double w = CELL_W / 2. / SENSOR_W, h = STRIP_H / 2. / SENSOR_H;
+    const struct bird_box b = { at.x - w, at.y - h, at.x + w, at.y + h };
+    double right, down;
+    const struct bird_map *now;
+    int i, beside;
+
+    (void)take(f, ms, 0, BIRD_BODY, &b, &b);
+    settles(f, f->started, f->is.x + f->is.v * (ms - f->t) / 1000);
+    now = f->last;
+    i = cell((now->b.y0 - above(&now->at, 0)) / CELL_H + .5, CELLS_Y) * CELLS_X + cell((now->b.x0 - left(&now->at, 0)) / now->at.step + .5, CELLS_X);
+    (void)aside(cell_at(now, i), mid(now->aim), &right, &down);
+    beside = mag(right) > CELL_WIDE / 2 || mag(down) > FLAT / 2;
+    if (!has_read(now, i))
+        return (struct bird_read){ beside ? BIRD_INVALID : v, rough, beside ? BIRD_BLANK_BESIDE : 0, shaken(f->noise * f->noise), 0 };
+    return (struct bird_read){ beside ? BIRD_INVALID : now->at.d[i], now->at.rank[i], beside ? BIRD_BESIDE : 0, shaken(f->noise * f->noise * now->errs[i] / f->said), 0 };
+}
+
+struct bird_read bird_read_none(const struct bird_focus *f) { return (struct bird_read){ .d = BIRD_INVALID, .spread = f->read.spread }; }
+
+struct bird_read bird_read_stock(struct bird_focus *f, int v, int rough)
+{
+    hears(f, BIRD_INVALID);
+    f->of = 0;
+    return (struct bird_read){ v, rough, 0, f->triples[rough] ? TREMOR : f->noise, 0 };
+}
+
+static void scatters(struct bird_focus *f, double ms, double d)
+{
+    struct bird_told *was = f->told, *mid_one = f->told + 1;
+    const int is = f->read.rough;
+    const double said = square(f->read.spread) * (is && !f->triples[1] ? LESS * LESS : 1), u = (mid_one->ms - was->ms) / max2(ms - was->ms, 1);
+
+    if (!f->triples[is]) {
+        f->rough[is] = said;
+        f->triples[is] = NOISE_TRUST;
+    }
+    if (f->heard > 1 && seen_at(f, FALLS) * square((ms - was->ms) / 1000) / 8 <= f->read.spread) {
+        const int of = mid_one->rough;
+        const double old = f->rough[of], off = square(mid_one->d - mix(was->d, d, u));
+        const double e = of == was->rough && of == is ? off / (1 + u * u + (1 - u) * (1 - u)) : off - u * u * f->rough[is] - (1 - u) * (1 - u) * f->rough[was->rough];
+
+        f->triples[of] = imin(f->triples[of] + 1, TRIPLES);
+        f->rough[of] = max2(old + (min2(e, square(SIGMAS) * max2(old, said)) - old) / f->triples[of], 0);
+    }
+    *was = *mid_one;
+    *mid_one = (struct bird_told){ d, ms, is };
+    f->heard = imin(f->heard + 1, 2);
+    f->read.spread = root(max2(square(f->read.spread), f->rough[is]));
+}
+
+double bird_errs(const struct bird_focus *f, const struct bird_read *r) { return max2(r->spread, f->triples[r->rough] > NOISE_TRUST ? root(f->rough[r->rough]) : 0); }
+
+void bird_follow_start(struct bird_focus *f)
+{
+    f->started = f->doubts = f->side = f->heard = 0;
+    f->young = YOUNG;
+}
+
+void bird_follow_again(struct bird_focus *f)
+{
+    unsaid(f);
+    f->maps = f->doubts = f->young = 0;
+    f->off = 0;
+}
+
 static struct bird_way way_from(const struct bird_focus *f, double d, double n)
 {
     const double fast = seen_at(f, FLIGHT);
@@ -615,18 +751,6 @@ static struct bird_way way_from(const struct bird_focus *f, double d, double n)
     return (struct bird_way){ d, 0, n, 0, fast * fast };
 }
 
-/* It goes on for h seconds; its speed changes by `swing` within one. */
-static void goes(struct bird_way *w, double h, double swing)
-{
-    const double a = swing * swing;
-
-    w->x += h * w->v;
-    w->xx += 2 * h * w->xv + h * h * w->vv + h * h * h / 3 * a;
-    w->xv += h * w->vv + h * h / 2 * a;
-    w->vv += h * a;
-}
-
-/* The reading d is of it. */
 static void reads(struct bird_way *w, double d, double n)
 {
     const double e = d - w->x, s = w->xx + n, x = w->xx / s, v = w->xv / s;
@@ -638,168 +762,385 @@ static void reads(struct bird_way *w, double d, double n)
     w->xx -= x * w->xx;
 }
 
-/*
- * How the photographer wants the bird followed.  wait: ms that something
- * nearer or farther has to last before it counts, once the bird is known;
- * 0: it is not yet.  steady: it flies steadily.
- */
-void bird_follow_as(struct bird_focus *f, int wait, int steady)
+static struct bird_way blend(const struct bird_way *w, const double *share)
 {
-    f->wait = wait;
-    f->swing = steady ? STEADY : SWING;
+    struct bird_way a = { 0 };
+
+    for (int j = 0; j < BIRD_WAYS; j++) {
+        a.x += share[j] * w[j].x;
+        a.v += share[j] * w[j].v;
+    }
+    for (int j = 0; j < BIRD_WAYS; j++) {
+        const double x = w[j].x - a.x, v = w[j].v - a.v;
+
+        a.xx += share[j] * (w[j].xx + x * x);
+        a.xv += share[j] * (w[j].xv + x * v);
+        a.vv += share[j] * (w[j].vv + v * v);
+    }
+    return a;
 }
 
-/* The mean of the last readings lies off the place by chance: one time in six by more than the root of this. */
-static double chance(const struct bird_focus *f) { return 2 * OFF_PACE / (2 - OFF_PACE) * (f->is.xx + f->spread * f->spread); }
+double bird_bends(const struct bird_focus *f, double v, double h) { return f->extends > 0 ? 1 / (1 + clip(v * h / f->extends, -.5, .5)) : 1; }
 
-/* By how much more they lie off it the place is late: the square of that. */
+static void goes(const struct bird_focus *f, struct bird_way *w, double h, double swing)
+{
+    const double a = square(seen_at(f, swing)), bends = bird_bends(f, w->v, h);
+
+    w->x += h * w->v * bends;
+    w->v *= bends * bends;
+    w->xx += 2 * h * w->xv + h * h * w->vv + h * h * h / 3 * a;
+    w->xv += h * w->vv + h * h / 2 * a;
+    w->vv += h * a;
+}
+
+static struct bird_way all_go(const struct bird_focus *f, struct bird_way *w, const double *likely, double h)
+{
+    const double swing[BIRD_WAYS] = { CALM, f->as.swing, TURNS };
+
+    for (int j = 0; j < BIRD_WAYS; j++)
+        goes(f, w + j, h, swing[j]);
+    return blend(w, likely);
+}
+
+static struct bird_way calms(const struct bird_focus *f, struct bird_way w)
+{
+    w.v = w.xv = 0;
+    w.vv = square(seen_at(f, WALKS));
+    return w;
+}
+
+static void meets(struct bird_focus *f, double ms)
+{
+    f->met = ms;
+    f->held = f->is.xx;
+}
+
+static double odds(double v, double vv) { return ex(-min2(v * v / vv, 100) / 2) / root(vv); }
+
+static int moves_itself(const struct bird_way *w) { return mag(w->v) > SIGMAS * root(w->vv); }
+
+static void starts(struct bird_focus *f, struct bird_way w)
+{
+    const double calm = odds(w.v, w.vv + square(seen_at(f, WALKS))), flies = odds(w.v, w.vv + square(seen_at(f, FLIGHT)));
+
+    for (int j = 0; j < BIRD_WAYS; j++) {
+        f->way[j] = j ? w : calms(f, w);
+        f->likely[j] = (j ? flies : calm) / (calm + (BIRD_WAYS - 1) * flies);
+    }
+    f->is = blend(f->way, f->likely);
+    f->flies = moves_itself(&f->is);
+}
+
+void bird_follow_from(struct bird_focus *f, double ms, double at, double errs)
+{
+    starts(f, way_from(f, at, square(errs)));
+    meets(f, ms);
+    f->held = square(ANYWHERE);
+    f->flew = -ANYWHERE;
+    f->t = ms;
+    f->started = 1;
+    f->doubts = f->side = 0;
+    f->off = 0;
+}
+
+void bird_follow_zooms(struct bird_focus *f, double by, double errs)
+{
+    struct bird_way *way[BIRD_WAYS + 1] = { &f->other };
+
+    for (int j = 0; j < BIRD_WAYS; j++)
+        way[j + 1] = f->way + j;
+    for (int j = 0; j <= BIRD_WAYS; j++) {
+        struct bird_way *w = way[j];
+
+        *w = (struct bird_way){ by * w->x, by * w->v, square(by * root(w->xx) + errs), by * by * w->xv, by * by * w->vv };
+    }
+    f->is = blend(f->way, f->likely);
+    f->told[0].d *= by;
+    f->told[1].d *= by;
+    f->from *= by;
+    f->gate *= by;
+    f->held = square(by * root(f->held) + errs);
+    f->off *= by;
+    f->maps = 0;
+}
+
+static void forecast(struct bird_focus *f, double h)
+{
+    struct bird_way next[BIRD_WAYS];
+    double leaves[BIRD_WAYS], likely[BIRD_WAYS];
+
+    for (int i = 0; i < BIRD_WAYS; i++)
+        leaves[i] = f->more > 0 && i == BIRD_SITS ? (BIRD_WAYS - 1.) / BIRD_WAYS : 1 - ex(-1000 * h / KEEPS_MS[f->as.fast][i]);
+    for (int j = 0; j < BIRD_WAYS; j++) {
+        struct bird_way from[BIRD_WAYS];
+        double share[BIRD_WAYS];
+
+        likely[j] = 0;
+        for (int i = 0; i < BIRD_WAYS; i++) {
+            share[i] = f->likely[i] * (i == j ? 1 - leaves[i] : leaves[i] / (BIRD_WAYS - 1));
+            likely[j] += share[i];
+        }
+        for (int i = 0; i < BIRD_WAYS; i++)
+            share[i] /= likely[j];
+        for (int i = 0; i < BIRD_WAYS; i++)
+            from[i] = i && !j ? calms(f, f->way[i]) : f->way[i];
+        from[BIRD_SITS].vv += j ? square(seen_at(f, f->more)) : 0;
+        next[j] = blend(from, share);
+    }
+    f->more = 0;
+    f->is = all_go(f, next, likely, h);
+    for (int j = 0; j < BIRD_WAYS; j++) {
+        f->way[j] = next[j];
+        f->likely[j] = likely[j];
+    }
+}
+
+static void strays_by(struct bird_focus *f, double share)
+{
+    f->weighed = min2(f->weighed + 1, RECENT);
+    f->strays += (share - f->strays) / f->weighed;
+}
+
+static void weighs(struct bird_focus *f, double d, double n)
+{
+    double all = 0, wild = 0;
+
+    for (int j = 0; j < BIRD_WAYS; j++) {
+        struct bird_way *w = f->way + j;
+        const double near = (1 - f->strays) * odds(d - w->x, w->xx + n), stray = f->strays * odds(d - w->x, w->xx + WILD * WILD * n);
+
+        wild += f->likely[j] * stray;
+        f->likely[j] *= near + stray;
+        all += f->likely[j];
+        reads(w, d, n * (near + WILD * WILD * stray) / (near + stray));
+    }
+    for (int j = 0; j < BIRD_WAYS; j++)
+        f->likely[j] /= all;
+    for (int i = 0; i < f->doubts; i++)
+        strays_by(f, 1);
+    strays_by(f, wild / all);
+    f->is = blend(f->way, f->likely);
+    f->flies = moves_itself(&f->is);
+}
+
+void bird_follow_as(struct bird_focus *f, const struct bird_manner *as)
+{
+    f->more = f->as.across > 0 ? 0 : as->across;
+    f->as = *as;
+}
+
+static void sets_pace(struct bird_focus *f, double h)
+{
+    const double slips = 6 * f->read.spread * root(h) / max2(seen_at(f, FALLS), 1e-3);
+
+    f->pace = h > 0 ? 1 - ex(-h / ex(.4 * ln(max2(slips, 1e-9)))) : 1;
+}
+
+static double chance(const struct bird_focus *f) { return 2 * f->pace / (2 - f->pace) * (f->is.xx + square(f->read.spread)); }
+
 static double late(const struct bird_focus *f) { return max2(f->off * f->off - chance(f), 0); }
 
-/*
- * Whether the bird, expected at `from`, can be at x after h seconds without a
- * reading: off by no more than it is deep and three scatters, those of the
- * place, of how late that is and of the turn that the bird can have made in the
- * time.
- */
 static int can_be(const struct bird_focus *f, double x, double from, double h)
 {
     const double turn = seen_at(f, TURNS), gate = TIGHT * f->gate;
 
-    return mag(x - from) <= f->steep * f->size + root(gate * gate + 9 * late(f) + 3 * h * h * h * turn * turn);
+    return mag(x - from) <= f->steep * f->size + root(gate * gate + square(SIGMAS) * late(f) + 3 * h * h * h * turn * turn);
 }
 
-/*
- * Whether the bird is back at x after something else took the lens: it can have
- * gone there, and it is not on the side where that stands.
- */
+static double leaves(const struct bird_focus *f, double ms)
+{
+    double left = 0, strays = 1;
+
+    for (int j = 0; j < BIRD_WAYS; j++)
+        left += f->likely[j] * (1 - ex((f->met - ms) / KEEPS_MS[f->as.fast][j]));
+    for (int i = 0; i < f->doubts; i++)
+        strays *= f->strays;
+    return f->doubts ? left / (left + strays) : 0;
+}
+
+static int flies_off(const struct bird_focus *f) { return mag(f->is.v) > seen_at(f, WALKS) + SIGMAS * root(f->is.vv); }
+
 static int returns(const struct bird_focus *f, double x, double ms)
 {
     return can_be(f, x, f->from, (ms - f->left) / 1000) && f->side * (x - f->from) <= f->steep * f->size + TIGHT * f->gate;
 }
 
-/*
- * A reading far from the forecast is followed for itself, and takes the place of
- * the bird once it has lasted.  Soon, when it is the bird: it began where that
- * can have gone since its last reading or since something else took the lens, or
- * it comes nearer or goes away by itself, which nothing does that stands before
- * a bird or behind it.  What stands farther shows through whenever the box slips
- * and has to last longer; what stands nearer has come between, and waits as the
- * photographer wants it.  Beyond `most` nothing counts, but it may last.
- * 0: not yet; 1: it is the bird; -1: it is something else.
- */
-static int jumped(struct bird_focus *f, double ms, double d, double n, double most)
+static int agrees(const struct bird_focus *f, double d, double n) { return f->doubts && mag(d - f->other.x) <= GATE * root(f->other.xx + n); }
+
+static void casts_doubt(struct bird_focus *f, double ms, double d, double n)
 {
     struct bird_way *o = &f->other;
-    double wait;
-    int bird;
 
-    if (f->doubts && mag(d - o->x) <= GATE * root(o->xx + n)) {
+    if (agrees(f, d, n)) {
+        f->luck *= min2(GATE * root(o->xx + n) / finds_to(f), 1);
         reads(o, d, n);
         f->doubts++;
         f->against = 0;
-    } else if (!f->doubts || ++f->against > 1) {          /* one stray reading does not end it */
+    } else if (!f->doubts || ++f->against > 1) {
         *o = way_from(f, d, n);
         f->itself = can_be(f, d, f->is.x, (ms - f->met) / 1000) || (f->side && returns(f, d, ms));
         f->since = ms;
         f->doubts = 1;
+        f->luck = 1;
         f->against = 0;
     }
-    bird = f->itself || mag(o->v) > 3 * root(o->vv);
-    wait = bird ? SOON : o->x > f->is.x ? LATE : f->wait ? f->wait : SOON;
-    return f->doubts > 2 && o->x <= most && ms - f->since >= wait ? bird ? 1 : -1 : 0;
 }
 
-/* Place and speed of the bird.  sent: where the last order leads the lens by now; most: the farthest place that the bird can have reached; both um x 256.  out: place for the lens, its speed per ms, both um x 256. */
-void bird_follow(struct bird_focus *f, double ms, double sent, int dist, double most, double *out)
+static int jumped(struct bird_focus *f, double ms, double d, double n, double most)
 {
-    const double noise = f->spread, n = noise * noise, h = max2((ms - f->t) / 1000, 0), d = dist / 256., beyond = most / 256 + 3 * noise;
-    double gate;
-    int what;
-    const int ok = dist != BIRD_INVALID;
+    const struct bird_way *o = &f->other;
+    double wait;
+    int bird;
 
-    f->t = ms;
-    out[0] = ok ? dist : sent;
-    out[1] = 0;
-    if (ok)
-        f->read = ms;
-    if (!f->started) {
-        if (ok) {
-            f->is = way_from(f, d, n);
-            f->met = ms;
-            f->started = 1;
-            f->doubts = 0;
-            f->off = 0;
-            f->stir = f->swing;          /* nobody knows yet whether it moves */
-        }
+    casts_doubt(f, ms, d, n);
+    bird = f->itself || (moves_itself(o) && ms - f->flew < f->as.wait);
+    wait = !bird && (f->as.sure || (o->x > f->is.x && !f->as.looked)) ? f->as.wait : 0;
+    return f->luck < BY_CHANCE && o->x <= most && ms - f->since >= wait ? bird ? 1 : -1 : 0;
+}
+
+static void starts_over(struct bird_focus *f, double d, double errs)
+{
+    if (mag(d - f->way[BIRD_SITS].x) <= SIGMAS * root(f->way[BIRD_SITS].xx + errs * errs)) {
+        f->young = 0;
         return;
     }
-    /* how much the bird moves the readings say: below chance it goes more steadily than thought, and the place can be known better; above it the bird has gone another way.  One that flies can stop or turn within a second, however steadily it went */
-    f->stir = clip(f->stir * ex(2 * OFF_PACE * min2(f->off * f->off / chance(f) - 1, 10)), CALM, TURNS);
-    goes(&f->is, h, max2(seen_at(f, f->stir), mag(f->is.v)));
+    f->young--;
+    f->started = f->doubts = 0;
+    unsaid(f);
+}
+
+int bird_follow(struct bird_focus *f, double ms, double sent, const struct bird_read *read, struct bird_reach reach, double *out)
+{
+    const double h = max2((ms - f->t) / 1000, 0), d = read->d / 256.;
+    const int ok = read->d != BIRD_INVALID;
+    double n, beyond, gate, least;
+    int what, cover, near, alone, turned = 0;
+
+    if (ok && f->started && f->young)
+        starts_over(f, d, bird_errs(f, read));
+    if (ok) {
+        f->read = *read;
+        scatters(f, ms, d);
+    } else
+        f->read.spread = read->spread;
+    n = square(f->read.spread);
+    beyond = reach.far / 256 + SIGMAS * f->read.spread;
+    f->t = ms;
+    out[0] = ok ? read->d : sent;
+    out[1] = 0;
+    if (!f->started) {
+        if (ok)
+            bird_follow_from(f, ms, d, f->read.spread);
+        return ok && f->young < YOUNG;
+    }
+    f->flew = f->flies ? ms : f->flew;
+    forecast(f, h);
     if (f->doubts)
-        goes(&f->other, h, max2(seen_at(f, f->swing), mag(f->other.v)));
+        goes(f, &f->other, h, f->as.swing);
     gate = GATE * root(f->is.xx + n);
     if (!f->doubts)
-        f->gate = gate;          /* it grows with every reading that does not count, and would let the other layer in before its time */
-    if (ok && d <= beyond && mag(d - f->is.x) <= (f->wait ? TIGHT * min2(f->gate, gate) : gate)) {
-        f->off += OFF_PACE * (d - f->is.x - f->off);
-        reads(&f->is, d, n);
+        f->gate = gate;
+    if (f->as.sure)
+        gate = TIGHT * min2(f->gate, gate);
+    cover = ok && ((f->as.sure && f->as.covered && d < f->is.x - gate) || d < reach.near / 256 - SIGMAS * f->read.spread);
+    near = ok && !cover && d <= beyond && mag(d - f->is.x) <= gate;
+    alone = near && mag(d - f->is.x) > GATE * root(f->held + n) && !agrees(f, d, n);
+    if (alone)
+        casts_doubt(f, ms, d, n);
+    else if (near) {
+        f->doubts = agrees(f, d, n) ? 0 : f->doubts;
+        sets_pace(f, h);
+        f->off += f->pace * (d - f->is.x - f->off);
+        opens(f, max2(f->off * f->off - square(SIGMAS) / 2 * chance(f), 0));
+        weighs(f, d, n);
         f->doubts = 0;
-        f->met = ms;
-        if (returns(f, f->is.x, ms))
+        meets(f, ms);
+        if (returns(f, f->is.x, ms) || flies_off(f))
             f->side = 0;
-    } else if (ok && (what = jumped(f, ms, d, n, beyond))) {
-        if (!f->side && what < 0 && f->wait) {          /* a bird that is known */
+    } else if (ok && !cover && (what = jumped(f, ms, d, n, beyond))) {
+        turned = 1;
+        if (!f->side && what < 0 && f->as.sure && f->as.own) {
             f->side = f->other.x < f->is.x ? -1 : 1;
             f->from = f->is.x;
             f->left = ms;
         } else if (returns(f, f->other.x, ms))
             f->side = 0;
-        f->is = f->other;
-        f->met = ms;
+        starts(f, f->other);
+        meets(f, ms);
         f->doubts = 0;
         f->off = 0;
-        f->stir = f->swing;
-    } else
-        f->is.v *= ex(-1000 * h / BRAKE);          /* nothing to go by */
+    } else if (ok && !cover) {
+        const double left = leaves(f, ms);
+
+        for (int j = 0; j < BIRD_WAYS; j++)
+            f->way[j].v *= 1 - left;
+        f->is = blend(f->way, f->likely);
+    }
     out[0] = sent;
-    if (mag(f->is.x - sent / 256) > f->still || mag(f->is.v) * .05 > f->still) {          /* or gone before the next order can answer: a reading is 35 to 48 ms old when it comes */
+    least = max2(f->still, UNSURE * f->likely[0] * root(f->is.xx));
+    if (mag(f->is.x - sent / 256) > least || mag(f->is.v) * .05 > least) {
         out[0] = f->is.x * 256;
         out[1] = f->is.v * 256 / 1000;
     }
+    return turned;
 }
 
-/* What the lens says: the f-number, and with it what the photographer sees as sharp, um of focus both ways; and the magnification, or more. */
-void bird_lens(struct bird_focus *f, double number, double large)
+void bird_lens(struct bird_focus *f, double number, double large, double extends, double step)
 {
     f->sharp = SHARP * clip(number, 1, 64);
-    f->still = DEADBAND * f->sharp;
+    f->still = max2(DEADBAND * f->sharp, step / 2);
     f->large = large;
+    f->extends = extends;
+    if (f->known <= NOISE_TRUST) {
+        f->noise = f->read.spread = max2(f->sharp, NOISE_LEAST);
+        f->said = square(f->noise);
+    }
     leans(f);
 }
 
-/*
- * The part in the frame is in focus: the lens is off it by less than a sharp
- * picture allows, nine times of ten.  What is not known about its place
- * counts against it once each: the scatter, which goes with every reading, the
- * shape, which does not, and by how much the readings show that the place is
- * late.  A lens that stands right there can be off to either side, as if it
- * stood .4 scatters away.  lens: where it is, um; was: the answer before, which
- * goes only when seven times of ten are not left, or with the third reading
- * elsewhere.
- */
-int bird_in_focus(const struct bird_focus *f, double ms, double lens, int was)
-{
-    const double s = root(f->is.xx + f->blind + late(f));
+static double errs_of(const struct bird_focus *f, const struct bird_way *w) { return root(w->xx + f->read.blind + late(f)); }
 
-    return f->started && !f->side && f->doubts < (was ? 3 : 1) && ms - f->read <= AGREES_MS && max2(mag(f->is.x - lens), .4 * s) + (was ? SURE_STAYS : SURE) * s <= f->sharp;
+int bird_in_focus(const struct bird_focus *f, double ms, double ago, double lens, int was)
+{
+    struct bird_way way[BIRD_WAYS], is;
+    double s;
+
+    for (int j = 0; j < BIRD_WAYS; j++)
+        way[j] = f->way[j];
+    is = all_go(f, way, f->likely, max2(ago, 0) / 1000);
+    s = errs_of(f, &is);
+    return f->started && !f->side && leaves(f, ms) <= WRONG && max2(mag(is.x - lens), .4 * s) + (was ? SURE_STAYS : SURE) * s <= f->sharp;
 }
+
+int bird_reached(const struct bird_focus *f, double lens) { return f->started && !f->doubts && mag(f->is.x - lens) <= f->sharp; }
+
+struct bird_reach bird_keeps(const struct bird_focus *f, double ms)
+{
+    const double h = (ms - f->met) / 1000, turn = seen_at(f, TURNS), gate = TIGHT * f->gate, from = f->side ? f->from : f->is.x;
+    const double off = f->steep * f->size + root(gate * gate + square(SIGMAS) * late(f) + 3 * h * h * h * turn * turn);
+
+    if (ms - f->met >= f->as.wait)
+        return (struct bird_reach){ -ANYWHERE, ANYWHERE };
+    return (struct bird_reach){ min2(f->is.x, from) - off, max2(f->is.x, from) + off };
+}
+
+int bird_finds_in(const struct bird_focus *f, struct bird_reach where) { return where.far - where.near <= 2 * finds_to(f); }
+
+int bird_on_its_way(const struct bird_focus *f, double lens, double moved) { return f->started && mag(moved) > f->still && moved * (f->is.x - lens) > 0 && mag(f->is.x - lens) > finds_to(f); }
+
+int bird_within_sight(const struct bird_focus *f, double lens) { return f->started && mag(f->is.x - lens) + SIGMAS * errs_of(f, &f->is) <= finds_to(f); }
 
 void bird_focus_start(struct bird_focus *f)
 {
-    clear(f, sizeof *f);
-    f->noise = f->spread = NOISE_FIRST;
+    clear(f, __builtin_offsetof(struct bird_focus, map));
+    f->can = (struct bird_reach){ -ANYWHERE, ANYWHERE };
+    f->bare = (struct bird_reach){ 0, 0 };
     f->known = NOISE_TRUST;
-    bird_lens(f, 1, 1);
-    f->swing = SWING;
+    f->young = YOUNG;
+    bird_lens(f, 1, 1, 0, 0);
+    f->strays = ASTRAY;
+    f->weighed = 1 / ASTRAY;
+    f->as.swing = SWING;
+    f->as.own = 1;
+    f->pace = 1;
 }
