@@ -82,6 +82,8 @@ static inline int ext_is_video_mode(void) {
 #define ROM_REDRAW            FN(0x403efed8, void (*)(uintptr_t, uint32_t, uint32_t))
 #define ROM_TIMER_START       FN(0x403d7084, int (*)(uint32_t, uint32_t, void (*)(void)))
 #define ROM_TIMER_CANCEL      FN(0x403d7144, void (*)(uint32_t))
+#define ROM_STOCK_UP_ACTION   FN(0x403b1b74, int (*)(void *))
+#define ROM_STOCK_DOWN_ACTION FN(0x403b1b8c, int (*)(void *))
 #define ROM_STOCK_BACK_ACTION FN(0x403b1ba4, void (*)(void *))
 #define ROM_HEAP_ALLOC        FN(0x40d2c408, void *(*)(uint32_t, uint32_t))
 
@@ -429,6 +431,11 @@ typedef struct {
     uint32_t z8ui_epoch;
     void    *z8ui_font_glue;
     uint32_t z8ui_strip_back;
+    uint8_t  z8ui_active;
+    uint8_t  z8ui_content_hidden;
+    uint8_t  z8ui_settle_ticks;
+    uint8_t  z8ui_focus_mem[20];
+    ExtSnapshot z8ui_snap;
 #endif
 } ExtUiCtx;
 
@@ -469,6 +476,52 @@ typedef struct {
     uint8_t  ready;
 } ExtZ8FontGlue;
 
+#define EXT_Z8UI_MAX_ROWS   32u
+#define EXT_Z8UI_LABEL_MAX  96u
+#define EXT_Z8UI_VALUE_MAX  96u
+#define EXT_Z8UI_HELP_MAX   256u
+
+/* Binary-compatible with Z8UI adapter/z8ui_page_lvgl.h */
+typedef struct {
+    uint16_t id;
+    uint8_t  kind;
+    uint8_t  state;
+    uint8_t  checked;
+    char     label[EXT_Z8UI_LABEL_MAX];
+    char     value[EXT_Z8UI_VALUE_MAX];
+    char     help[EXT_Z8UI_HELP_MAX];
+} ExtZ8UiPageRow;
+
+typedef struct {
+    uint16_t       page_id;
+    uint8_t        count;
+    char           title[EXT_Z8UI_LABEL_MAX];
+    char           footer_hint[EXT_Z8UI_LABEL_MAX];
+    char           footer_status[EXT_Z8UI_VALUE_MAX];
+    char           help_close_hint[32];
+    ExtZ8UiPageRow rows[EXT_Z8UI_MAX_ROWS];
+} ExtZ8UiPageModel;
+
+typedef struct {
+    uint32_t kind;
+    int16_t  x;
+    int16_t  y;
+    int16_t  steps;
+} ExtZ8UiPageInput;
+
+enum {
+    EXT_Z8UI_IN_UP   = 1u,
+    EXT_Z8UI_IN_DOWN = 2u,
+    EXT_Z8UI_IN_OK   = 5u,
+    EXT_Z8UI_IN_BACK = 6u,
+    EXT_Z8UI_IN_HELP = 7u
+};
+
+typedef struct {
+    int  (*build_model)(void *user_data, ExtZ8UiPageModel *out_model);
+    void  *user_data;
+} ExtZ8UiPageProvider;
+
 typedef struct {
     uint32_t magic;
     uint32_t version;
@@ -501,6 +554,12 @@ typedef struct {
                                int32_t body_lh, int32_t body_bl,
                                const ExtZ8UiFontProvider *small_prov,
                                int32_t small_lh, int32_t small_bl);
+    uint32_t (*host_set_provider)(void *host, const ExtZ8UiPageProvider *provider);
+    uint32_t (*host_get_focus)(const void *host);
+    int      (*host_is_modal_open)(const void *host);
+    uint32_t (*host_set_alert)(void *host, const char *title_utf8, const char *body_utf8);
+    uint32_t (*host_view_input)(void *host, const ExtZ8UiPageInput *in);
+    size_t   (*utf16_to_utf8)(char *dst, size_t dst_cap, const uint16_t *src);
 } ExtZ8UiEntryTable;
 
 _Static_assert(offsetof(ExtZ8UiEntryTable, view_is_config) == 48u, "Z8UI view_is_config offset");
@@ -509,6 +568,18 @@ _Static_assert(offsetof(ExtZ8UiEntryTable, host_sync_state) == 72u, "Z8UI host_s
 _Static_assert(offsetof(ExtZ8UiEntryTable, host_close) == 96u, "Z8UI host_close offset");
 _Static_assert(offsetof(ExtZ8UiEntryTable, zp_native_wait) == 208u, "Z8UI zp_native_wait offset");
 _Static_assert(offsetof(ExtZ8UiEntryTable, host_set_fonts) == 216u, "Z8UI host_set_fonts offset");
+_Static_assert(offsetof(ExtZ8UiEntryTable, host_set_provider) == 224u, "Z8UI host_set_provider offset");
+_Static_assert(offsetof(ExtZ8UiEntryTable, host_get_focus) == 232u, "Z8UI host_get_focus offset");
+_Static_assert(offsetof(ExtZ8UiEntryTable, host_is_modal_open) == 240u, "Z8UI host_is_modal_open offset");
+_Static_assert(offsetof(ExtZ8UiEntryTable, host_set_alert) == 248u, "Z8UI host_set_alert offset");
+_Static_assert(offsetof(ExtZ8UiEntryTable, host_view_input) == 256u, "Z8UI host_view_input offset");
+_Static_assert(offsetof(ExtZ8UiEntryTable, utf16_to_utf8) == 264u, "Z8UI utf16_to_utf8 offset");
+
+/* Forward declarations for single-source-of-truth model builder. */
+static const Z8UiRow *page_row(const ExtUiCtx *u, uint32_t view, uint32_t row);
+static const ExtLabel4 *row_help(const ExtUiCtx *u, uint32_t view, uint32_t row);
+static void format_row(const ExtUiCtx *u, const ExtSnapshot *s, uint32_t row, uint32_t lang, Z8UiLine *b);
+static void st_u16(uint8_t *m, uint16_t v);
 
 static bool ext_z8font_get_dsc(void *ud, uint32_t unicode,
                                uint16_t *adv_w, uint16_t *box_w, uint16_t *box_h,
@@ -605,51 +676,249 @@ static void ext_z8ui_set_native_content_vis(uint8_t *page, uint32_t vis) {
     unlock_fn(mtx);
 }
 
-__attribute__((section(".menu_aux.mp.z8ui"), noinline))
-static void ext_z8ui_close(ExtUiCtx *u) {
-    if (!u || !u->z8ui_host) return;
+__attribute__((section(".reserve_font_b.z8ui"), noinline, minsize))
+static void ext_z8ui_legacy_meta(const ExtUiCtx *u, const ExtSnapshot *s, uint32_t lr,
+                                 uint8_t *kind, uint8_t *state, uint8_t *checked) {
+    uint8_t k = Z8UI_KIND_ACTION, st = 0u, ch = 0u;
+    switch (u->view) {
+    case VIEW_C64:
+        if (lr == 1u || lr == 4u) k = Z8UI_KIND_CHOICE;
+        else if (lr == 2u) { k = Z8UI_KIND_TOGGLE; ch = s->c64_hide_c20 ? 1u : 0u; }
+        else if (lr == 3u) k = Z8UI_KIND_LINK;
+        else if (lr >= 6u) k = Z8UI_KIND_INFO;
+        break;
+    case VIEW_C64_DEL:
+        if (u->c64_del_count == 0u) k = Z8UI_KIND_INFO;
+        break;
+    case VIEW_SQ:
+        if (lr == 1u) { k = Z8UI_KIND_TOGGLE; ch = s->sq_master_on ? 1u : 0u; }
+        else if (lr != 3u) k = Z8UI_KIND_INFO;
+        break;
+    case VIEW_FACEPRIO:
+        if (lr == 1u || lr == 5u || lr == 6u) k = Z8UI_KIND_CHOICE;
+        else if (lr == 2u) k = (s->fp_enroll_state == Z8_ENROLL_IDLE) ? Z8UI_KIND_LINK : Z8UI_KIND_ACTION;
+        else if (lr == 3u) k = Z8UI_KIND_LINK;
+        else if (lr == 4u) { k = Z8UI_KIND_TOGGLE; ch = s->fp_blue_box_on ? 1u : 0u; }
+        else if (lr == 7u) { k = Z8UI_KIND_TOGGLE; ch = s->fp_auto_learn_on ? 1u : 0u; }
+        else if (lr >= 9u) k = Z8UI_KIND_INFO;
+        break;
+    case VIEW_FACE_LIST:
+        k = Z8UI_KIND_LINK;
+        break;
+    case VIEW_FACE_DETAIL: {
+        uint32_t sl = (u->face_sel_slot < Z8_ENROLL_MAX_UI_PERSONS) ? u->face_sel_slot : 0u;
+        if (lr == 1u) { k = Z8UI_KIND_TOGGLE; ch = s->fp_persons[sl].enabled ? 1u : 0u; }
+        else if (lr == 5u || lr == 6u) k = Z8UI_KIND_LINK;
+        break;
+    }
+    case VIEW_AF_OPT:
+    case VIEW_AF_MORE: {
+        uint32_t ar = af_row(u->view, lr);
+        st = af_gray(s, ar) ? 1u : 0u;
+        if (ar == 10u) k = Z8UI_KIND_LINK;
+        else if (ar == 9u) k = Z8UI_KIND_INFO;
+        else if (ar == 2u || ar == 8u || ar == 12u) k = Z8UI_KIND_CHOICE;
+        else {
+            k = Z8UI_KIND_TOGGLE;
+            if (ar == 1u) ch = s->af_master_on ? 1u : 0u;
+            else if (ar == 3u) ch = (s->af_pol_feat_mask & Z8_POL_FEAT_STICKY) ? 1u : 0u;
+            else if (ar == 4u) ch = (s->af_pol_feat_mask & Z8_POL_FEAT_COAST_REACQ) ? 1u : 0u;
+            else if (ar == 5u) ch = (s->af_pol_feat_mask & Z8_POL_FEAT_PART_STAB) ? 1u : 0u;
+            else if (ar == 6u) ch = (Z8_AF_EFFECTIVE_B1(s->af_preset, s->af_b1_feat_mask) & Z8_B1_FEAT_DEPTH_SHRINK) ? 1u : 0u;
+            else if (ar == 7u) ch = s->af_wave2_on ? 1u : 0u;
+            else if (ar == 11u) ch = s->af_follow_subject ? 1u : 0u;
+            else if (ar == 13u) ch = s->af_bird_on ? 1u : 0u;
+        }
+        break;
+    }
+    case VIEW_DIAG:
+        if (lr != 5u) k = Z8UI_KIND_INFO;
+        break;
+    default:
+        break;
+    }
+    *kind = k; *state = st; *checked = ch;
+}
+
+__attribute__((section(".reserve_font_b.z8ui"), noinline, minsize))
+static int ext_z8ui_build_model(void *ud, ExtZ8UiPageModel *m) {
+    ExtUiCtx *u = (ExtUiCtx *)ud;
     const ExtZ8UiEntryTable *tbl = ext_z8ui_table();
-    if (u->page) ext_z8ui_set_native_content_vis(u->page, 1u);
-    if (tbl) (void)tbl->host_close(u->z8ui_host);
+    if (!u || !m || !tbl || !tbl->utf16_to_utf8) return -1;
+    ExtSnapshot *snap = &u->z8ui_snap;
+    ext_cfg_snapshot(snap);
+    if (snap->safe_bypass) return 1;
+
+    uint32_t lang = ROM_LANGUAGE();
+    u->help_empty = !snap->fp_person_count;
+    u->z8ui_strip_back = 1u;
+
+    const Z8UiPage *table = z8ui_page(u->view);
+    uint32_t cnt = 0u;
+    if (table) {
+        uint32_t raw_n = z8ui_layout(table, snap, u->shown);
+        for (uint32_t k = 0u; k < raw_n; ++k) {
+            if (table->rows[u->shown[k]].kind == Z8UI_KIND_BACK) continue;
+            u->shown[cnt++] = u->shown[k];
+        }
+        u->shown_count = cnt;
+    } else if (u->view == VIEW_C64_DEL) {
+        u->c64_del_count = ext_cfg_list_c64_slots(u->c64_del_items, 110u);
+        if (u->c64_del_count > 110u) u->c64_del_count = 110u;
+        uint32_t max_p = (u->c64_del_count > 0u) ? ((u->c64_del_count - 1u) / C64_DEL_PAGE_SIZE) : 0u;
+        if (u->c64_del_page > max_p) u->c64_del_page = max_p;
+        cnt = c64_del_layout(u->c64_del_count, u->c64_del_page, NULL, NULL, NULL, NULL);
+        if (cnt > 1u) cnt -= 1u;
+    } else {
+        cnt = view_row_count(u->view, snap);
+        if (cnt > 1u) cnt -= 1u;
+    }
+    u->row_count = cnt;
+    m->page_id = (uint16_t)u->view;
+    tbl->utf16_to_utf8(m->footer_status, sizeof(m->footer_status),
+                       pick4((snap->active_drive == 2u) ? &k_st_pure_b : &k_st_pure_a, lang));
+
+    uint32_t out_n = (cnt < EXT_Z8UI_MAX_ROWS) ? cnt : EXT_Z8UI_MAX_ROWS;
+    for (uint32_t i = 0u; i < out_n; ++i) {
+        ExtZ8UiPageRow *dst = &m->rows[i];
+        dst->id = (uint16_t)(i + 1u);
+        const Z8UiRow *r = page_row(u, u->view, i);
+        if (r) {
+            dst->kind    = r->kind;
+            dst->state   = (z8ui_state(r, snap) == Z8UI_GREY) ? 1u : 0u;
+            dst->checked = z8ui_checked(r, snap) ? 1u : 0u;
+        } else {
+            ext_z8ui_legacy_meta(u, snap, i + 1u, &dst->kind, &dst->state, &dst->checked);
+        }
+
+        Z8UiLine wb;
+        format_row(u, snap, i, lang, &wb);
+        uint16_t *src = wb.buf;
+        if (dst->kind == Z8UI_KIND_PICK && wb.len >= 2u &&
+            (src[0] == '*' || src[0] == ' ') && src[1] == ' ') {
+            src += 2u;
+        }
+        uint32_t sep = 0u;
+        while (src[sep] && !(src[sep] == ':' && src[sep + 1u] == ' ')) ++sep;
+        if (src[sep] == ':' && src[sep + 1u] == ' ') {
+            src[sep] = 0u;
+            tbl->utf16_to_utf8(dst->label, sizeof(dst->label), src);
+            if (dst->kind != Z8UI_KIND_TOGGLE) {
+                tbl->utf16_to_utf8(dst->value, sizeof(dst->value), src + sep + 2u);
+            }
+        } else {
+            size_t ln = tbl->utf16_to_utf8(dst->label, sizeof(dst->label), src);
+            if (dst->kind == Z8UI_KIND_LINK) {
+                while (ln > 0u && dst->label[ln - 1u] == ' ') dst->label[--ln] = 0;
+                if (ln > 0u && dst->label[ln - 1u] == '>') {
+                    dst->label[--ln] = 0;
+                    while (ln > 0u && dst->label[ln - 1u] == ' ') dst->label[--ln] = 0;
+                }
+            }
+        }
+        const ExtLabel4 *hl = row_help(u, u->view, i);
+        if (hl) {
+            tbl->utf16_to_utf8(dst->help, sizeof(dst->help), pick4(hl, lang));
+        }
+    }
+    m->count = (uint8_t)out_n;
+    return 0;
+}
+
+__attribute__((section(".menu_aux.mp.z8ui"), noinline, minsize))
+static void ext_z8ui_show_notice(ExtUiCtx *u, uint32_t lang) {
+    const ExtZ8UiEntryTable *tbl = ext_z8ui_table();
+    if (!u || !u->z8ui_host || !tbl || tbl->struct_size < sizeof(ExtZ8UiEntryTable) ||
+        !tbl->host_set_alert || !tbl->utf16_to_utf8) return;
+    char body[256];
+    tbl->utf16_to_utf8(body, sizeof(body), pick4(&notice_text[0], lang));
+    (void)tbl->host_set_alert(u->z8ui_host, NULL, body);
+}
+
+__attribute__((section(".menu_aux.mp.z8ui"), noinline, minsize))
+static void ext_z8ui_close(ExtUiCtx *u) {
+    if (!u) return;
+    const ExtZ8UiEntryTable *tbl = ext_z8ui_table();
+    if (u->page && u->z8ui_content_hidden) {
+        ext_z8ui_set_native_content_vis(u->page, 1u);
+    }
+    u->z8ui_content_hidden = 0u;
+    u->z8ui_active = 0u;
+    if (u->z8ui_host && tbl) (void)tbl->host_close(u->z8ui_host);
     u->z8ui_last_focus = UINT32_MAX;
     u->z8ui_last_hash = 0u;
 }
 
-__attribute__((section(".menu_aux.mp.z8ui"), noinline))
-static void ext_z8ui_present(ExtUiCtx *u, uint8_t *page, const ExtSnapshot *snap,
-                             uint32_t lang, uint32_t focus, uint32_t state_hash, int force) {
-    if (!u || !page || !snap) return;
+__attribute__((section(".menu_aux.mp.z8ui"), noinline, minsize))
+static void ext_z8ui_mirror_focus(ExtUiCtx *u, const ExtZ8UiEntryTable *tbl) {
+    if (!u || !u->z8ui_host || !tbl || !tbl->host_get_focus) return;
+    uint32_t f = tbl->host_get_focus(u->z8ui_host);
+    u->z8ui_last_focus = f;
+    if (u->view < 20u) u->z8ui_focus_mem[u->view] = (uint8_t)f;
+    if (u->page && f < EXT_CHILD_ROWS) {
+        st_u16(u->page + 0x32u, (uint16_t)f);
+        st_u16(u->page + 0x58u, 0u);
+    }
+}
+
+__attribute__((section(".menu_aux.mp.z8ui"), noinline, minsize))
+static int ext_z8ui_content_visible(uint8_t *page) {
+    if (!page) return 0;
+    void *content = *(void **)(page + 32u);
+    void *surface = *(void **)(page + 24u);
+    if (!content || content == surface) return 0;
+    uintptr_t a = (uintptr_t)content;
+    if (a < fx_native_display_profile.ram_begin || a >= fx_native_display_profile.ram_end) return 0;
+    return (*(const volatile uint32_t *)((const uint8_t *)content + 0x28u) != 0u) ? 1 : 0;
+}
+
+__attribute__((section(".menu_aux.mp.z8ui"), noinline, minsize))
+static int ext_z8ui_present(ExtUiCtx *u, uint8_t *page, const ExtSnapshot *snap,
+                            uint32_t lang, uint32_t focus, uint32_t state_hash, int force) {
+    if (!u || !page || !snap) return 0;
     const ExtZ8UiEntryTable *tbl = ext_z8ui_table();
-    if (!tbl) return;
-    if (snap->safe_bypass || !tbl->view_is_config(u->view)) {
+    if (!tbl || tbl->struct_size < sizeof(ExtZ8UiEntryTable) || !tbl->host_set_provider) return 0;
+    if (snap->safe_bypass) {
         ext_z8ui_close(u);
-        return;
+        return 0;
     }
     if (!u->z8ui_host) {
         void *mem = ROM_HEAP_ALLOC(tbl->host_bytes, 0u);
-        if (!mem) return;
+        if (!mem) return 0;
         memset(mem, 0, tbl->host_bytes);
         u->z8ui_host = mem;
         u->z8ui_last_focus = UINT32_MAX;
         u->z8ui_last_hash = 0u;
     }
+    ExtZ8UiPageProvider prov = { ext_z8ui_build_model, u };
+    (void)tbl->host_set_provider(u->z8ui_host, &prov);
     ext_z8ui_ensure_fonts(u, tbl, lang);
-    if (!force && focus == u->z8ui_last_focus && state_hash == u->z8ui_last_hash &&
-        (!tbl->zp_native_wait || tbl->zp_native_wait(u->z8ui_host, 0u, UINT32_MAX) != 0u)) return;
+    if (ext_z8ui_content_visible(page)) {
+        force = 1;
+    }
+    if (!force && (focus == UINT32_MAX || focus == u->z8ui_last_focus) &&
+        state_hash == u->z8ui_last_hash &&
+        (!tbl->zp_native_wait || tbl->zp_native_wait(u->z8ui_host, 0u, UINT32_MAX) != 0u)) {
+        return 1;
+    }
     ext_z8ui_set_native_content_vis(page, 0u);
+    u->z8ui_content_hidden = 1u;
     uint32_t rc = tbl->host_sync_state(u->z8ui_host, u->view, lang, focus);
     if (rc != 0u) {
         u->z8ui_epoch += 1u;
         ExtZ8UiOutput out = { u->z8ui_epoch, 0u, 720u, 480u, 76, 0, 644, 480 };
         rc = tbl->host_open(u->z8ui_host, page, &out, u->view, lang, ext_z8ui_snapshot_cb, NULL);
-        if (rc == 0u) {
+        if (rc == 0u && focus != UINT32_MAX) {
             (void)tbl->host_sync_state(u->z8ui_host, u->view, lang, focus);
         }
     }
     if (rc == 0u) {
-        u->z8ui_last_focus = focus;
+        u->z8ui_active = 1u;
         u->z8ui_last_hash = state_hash;
+        ext_z8ui_mirror_focus(u, tbl);
+        return 1;
     }
+    return 0;
 }
 #endif
 
@@ -777,7 +1046,6 @@ __attribute__((section(".menu_aux.mp.z8ui"), noinline))
 static uint32_t ext_z8ui_legacy_offset(const ExtUiCtx *u, uint32_t view) {
 #if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
     if (!u || !u->z8ui_strip_back || z8ui_page(view)) return 0u;
-    if (view == VIEW_C64_DEL && u->c64_del_count == 0u) return 0u;
     return 1u;
 #else
     (void)u; (void)view;
@@ -1332,7 +1600,7 @@ static void maybe_timer(ExtUiCtx *u) {
     if (u && u->active && !timer_active(NULL)) {
         u->timer_epoch = u->epoch;
 #if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
-        uint32_t period = ext_z8ui_table() ? 60u : 200u;
+        uint32_t period = (u->z8ui_active && (u->bound == 1u || u->z8ui_settle_ticks < 4u)) ? 60u : 200u;
 #else
         uint32_t period = 200u;
 #endif
@@ -1350,7 +1618,14 @@ static void render_view(ExtUiCtx *u, uint8_t *page, int relayout, int restore_ro
 #if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
     {
         const ExtZ8UiEntryTable *zt = ext_z8ui_table();
-        u->z8ui_strip_back = (!snap.safe_bypass && zt && zt->view_is_config(u->view)) ? 1u : 0u;
+        int z8_ok = (!snap.safe_bypass && zt &&
+                     zt->struct_size >= sizeof(ExtZ8UiEntryTable) &&
+                     zt->host_set_provider != NULL);
+        u->z8ui_strip_back = z8_ok ? 1u : 0u;
+        if (!z8_ok && u->z8ui_active) {
+            ext_z8ui_close(u);
+            u->bound = 0u;
+        }
     }
 #endif
     if (table) {
@@ -1389,6 +1664,36 @@ static void render_view(ExtUiCtx *u, uint8_t *page, int relayout, int restore_ro
     h ^= (u->view << 24u) ^ (lang << 16u) ^ (u->reset_armed << 8u) ^
          (u->face_sel_slot << 4u) ^ (u->face_video_warn << 3u) ^ (u->face_del_armed << 2u) ^ u->reset_done ^
          (u->c64_del_page << 12u) ^ (u->c64_del_armed_idx << 5u);
+
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
+    if (u->z8ui_strip_back) {
+        u->row_count = cnt;
+        if (!u->bound) {
+            /* One-time Nikon 0x5D5 page-open handshake with native content hidden so
+             * Nikon releases its page-transition key gate without drawing old rows. */
+            ext_z8ui_set_native_content_vis(page, 0u);
+            u->z8ui_content_hidden = 1u;
+            ROM_ROW_FOCUS(page, 0u, 1u);
+            ROM_MARK(page + 0x18u, UINT64_C(0x403efe48));
+            ROM_REDRAW(UINT64_C(0x403efe74), 3u, 7u);
+        }
+        uint32_t want_focus = (relayout || restore_root)
+            ? ((u->view < 20u) ? (uint32_t)u->z8ui_focus_mem[u->view] : 0u)
+            : UINT32_MAX;
+        if (want_focus != UINT32_MAX && cnt > 0u && want_focus >= cnt) want_focus = cnt - 1u;
+        int force = (!u->bound || relayout || restore_root || lang != u->language || h != u->last_hash);
+        if (ext_z8ui_present(u, page, &snap, lang, want_focus, h, force)) {
+            if (!u->bound) u->bound = 1u;
+            u->language = lang;
+            u->last_hash = h;
+            maybe_timer(u);
+            return;
+        }
+        /* Allocation / open failure: fall back cleanly to native 0x5D5 rendering. */
+        u->z8ui_strip_back = 0u;
+        u->z8ui_active = 0u;
+    }
+#endif
 
     if (!u->bound || relayout || cnt != u->row_count || lang != u->language || h != u->last_hash) {
         if (lang != u->language && u->bound) {
@@ -1433,9 +1738,6 @@ static void render_view(ExtUiCtx *u, uint8_t *page, int relayout, int restore_ro
         ROM_MARK(page + 0x18u, UINT64_C(0x403efe48));
         ROM_REDRAW(UINT64_C(0x403efe74), 3u, 7u);
     }
-#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
-    ext_z8ui_present(u, page, &snap, lang, abs_row(page), h, relayout ? 1 : 0);
-#endif
     maybe_timer(u);
 }
 
@@ -1462,6 +1764,12 @@ int ext_menu_entry(void *page) {
         u->reset_armed = 0u;
         u->reset_done = 0u;
         u->language = UINT32_MAX;
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
+        u->z8ui_active = 0u;
+        u->z8ui_content_hidden = 0u;
+        u->z8ui_settle_ticks = 0u;
+        memset(u->z8ui_focus_mem, 0, sizeof(u->z8ui_focus_mem));
+#endif
         widgets_lease(u, 1);
     } else {
         u->help_pending = 0u;
@@ -1496,6 +1804,16 @@ int ext_menu_refresh(void *page) {
     u->help_pending = 0u;
     /* Do NOT consume u->bound==1 here: Nikon may still run ROM_LIST_LAYOUT right after
      * refresh during page open. Re-apply layout now AND let the first 200ms timer confirm it. */
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
+    if (u->z8ui_active) {
+        u->z8ui_content_hidden = 0u;
+        u->z8ui_settle_ticks = 0u;
+        u->z8ui_last_hash = 0u;
+        u->last_hash = 0u;
+        render_view(u, (uint8_t *)page, 0, 0);
+        return 0;
+    }
+#endif
     render_view(u, (uint8_t *)page, (u->bound == 1u) ? 1 : 0, 0);
     return 0;
 }
@@ -1517,6 +1835,18 @@ void ext_menu_timer(void) {
         maybe_timer(u);
         return;
     }
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
+    if (u->z8ui_active) {
+        if (u->bound == 1u || u->z8ui_settle_ticks < 4u) {
+            u->bound = 2u;
+            ++u->z8ui_settle_ticks;
+            u->z8ui_last_hash = 0u;
+            u->last_hash = 0u;
+        }
+        render_view(u, u->page, 0, 0);
+        return;
+    }
+#endif
     int first_post_entry = (u->bound == 1u);
     if (first_post_entry) {
         u->bound = 2u;
@@ -1556,7 +1886,15 @@ static void leave_subview(ExtUiCtx *u) {
         u->view = (u->face_sel_slot < 8u) ? VIEW_FACE_DETAIL :
             (u->face_sel_slot == 9u) ? VIEW_FACE_LIST : VIEW_FACEPRIO;
         if (u->face_sel_slot >= 8u) u->face_sel_slot = 0u;
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
+        if (u->z8ui_active && u->view < 20u) {
+            u->z8ui_focus_mem[u->view] = (uint8_t)(origin > 0u ? origin - 1u : 0u);
+        }
+#endif
         render_view(u, u->page, 1, 0);
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
+        if (u->z8ui_active) return;
+#endif
         if (origin < u->row_count && abs_row(u->page) != origin) {
             ROM_ROW_FOCUS(u->page, abs_row(u->page), 0u);
             st_u16(u->page + 0x32u, (uint16_t)origin);
@@ -1581,10 +1919,48 @@ static void leave_subview(ExtUiCtx *u) {
     render_view(u, u->page, 1, 1);
 }
 
+__attribute__((section(".menu_aux.mp.z8ui"), noinline, minsize))
+int ext_menu_nav_action(void *action_arg) {
+    ExtMenuAction *a = (ExtMenuAction *)action_arg;
+    if (!a) return 0;
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
+    ExtUiCtx *u = ui_ctx_get(0);
+    if (u && u->active && u->z8ui_active && u->z8ui_host &&
+        u->page == a->page && same_ext_page(a->page)) {
+        const ExtZ8UiEntryTable *tbl = ext_z8ui_table();
+        if (tbl && tbl->struct_size >= sizeof(ExtZ8UiEntryTable) && tbl->host_view_input) {
+            if (u->z8ui_settle_ticks < 4u || ext_z8ui_content_visible(u->page)) {
+                ext_z8ui_set_native_content_vis(u->page, 0u);
+            }
+            ExtZ8UiPageInput in = {
+                (a->event == 0x283u || a->event == 0x29du) ? EXT_Z8UI_IN_UP : EXT_Z8UI_IN_DOWN,
+                0, 0, 0
+            };
+            (void)tbl->host_view_input(u->z8ui_host, &in);
+            ext_z8ui_mirror_focus(u, tbl);
+            return 0;
+        }
+    }
+#endif
+    if (a->event == 0x283u || a->event == 0x29du) return ROM_STOCK_UP_ACTION(a);
+    return ROM_STOCK_DOWN_ACTION(a);
+}
+
 int ext_menu_help_action(void *action_arg) {
     ExtMenuAction *a = (ExtMenuAction *)action_arg;
     ExtUiCtx *u = ui_ctx_get(0);
     if (a && u && u->active && u->page == a->page && same_ext_page(a->page)) {
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
+        if (u->z8ui_active && u->z8ui_host) {
+            const ExtZ8UiEntryTable *tbl = ext_z8ui_table();
+            if (tbl && tbl->struct_size >= sizeof(ExtZ8UiEntryTable) && tbl->host_view_input) {
+                a->target = UI_STAY;
+                ExtZ8UiPageInput in = { EXT_Z8UI_IN_HELP, 0, 0, 0 };
+                (void)tbl->host_view_input(u->z8ui_host, &in);
+                return 0;
+            }
+        }
+#endif
         u->help_saved_view = u->view;
         u->help_saved_row = abs_row(u->page);
         u->help_pending = 1u;
@@ -1599,10 +1975,27 @@ int ext_menu_back_action(void *action_arg) {
     ExtMenuAction *a = (ExtMenuAction *)action_arg;
     if (!a) return 0;
     ExtUiCtx *u = ui_ctx_get(0);
-    if (u && u->active && u->page == a->page && same_ext_page(a->page) && u->view != VIEW_ROOT) {
-        a->target = UI_STAY;
-        leave_subview(u);
-    } else if (a->event == UI_LEFT || a->event == UI_TOUCH_BACK) {
+    if (u && u->active && u->page == a->page && same_ext_page(a->page)) {
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
+        if (u->z8ui_active && u->z8ui_host) {
+            const ExtZ8UiEntryTable *tbl = ext_z8ui_table();
+            if (tbl && tbl->struct_size >= sizeof(ExtZ8UiEntryTable) &&
+                tbl->host_is_modal_open && tbl->host_view_input &&
+                tbl->host_is_modal_open(u->z8ui_host)) {
+                a->target = UI_STAY;
+                ExtZ8UiPageInput in = { EXT_Z8UI_IN_BACK, 0, 0, 0 };
+                (void)tbl->host_view_input(u->z8ui_host, &in);
+                return 0;
+            }
+        }
+#endif
+        if (u->view != VIEW_ROOT) {
+            a->target = UI_STAY;
+            leave_subview(u);
+            return 0;
+        }
+    }
+    if (a->event == UI_LEFT || a->event == UI_TOUCH_BACK) {
         ROM_STOCK_BACK_ACTION(a);
     }
     return 0;
@@ -1628,6 +2021,9 @@ static void open_view(ExtUiCtx *u, uint32_t view) {
         ROM_VIEW_RECT(ROM_VIEW_ID(2u), u->root_view);
     }
     u->view = view;
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
+    if (view < 20u) u->z8ui_focus_mem[view] = 0u;
+#endif
     u->reset_armed = 0u;
     u->reset_done = 0u;
     u->face_del_armed = 0u;
@@ -1642,6 +2038,21 @@ int ext_menu_activate(void *action_arg) {
     uint32_t ev = a->event;
     if (ev != 0x286u && ev != 0x28bu && ev != 0x29fu && ev != 0x2aeu) return 0;
     uint32_t row = abs_row(u->page);
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
+    if (u->z8ui_active && u->z8ui_host) {
+        const ExtZ8UiEntryTable *tbl = ext_z8ui_table();
+        if (tbl && tbl->struct_size >= sizeof(ExtZ8UiEntryTable)) {
+            if (tbl->host_is_modal_open && tbl->host_view_input &&
+                tbl->host_is_modal_open(u->z8ui_host)) {
+                ExtZ8UiPageInput in = { EXT_Z8UI_IN_OK, 0, 0, 0 };
+                (void)tbl->host_view_input(u->z8ui_host, &in);
+                return 0;
+            }
+            if (tbl->host_get_focus) row = tbl->host_get_focus(u->z8ui_host);
+        }
+        if (u->view < 20u) u->z8ui_focus_mem[u->view] = (uint8_t)row;
+    }
+#endif
     if (row >= u->row_count) return 0;
 
     int first_post_entry = (u->bound == 1u);
@@ -1676,8 +2087,7 @@ int ext_menu_activate(void *action_arg) {
         } else if (row == 3u) {
             u->c64_del_page = 0u;
             u->c64_del_armed_idx = 0u;
-            u->view = VIEW_C64_DEL;
-            render_view(u, u->page, 1, 0);
+            open_view(u, VIEW_C64_DEL);
             return 0;
         } else if (row == 4u) {
             uint32_t next = (s.pref_drive + 1u) % 3u;
@@ -1735,9 +2145,7 @@ int ext_menu_activate(void *action_arg) {
                 z8_face_enroll_cancel();
             } else if (!s.safe_bypass) {
                 u->face_sel_slot = 8u;
-                u->view = VIEW_PHOTO_SOURCE;
-                u->face_video_warn = 0u;
-                render_view(u, u->page, 1, 0);
+                open_view(u, VIEW_PHOTO_SOURCE);
                 return 0;
             }
         } else if (row == 3u) {
@@ -1748,9 +2156,7 @@ int ext_menu_activate(void *action_arg) {
                 ROM_EXIT_MENU_TO_LV();
                 return 0;
             }
-            u->face_del_armed = 0u;
-            u->view = VIEW_FACE_LIST;
-            render_view(u, u->page, 1, 0);
+            open_view(u, VIEW_FACE_LIST);
             return 0;
         } else if (row == 4u) {
             ext_cfg_apply_faceprio(s.fp_mode, s.fp_blue_box_on ? 0u : 1u, s.fp_sensitivity,
@@ -1777,6 +2183,12 @@ int ext_menu_activate(void *action_arg) {
         if (row != 1u && row != 2u) return 0;
         if (ext_is_video_mode()) {
             if (row == 1u) {
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(Z8_MENU_SIM)
+                if (u->z8ui_active && u->z8ui_host) {
+                    ext_z8ui_show_notice(u, ROM_LANGUAGE());
+                    return 0;
+                }
+#endif
                 show_photo_notice(u, a);
                 return 0;
             }
@@ -1795,17 +2207,13 @@ int ext_menu_activate(void *action_arg) {
         if (s.fp_person_count == 0u) {
             if (s.safe_bypass || s.fp_enroll_state != Z8_ENROLL_IDLE) return 0;
             u->face_sel_slot = 9u; /* return to empty list */
-            u->face_video_warn = 0u;
-            u->view = VIEW_PHOTO_SOURCE;
-            render_view(u, u->page, 1, 0);
+            open_view(u, VIEW_PHOTO_SOURCE);
             return 0;
         }
         if (row >= 1u && (row - 1u) < s.fp_person_count && (row - 1u) < Z8_ENROLL_MAX_UI_PERSONS &&
             s.fp_persons[row - 1u].valid) {
-            u->face_sel_slot  = row - 1u;
-            u->face_del_armed = 0u;
-            u->view = VIEW_FACE_DETAIL;
-            render_view(u, u->page, 1, 0);
+            u->face_sel_slot = row - 1u;
+            open_view(u, VIEW_FACE_DETAIL);
             return 0;
         }
         break;
@@ -1837,9 +2245,7 @@ int ext_menu_activate(void *action_arg) {
             ROM_EXIT_MENU_TO_LV();
             return 0;
         } else if (row == 6u) {
-            u->view = VIEW_PHOTO_SOURCE;
-            u->face_video_warn = 0u;
-            render_view(u, u->page, 1, 0);
+            open_view(u, VIEW_PHOTO_SOURCE);
             return 0;
         } else if (row == 7u) {
             ext_cfg_apply_face_gal_op(Z8_GAL_OP_RESET_ADAPTIVE, slot);
@@ -1862,8 +2268,7 @@ int ext_menu_activate(void *action_arg) {
         row = af_row(u->view, row);
         if (af_gray(&s, row)) return 0;
         if (row == 10u) {
-            u->view = VIEW_AF_MORE;
-            render_view(u, u->page, 1, 0);
+            open_view(u, VIEW_AF_MORE);
             return 0;
         }
         if (row == 11u) {

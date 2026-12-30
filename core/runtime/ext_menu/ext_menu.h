@@ -176,6 +176,7 @@ int  sq_native_lookup_text(int32_t language, uint32_t text_id,
 int ext_menu_entry(void *page);
 int ext_menu_exit(void *page);
 int ext_menu_refresh(void *page);
+int ext_menu_nav_action(void *action);
 int ext_menu_activate(void *action);
 int ext_menu_back_action(void *action);
 int ext_menu_help_action(void *action);

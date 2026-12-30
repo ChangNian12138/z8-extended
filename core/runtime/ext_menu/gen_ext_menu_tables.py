@@ -277,7 +277,10 @@ def build_child_events(main_bytes: bytes) -> List[Tuple[int, str, int, int]]:
     out = []
     for ev, cb, guard, tgt in trans:
         cb_expr = f"(ExtMenuCallback)(uintptr_t)UINT64_C({cb:#x})" if cb else "NULL"
-        if ev in SETUP_ACTIVATIONS.values():
+        if ev in (0x283, 0x284, 0x29D, 0x29E):
+            cb_expr = "ext_menu_nav_action"
+            tgt = 0x68C
+        elif ev in SETUP_ACTIVATIONS.values():
             cb_expr = "ext_menu_activate"
             tgt = 0x68C
         elif ev in (0x285, 0x2A0, 0x306):
