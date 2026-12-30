@@ -395,6 +395,9 @@ def required_paths_for_plan(plan: dict) -> list[Path]:
         r / 'modules/face-priority/ui/z8_enroll_hud_card.c',
         r / 'modules/face-priority/ui/face_outline.h',
         r / 'core/font-cjk/face_outlines.py',
+        r / 'core/font/include/z8_font.h',
+        r / 'core/font/z8_font.c',
+        r / 'core/font/z8_font_entry.c',
         r / 'modules/face-priority/ui/z8_voice_prompt.c',
         r / 'modules/face-priority/ui/z8_face_vault.c',
         r / 'modules/face-priority/ui/z8_face_inspector.c',
@@ -1305,6 +1308,57 @@ SECTIONS {
     disp_blob = disp_bin_path.read_bytes()
     img[0x401A0000 - BASE:0x401A0000 - BASE + len(disp_blob)] = disp_blob
 
+    # Standalone Pure-EL1 Shared Font Service (core/font -> 0x40A70000..0x40A78000)
+    font_dir = REPO_ROOT / 'core/font'
+    font_inc = font_dir / 'include'
+    font_objs = []
+    for name in ('z8_font.c', 'z8_font_entry.c'):
+        o = s0 / 'objects' / f'font_{name}.o'
+        font_objs.append(o)
+        cmd = [live_clang, *common_cflags, '-I', str(font_inc), '-c', str(font_dir / name), '-o', str(o)]
+        cc_pool.add(cmd, o)
+    cc_pool.flush()
+    ld_font = s0 / 'stage0_font.ld'
+    ld_font.write_text("""
+ENTRY(z8_font_entry_table)
+SECTIONS {
+  . = 0x40a70000;
+  .z8_font : {
+    KEEP(*(.z8_font.entry))
+    *font_*.o(.text* .rodata*)
+  }
+  ASSERT(. <= 0x40a78000, "z8_font bank overflow (0x40A70000..0x40A78000)")
+  .data : { *(.data*) }
+  .bss  : { *(.bss*) *(COMMON) }
+  ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "z8_font must have 0 .data/.bss")
+  /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
+}
+""", encoding='utf-8')
+    elf_font = s0 / 'stage0_font.elf'
+    font_keep = [
+        'z8_font_entry_table', 'z8_font_face_init', 'z8_font_chain_init',
+        'z8_font_chain_add_face', 'z8_font_chain_init_stock',
+        'z8_font_get_metrics', 'z8_font_rasterize_a8', 'z8_font_measure_utf8',
+    ]
+    subprocess.run(['ld.lld', '--gc-sections', *(f'--undefined={s}' for s in font_keep),
+                    '-T', str(ld_font), *map(str, font_objs), '-o', str(elf_font)], check=True)
+    nm_font = subprocess.check_output(['llvm-nm', '--defined-only', str(elf_font)], text=True)
+    font_syms = {p[2]: int(p[0], 16) for l in nm_font.splitlines() if len(p := l.split()) == 3}
+    assert font_syms.get('z8_font_entry_table') == 0x40A70000, (
+        f"z8_font_entry_table must reside at 0x40A70000, got {font_syms.get('z8_font_entry_table')}"
+    )
+    s0_syms.update(font_syms)
+    font_bin_path = s0 / 'font.bin'
+    subprocess.run(['llvm-objcopy', '-O', 'binary', '--only-section=.z8_font',
+                    str(elf_font), str(font_bin_path)], check=True)
+    font_blob = font_bin_path.read_bytes()
+    assert 0 < len(font_blob) <= 0x8000 and font_blob[:4] == b'Z8FT'
+    assert not audit_split_llsc_raw(font_blob, 0x40A70000), 'Split LL/SC detected in z8_font'
+    if any(img[0x40A70000 - BASE:0x40A78000 - BASE]):
+        raise ValueError('z8_font bank 0x40A70000..0x40A78000 already occupied')
+    img[0x40A70000 - BASE:0x40A70000 - BASE + len(font_blob)] = font_blob
+    print(f'  [Stage 0 z8_font] 0x40A70000..0x40A78000: {len(font_blob)} / 32768 B (0 B .data/.bss)', flush=True)
+
     cs_dir = _build_cardslot_cave(live_clang, s0 / 'cardslot')
     cs_man = json.loads((cs_dir / 'manifest.json').read_text(encoding='utf-8'))
     cs_paths = (cs_dir / 'paths.bin').read_bytes()
@@ -1459,7 +1513,7 @@ SECTIONS {
         '-ffunction-sections', '-fdata-sections', '-mgeneral-regs-only', '-mstrict-align',
         '-moutline', '-mno-outline-atomics', '-Wall', '-Wextra', '-Werror',
         '-I', str(ext_menu_dir), '-I', str(REPO_ROOT / 'core/ui'), '-I', str(c64_src_dir), '-I', str(sq_src_dir),
-        '-I', str(ptp_src_dir), '-I', str(inc_dir), '-I', str(disp_inc),
+        '-I', str(ptp_src_dir), '-I', str(inc_dir), '-I', str(disp_inc), '-I', str(REPO_ROOT / 'core/font/include'),
         '-I', str(filmsim_src / 'include'), '-I', str(layer0_dir), '-I', str(lut_core_dir),
         '-I', str(live_src / 'ui'), '-I', str(live_src / 'codec'), '-I', str(live_src / 'codec/freestanding'),
         '-I', str(fp_src), '-I', str(fp_src / 'include'), '-I', str(fp_src / 'integration'),
@@ -2593,6 +2647,7 @@ SECTIONS {
     active_banks_for_alias = [
         ('pb_fix37',    0x40196000, 0x4019F020),
         ('z8_disp_lib', 0x401A0000, 0x401A3000),
+        ('z8_font',     0x40A70000, 0x40A78000),
         ('portrait_pb', 0x401FCD00, 0x401FCF40),
         ('cardslot_paths', CS_PATHS, CS_LIMIT),
         ('cardslot',    0x401FE300, 0x401FEF00),
@@ -2844,6 +2899,35 @@ SECTIONS {
     z8ui_receipt = None
     if plan.get('ui_backend') == 'lvgl':
         assert with_z8ui_repo is not None
+        if plan['font_cjk_enabled']:
+            # Independent Z8UI-side glyph audit against shared firmware fonts (zero coupling to ext_menu sources).
+            gen_ext = load_mod('z8ext_gen_ext', REPO_ROOT / 'core/runtime/ext_menu/gen_ext_menu_tables.py')
+            s3_fonts = out / 'stage3/fonts'
+            mb_stock = stock_main_path.read_bytes()
+            cov_all = (
+                gen_ext.parse_hif_cmap(gen_ext.extract_stock_font(mb_stock, 0))
+                | gen_ext.parse_hif_cmap(gen_ext.extract_stock_font(mb_stock, 2))
+                | gen_ext.parse_hif_cmap(gen_ext.extract_stock_font(mb_stock, 13))
+                | gen_ext.parse_hif_cmap(gen_ext.extract_stock_font(mb_stock, 18))
+                | gen_ext.parse_hif_cmap((s3_fonts / 'cjk_ext_1.hif').read_bytes())
+                | gen_ext.parse_hif_cmap((s3_fonts / 'cjk_ext_2.hif').read_bytes())
+                | {0x21A9, 0x2713}
+            )
+            z8ui_missing = set()
+            for rel_p in ('adapter/z8ui_page_lvgl.c', 'adapter/z8ui_z8ext_bridge.c'):
+                fp_z = Path(with_z8ui_repo).resolve() / rel_p
+                if not fp_z.is_file():
+                    continue
+                txt = re.sub(r'/\*.*?\*/', '', fp_z.read_text(encoding='utf-8'), flags=re.DOTALL)
+                txt = re.sub(r'//[^\n]*', '', txt)
+                for m in re.finditer(r'"((?:[^"\\\n]|\\.)*)"', txt):
+                    for ch in m.group(1):
+                        if ord(ch) > 127 and ord(ch) not in cov_all:
+                            z8ui_missing.add(ch)
+            assert not z8ui_missing, (
+                'Z8UI text contains glyphs absent from shared firmware fonts: '
+                + ', '.join(f'{c} U+{ord(c):04X}' for c in sorted(z8ui_missing))
+            )
         z8ui_receipt = _build_z8ui_payload(with_z8ui_repo, out, live_clang, s0_syms, symbols, cc_pool)
         z8ui_blob = Path(z8ui_receipt['bin']).read_bytes()
         img_z = bytearray(final_main.read_bytes())

@@ -229,8 +229,13 @@ static uint32_t check_current_unlocked(const FxNativeDisplay *disp)
         return (ok & 1u) != 0u && fx_memcmp(live_vp, disp->viewport, sizeof(live_vp)) == 0;
     }
     void *cur_page = Z8_CALL(native_current_page, void *(*)(void))();
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+    uint32_t slot = disp->paint ? 24u : 32u;
+#else
+    uint32_t slot = 32u;
+#endif
     return cur_page == disp->page &&
-           *(void **)((uint8_t *)disp->page + 32u) == disp->surface;
+           *(void **)((uint8_t *)disp->page + slot) == disp->surface;
 }
 
 uint32_t fx_native_display_is_current_locked(const FxNativeDisplay *disp)
@@ -903,7 +908,11 @@ FxResult fx_native_display_attach(FxNativeDisplay *disp, void *page, const FxDem
     disp->global_overlay = page ? 0u : 1u;
 
     if (page) {
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+        surface = *(void **)((uint8_t *)page + (disp->paint ? 24u : 32u));
+#else
         surface = *(void **)((uint8_t *)page + 32u);
+#endif
     } else {
         FxNativeView view = fx_native_current_view();
         if (view.id != fx_native_display_profile.shooting_view_id || view.state != 1u) {

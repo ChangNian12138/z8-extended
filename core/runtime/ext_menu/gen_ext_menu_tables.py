@@ -24,8 +24,8 @@ from typing import Dict, List, Set, Tuple
 
 # Used by older texts but in none of the fonts, so they show as blanks. Only ever remove
 # from these: reword the text or extend core/font-cjk/build_cjk_hif.py.
-KNOWN_MISSING_TC = "亂佔側冊協幹廠徵心慣捨掛搶擾攜替樹檻欄瀏爾禮積納緊繪習脫膩葉覺診誌講議賽邏野頂顧鬆黏；"
-KNOWN_MISSING_JA = "〜具学挙揃柔柵査歩留真粗結習診論跳配隠雑＆"
+KNOWN_MISSING_TC = ""
+KNOWN_MISSING_JA = ""
 
 HERE = Path(__file__).resolve().parent
 V71 = HERE.parents[1]
