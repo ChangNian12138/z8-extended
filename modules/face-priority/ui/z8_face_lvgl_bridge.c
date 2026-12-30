@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Tiny Stage 1 shared Z8UI LVGL host singleton & face overlay entry thunks.
- * Heavy 5-scene model building lives in core/ui/z8_face_lvgl_adapter.c inside z8ui_lvgl.elf.
+ * Heavy 5-scene model building lives in core/ui/z8_face_lvgl_adapter.c inside feature_zone.
  */
 #include "z8_face_lvgl_bridge.h"
 
@@ -19,7 +19,6 @@ extern void *memset(void *dst, int c, size_t n);
 #define Z8_FACE_LVGL_SEC
 #endif
 
-#define Z8_Z8UI_ENTRY_VA    UINT64_C(0x40A80000)
 #define Z8_Z8UI_ENTRY_MAGIC UINT32_C(0x4955385A)
 #define Z8_Z8UI_ENTRY_VER   1u
 
@@ -86,8 +85,10 @@ typedef struct {
     z8_font_scratch_t scratch;
 } Z8SharedFontGlue;
 
+extern const Z8FaceEntryTable z8ui_entry_table;
+
 static Z8_FACE_LVGL_SEC const Z8FaceEntryTable *z8_face_entry_get(void) {
-    const Z8FaceEntryTable *tbl = (const Z8FaceEntryTable *)(uintptr_t)Z8_Z8UI_ENTRY_VA;
+    const Z8FaceEntryTable *tbl = &z8ui_entry_table;
     if (tbl->magic != Z8_Z8UI_ENTRY_MAGIC || tbl->version != Z8_Z8UI_ENTRY_VER ||
         tbl->struct_size < sizeof(Z8FaceEntryTable) ||
         !tbl->host_paint_face_overlay || !tbl->host_release_face_overlay || !tbl->host_prepare_face_overlay) {
@@ -146,15 +147,36 @@ Z8_FACE_LVGL_SEC void *z8_z8ui_shared_host_get(uint32_t lang) {
     void *host = (void *)hp;
     const z8_font_entry_table_t *ft = z8_font_entry_get();
     if (ft && tbl->host_set_fonts) {
+        static const uint16_t k_px[3] = { 28u, 24u, 19u };
         uintptr_t fp = __atomic_load_n(&st->shared_font_glue, __ATOMIC_ACQUIRE);
         if (fp == 0u) {
             uintptr_t exp = 0u;
             if (__atomic_compare_exchange_n(&st->shared_font_glue, &exp, (uintptr_t)1u,
                                             0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-                void *mem = Z8_ROM_HEAP_ALLOC((uint32_t)sizeof(Z8SharedFontGlue), 0u);
-                if (mem) {
-                    memset(mem, 0, sizeof(Z8SharedFontGlue));
-                    fp = (uintptr_t)mem;
+                Z8SharedFontGlue *fg = (Z8SharedFontGlue *)Z8_ROM_HEAP_ALLOC((uint32_t)sizeof(Z8SharedFontGlue), 0u);
+                if (fg) {
+                    memset(fg, 0, sizeof(Z8SharedFontGlue));
+                    int ok = 1;
+                    for (uint32_t i = 0u; i < 3u; ++i) {
+                        fg->slots[i].scratch = &fg->scratch;
+                        if (!ft->chain_init_stock(&fg->slots[i].chain, lang, k_px[i])) {
+                            ok = 0;
+                            break;
+                        }
+                        fg->provs[i].get_glyph_dsc = z8_shared_font_get_dsc;
+                        fg->provs[i].rasterize_a8  = z8_shared_font_rasterize_a8;
+                        fg->provs[i].user_data     = &fg->slots[i];
+                    }
+                    if (ok) {
+                        fg->lang = lang;
+                        fg->ready = 1u;
+                        __atomic_store_n(&st->font_lang, lang, __ATOMIC_RELEASE);
+                        (void)tbl->host_set_fonts(host,
+                                                  &fg->provs[0], fg->slots[0].chain.line_height, fg->slots[0].chain.base_line,
+                                                  &fg->provs[1], fg->slots[1].chain.line_height, fg->slots[1].chain.base_line,
+                                                  &fg->provs[2], fg->slots[2].chain.line_height, fg->slots[2].chain.base_line);
+                    }
+                    fp = (uintptr_t)fg;
                     __atomic_store_n(&st->shared_font_glue, fp, __ATOMIC_RELEASE);
                 } else {
                     __atomic_store_n(&st->shared_font_glue, 0u, __ATOMIC_RELEASE);
@@ -162,11 +184,9 @@ Z8_FACE_LVGL_SEC void *z8_z8ui_shared_host_get(uint32_t lang) {
             } else {
                 fp = __atomic_load_n(&st->shared_font_glue, __ATOMIC_ACQUIRE);
             }
-        }
-        if (fp > 1u) {
+        } else if (fp > 1u) {
             Z8SharedFontGlue *fg = (Z8SharedFontGlue *)fp;
             if (!fg->ready || fg->lang != lang) {
-                static const uint16_t k_px[3] = { 28u, 24u, 19u };
                 int ok = 1;
                 for (uint32_t i = 0u; i < 3u; ++i) {
                     fg->slots[i].scratch = &fg->scratch;

@@ -671,6 +671,14 @@ bool z8_font_rasterize_a8(const z8_font_chain_t *chain,
 
     if (unicode == 0x21A9u) {
         rasterize_return_arrow(dst, stride, mw, mh);
+        for (int32_t py = 0; py < mh; ++py) {
+            uint8_t *row = dst + (size_t)py * stride;
+            for (uint32_t px = (uint32_t)mw; px < box_w; ++px) row[px] = 0u;
+        }
+        for (uint32_t py = (uint32_t)mh; py < box_h; ++py) {
+            uint8_t *row = dst + (size_t)py * stride;
+            for (uint32_t px = 0u; px < box_w; ++px) row[px] = 0u;
+        }
         return true;
     }
 
@@ -679,6 +687,14 @@ bool z8_font_rasterize_a8(const z8_font_chain_t *chain,
     if (!chain_find_glyph(chain, unicode, &face, &gh)) {
         if (unicode == 0x2713u) {
             rasterize_checkmark(dst, stride, (uint16_t)mw, (uint16_t)mh);
+            for (int32_t py = 0; py < mh; ++py) {
+                uint8_t *row = dst + (size_t)py * stride;
+                for (uint32_t px = (uint32_t)mw; px < box_w; ++px) row[px] = 0u;
+            }
+            for (uint32_t py = (uint32_t)mh; py < box_h; ++py) {
+                uint8_t *row = dst + (size_t)py * stride;
+                for (uint32_t px = 0u; px < box_w; ++px) row[px] = 0u;
+            }
             return true;
         }
         return false;

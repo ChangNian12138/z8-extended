@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * z8-extended -> Z8UI Face Overlay Model Adapter.
  *
- * Compiled directly into z8ui_lvgl.elf (0x40A80000..0x40AC0000, ~81 KiB free)
+ * Auto-placed inside Stage 1 feature_zone alongside Z8UI LVGL
  * alongside core/ui/z8_present_native.c so Stage 1 ROM banks stay tiny!
  * Pure freestanding C11 (-mgeneral-regs-only, 0 B .data, 0 B .bss, <= 512 B stack).
  */
@@ -187,6 +187,10 @@ static __attribute__((noinline)) void fill_grid_model(z8ui_face_model_t *m) {
 
 static __attribute__((noinline)) void fill_insp_model(z8ui_face_model_t *m) {
     const volatile Z8FaceVaultCtrl *vc = z8_face_vault_ctrl();
+    if (!vc || __atomic_load_n(&vc->magic, __ATOMIC_ACQUIRE) != Z8_FACE_VAULT_CTRL_MAGIC) {
+        m->kind = Z8UI_FACE_SCENE_INSPECTOR;
+        return;
+    }
     uint32_t pslot = vc->insp_person_slot & 7u;
     uint32_t sel = vc->insp_sel_sample & 7u;
     const Z8FaceVault *vault = (const Z8FaceVault *)(uintptr_t)__atomic_load_n(&vc->vault_ptr_va, __ATOMIC_ACQUIRE);

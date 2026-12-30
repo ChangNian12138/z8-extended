@@ -230,12 +230,12 @@ static uint32_t check_current_unlocked(const FxNativeDisplay *disp)
     }
     void *cur_page = Z8_CALL(native_current_page, void *(*)(void))();
 #if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
-    uint32_t slot = disp->paint ? 24u : 32u;
+    void *s24 = *(void **)((uint8_t *)disp->page + 24u);
+    void *page_surf = (disp->paint && s24) ? s24 : *(void **)((uint8_t *)disp->page + 32u);
 #else
-    uint32_t slot = 32u;
+    void *page_surf = *(void **)((uint8_t *)disp->page + 32u);
 #endif
-    return cur_page == disp->page &&
-           *(void **)((uint8_t *)disp->page + slot) == disp->surface;
+    return cur_page == disp->page && page_surf == disp->surface;
 }
 
 uint32_t fx_native_display_is_current_locked(const FxNativeDisplay *disp)
@@ -910,7 +910,8 @@ FxResult fx_native_display_attach(FxNativeDisplay *disp, void *page, const FxDem
 
     if (page) {
 #if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
-        surface = *(void **)((uint8_t *)page + (disp->paint ? 24u : 32u));
+        void *s24 = *(void **)((uint8_t *)page + 24u);
+        surface = (disp->paint && s24) ? s24 : *(void **)((uint8_t *)page + 32u);
 #else
         surface = *(void **)((uint8_t *)page + 32u);
 #endif
