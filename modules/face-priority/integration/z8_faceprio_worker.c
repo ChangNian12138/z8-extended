@@ -465,7 +465,6 @@ typedef struct z8_fp_worker_ctx {
     fp_p0_arb_bridge_t p0_br;
     uint64_t preview_next_xl_us;
     uint8_t was_video;
-    uint8_t *bird_picture;
 } z8_fp_worker_ctx_t;
 _Static_assert(offsetof(z8_fp_worker_ctx_t, model) == 64u, "fixed worker prefix");
 
@@ -1261,7 +1260,7 @@ static int fp_snapshot_l0_tap(
         }
         w_dmb_ishld();
         dst->seq       = s1;
-        dst->route     = src->route;
+        dst->completed_ms = src->completed_ms;
         dst->y_raw     = src->y_raw;
         dst->uv_raw    = src->uv_raw;
         dst->width     = src->width;
@@ -8223,29 +8222,16 @@ static int fp_cpu1_worker_tick_body(
 #if defined(__aarch64__) && defined(__ELF__) && !defined(Z8_FACEPRIO_HOST_TEST)
 __attribute__((noinline, section(".face_vault")))
 #endif
-static uint32_t fp_read_l0_source_cv_fid(uint32_t tap_seq, uint64_t y_raw, uint32_t fallback_fid) {
+static uint32_t fp_read_l0_source_cv_fid(uint32_t tap_seq, uint32_t fallback_fid) {
 #if defined(__aarch64__) && !defined(Z8_FACEPRIO_HOST_TEST)
     const volatile z8_l0_tap_sync_t *sync = (const volatile z8_l0_tap_sync_t *)(uintptr_t)Z8_L0_TAP_SYNC_VA;
-    for (uint32_t a = 0u; a < 2u; ++a) {
-        uint32_t s1 = __atomic_load_n(&sync->seq, __ATOMIC_ACQUIRE);
-        if (s1 == 0u || (s1 & 1u) != 0u) break;
-        uint32_t magic = sync->magic;
-        uint32_t tseq  = sync->tap_seq;
-        uint32_t ylo   = sync->y_raw_lo32;
-        uint32_t flags = sync->flags;
-        uint32_t cfid  = sync->cv_frame_id_enq;
+    if (sync->magic == Z8_L0_SYNC_MAGIC && __atomic_load_n(&sync->seq, __ATOMIC_ACQUIRE) == tap_seq) {
+        const uint32_t cv_frame = sync->cv_frame_id;
         w_dmb_ishld();
-        if (__atomic_load_n(&sync->seq, __ATOMIC_ACQUIRE) == s1) {
-            if (magic == Z8_L0_SYNC_MAGIC && tseq == tap_seq &&
-                ylo == (uint32_t)(y_raw & 0xFFFFFFFFULL) &&
-                (flags & Z8_L0_SYNC_FLAG_HAS_CV_FID) != 0u && cfid != 0u) {
-                return cfid;
-            }
-            break;
-        }
+        if (cv_frame != 0u && __atomic_load_n(&sync->seq, __ATOMIC_ACQUIRE) == tap_seq) return cv_frame;
     }
 #else
-    (void)tap_seq; (void)y_raw;
+    (void)tap_seq;
 #endif
     return fallback_fid;
 }
@@ -8290,7 +8276,7 @@ int z8_fp_bird_snapshot_l0(
     w_get_cv_dims(&cw, &ch);
     if (cw <= 0 || ch <= 0) { cw = 384; ch = 256; }
     uint32_t fb_fid = db ? db->frame_id : 0u;
-    uint32_t sfid = fp_read_l0_source_cv_fid(tap.seq, tap.y_raw, fb_fid);
+    uint32_t sfid = fp_read_l0_source_cv_fid(tap.seq, fb_fid);
     if (out_seq) *out_seq = tap.seq;
     if (out_w) *out_w = tap.width;
     if (out_h) *out_h = active_h;
@@ -8304,18 +8290,6 @@ __attribute__((section(".core2_hd"), noinline))
 uint8_t *z8_fp_bird_get_strip_scratch(void) {
     z8_fp_worker_ctx_t *ctx = fp_worker_ctx_get_ex(1, Z8_AI_CTX_PART_BIRD);
     return ctx ? (uint8_t *)ctx->a1a_ws : (uint8_t *)0;
-}
-
-/* Room for a picture that a bird turn keeps for itself, from the heap: taken once, with `bytes` above 0, and then the same; 0: there is none. */
-__attribute__((section(".core2_hd"), noinline))
-uint8_t *z8_fp_bird_get_picture_room(uint32_t bytes) {
-    z8_fp_worker_ctx_t *ctx = fp_worker_ctx_get_ex(1, Z8_AI_CTX_PART_BIRD);
-    if (!ctx) return (uint8_t *)0;
-    if (!ctx->bird_picture && bytes) {
-        void *raw = w_heap_alloc(bytes + 64u);
-        if (raw) ctx->bird_picture = (uint8_t *)fp_to_cached_va(((uintptr_t)raw + 63u) & ~(uintptr_t)63u);
-    }
-    return ctx->bird_picture;
 }
 
 /* out_uv: the chroma of the strip, or 0 for the luma alone.  Then no line of the chroma plane is brought in

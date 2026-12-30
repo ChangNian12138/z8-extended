@@ -1,19 +1,18 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-/* What the files of the bird code share. */
+
 #ifndef BIRD_INSIDE_H
 #define BIRD_INSIDE_H
 
 #include "bird_math.h"
 #include "bird_tune.h"
 
-/* The size is a multiple of eight. */
-static inline void clear(void *p, unsigned long size)
+static inline void clears(void *p, unsigned long size)
 {
     for (unsigned long *q = p; size; size -= 8)
         *q++ = 0;
 }
+#define clear(p, size) do { _Static_assert(!((size) % 8), "clears() goes in steps of 8 bytes"); clears(p, size); } while (0)
 
-/* The value at a share of n sorted ones, between two of them. */
 static inline double between(double share, int n, int *k)
 {
     double at = share * (n - 1);
@@ -22,13 +21,9 @@ static inline double between(double share, int n, int *k)
     return at - *k;
 }
 
+static inline double finds_to(const struct bird_focus *f) { return CELL_W / 2. * PX * f->sharp / SHARP; }
 static inline double mix(double a, double b, double t) { return t >= .5 ? b - (b - a) * (1 - t) : a + (b - a) * t; }
 
-/* The work on pixels lies in the bank birdnp_v2: that of the rules is full. */
-#ifdef Z8_BIRD_AF_HOST_TEST
 #define PIXELS __attribute__((noinline))
-#else
-#define PIXELS __attribute__((noinline, section(".bird_pixels")))
-#endif
 
 #endif

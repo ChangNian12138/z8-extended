@@ -244,27 +244,12 @@ typedef enum z8_ai_slot_id {
 /* r139: Lock-free 64 B Layer0 <-> SubjectDb frame sync sidecar @ 0x0A1171E840..0x0A1171E87F */
 #define Z8_L0_TAP_SYNC_VA                0x0A1171E840ULL
 #define Z8_L0_SYNC_MAGIC                 0x3153304Cu /* 'L0S1' */
-#define Z8_L0_SYNC_FLAG_HAS_STAMP        (1u << 0)
-#define Z8_L0_SYNC_FLAG_HAS_CV_FID       (1u << 1)
-#define Z8_L0_SYNC_FLAG_STAMP_MONO       (1u << 2)
-#define Z8_L0_SYNC_FLAG_ROUTE_CHANGED    (1u << 3)
 
 typedef struct z8_l0_tap_sync {
     uint32_t seq;
     uint32_t magic;
-    uint32_t tap_seq;
-    uint32_t route;
-    uint64_t source_stamp;
-    uint64_t enqueue_us;
-    uint32_t cv_frame_id_enq;
-    uint32_t det_frame_id_enq;
-    uint32_t y_raw_lo32;
-    uint32_t delta_us;
-    uint32_t flags;
-    uint32_t enqueue_count;
-    uint32_t reserved[2];
+    uint32_t cv_frame_id;
 } z8_l0_tap_sync_t;
-_Static_assert(sizeof(z8_l0_tap_sync_t) == 64u, "z8_l0_tap_sync_t must be 64 B");
 
 /* r139: Zero-LL/SC Dekker Slot-3/Core2 quiesce words in Z8AiHubState.router_reserved[0..3] */
 #define Z8_AI_ROUTER_RES_WORKER_LEASE    0u /* written by CPU1 worker (0/1)  */

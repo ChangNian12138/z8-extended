@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from core.pipeline.builder import BASE, _verify_bird_layout, check_paths_for_plan
+from core.pipeline.builder import BASE, _verify_bird_hooks, check_paths_for_plan
 from core.pipeline.registry import REPO_ROOT, audit_bank_overlaps, build_plan, collect_banks, load_registry
 
 
@@ -76,11 +76,11 @@ class ModuleRegistryTests(unittest.TestCase):
                     s.lo < ghi and s.hi > glo,
                     f'Bank {s.owner}/{s.name} ({s.lo:#x}..{s.hi:#x}) overlaps {gname} ({glo:#x}..{ghi:#x})',
                 )
-        # The 40 KiB bird_af bank ends at the SPAF boundary. Workspaces live on the heap.
+        # bird-af has no bank: its code lies in the feature zone and its workspaces on the heap.
+        self.assertNotIn('bird_af', names)
         self.assertNotIn('bird_memory', names)
         self.assertNotIn('bird_pictures', names)
         by_name = {s.name: s for s in spans}
-        self.assertEqual((by_name['bird_af'].lo, by_name['bird_af'].hi), (0x4093E000, 0x40948000))
         self.assertEqual((by_name['ext_menu'].lo, by_name['ext_menu'].hi), (0x401B0000, 0x401E1000))
         self.assertEqual((by_name['auto_hd_aux'].lo, by_name['auto_hd_aux'].hi), (0x401E1000, 0x401E2000))
         self.assertEqual((by_name['cjk_ext_1'].lo, by_name['cjk_ext_1'].hi), (0x408C6000, 0x4093E000))
@@ -107,14 +107,12 @@ class ModuleRegistryTests(unittest.TestCase):
         self.assertEqual(check_paths_for_plan(p_diag), [])
 
     def test_bird_af_optional_default_on_and_nfp_clean(self):
-        banks = {'bird_af'}
         for profile in ('full', 'core-no-lut', 'bird-only'):
             on, off = build_plan(profile=profile), build_plan(profile=profile, disable=['bird-af'])
             self.assertTrue(on['bird_af_enabled'])
             self.assertFalse(off['bird_af_enabled'])
-            bird_banks = {b['name']: (int(b['lo'], 16), int(b['hi'], 16)) for b in on['banks'] if b['owner'] == 'module:bird-af'}
-            self.assertEqual(bird_banks, {'bird_af': (0x4093E000, 0x40948000)})
-            self.assertFalse(banks & {b['name'] for b in off['banks']})
+            for plan in (on, off):
+                self.assertFalse([b for b in plan['banks'] if b['owner'] == 'module:bird-af'])
             self.assertEqual(check_paths_for_plan(on), [])
             self.assertEqual(check_paths_for_plan(off), [])
 
@@ -124,31 +122,21 @@ class ModuleRegistryTests(unittest.TestCase):
         self.assertNotIn('z8_bird_memory', builder_src)
         self.assertNotIn('z8_bird_pictures', builder_src)
         self.assertNotIn("'-mstrict-align')", builder_src)
-        # The two CPU1 worker units keep no frame records; the EL1 hook units stay as they are.
-        self.assertEqual(builder_src.count("'-fomit-frame-pointer'"), 1)
-        self.assertIn("bird_uflags = ['-Oz', '-ffp-contract=off', '-fno-math-errno', '-fomit-frame-pointer']", builder_src)
+        # The flags of a unit follow the shared ones, which outline: the last of two that contradict each other wins.
+        self.assertIn("[*bird_common, '-O2', ", builder_src)
+        self.assertIn("'-fno-unroll-loops', '-mno-outline']", builder_src)
+        # The hooks and the packet run where the firmware saves no FP registers.
+        self.assertIn("[*bird_common, '-Oz', '-mgeneral-regs-only']", builder_src)
 
     @patch('core.pipeline.builder.BIRD_AF_HOOKS', ((BASE + 16, '88f8ff97', 'z8_bird_lens', True),))
-    def test_bird_layout_survives_later_overlays(self):
-        # Compact synthetic ranges, with SPAF immediately after bird_af.
-        bounds = {'core2_hd': (BASE, BASE + 4), 'bird_af': (BASE + 4, BASE + 8),
-                  'birdnp_v2': (BASE + 12, BASE + 16)}
+    def test_bird_hooks_survive_later_overlays(self):
         linked = bytes(range(20))
         final = bytearray(linked)
         final[8:12] = b'SPAF'
-        _verify_bird_layout(bounds, linked, bytes(final))
-        for name, (lo, hi) in bounds.items():
-            for va in (lo, hi - 1):
-                with self.subTest(bank=name, va=va):
-                    changed = final.copy()
-                    changed[va - BASE] ^= 1
-                    with self.assertRaisesRegex(ValueError, name):
-                        _verify_bird_layout(bounds, linked, bytes(changed))
+        _verify_bird_hooks(linked, bytes(final))
         final[16] ^= 1
         with self.assertRaisesRegex(ValueError, 'z8_bird_lens'):
-            _verify_bird_layout(bounds, linked, bytes(final))
-        del bounds['bird_af']
-        _verify_bird_layout(bounds, linked, bytes(final))
+            _verify_bird_hooks(linked, bytes(final))
 
     def test_bird_only_profile_resolution(self):
         plan = build_plan(profile='bird-only')

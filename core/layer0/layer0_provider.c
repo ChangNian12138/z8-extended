@@ -118,16 +118,6 @@ __attribute__((weak)) int filmsim_runtime_live_layer0_feed_active(void) { return
 __attribute__((weak)) int filmsim_runtime_live_independent_active(void) { return 0; }
 __attribute__((weak)) int filmsim_runtime_xm6_still_in_flight(void) { return 0; }
 __attribute__((weak)) int filmsim_runtime_photo_active(void) { return 0; }
-__attribute__((weak)) void z8_faceprio_layer0_tap_c(uint32_t route, const void *pkt) {
-    (void)route;
-    (void)pkt;
-}
-__attribute__((weak)) void z8_faceprio_layer0_tap_sync_c(uint32_t route, const void *pkt,
-                                                         int has_stamp, uint64_t source_stamp,
-                                                         uint64_t enqueue_us) {
-    (void)route; (void)pkt; (void)has_stamp; (void)source_stamp; (void)enqueue_us;
-}
-
 /* Weak fallbacks for SMP helper telemetry when linked standalone without smp.c. */
 __attribute__((weak)) uint32_t v71r7_smp_online_helpers(void) { return 0U; }
 __attribute__((weak)) void v71r7_smp_get_helper_sentinels(uint32_t out[3])
@@ -2136,15 +2126,11 @@ static void record_meta(Layer0Ctx *s, uint32_t route, uintptr_t p, uintptr_t rec
 uint32_t v71r7_layer0_enqueue_hook_c(uint32_t route, const void *pkt, const void *rect,
                                      const void *stamp, void *cb)
 {
-    /* ~20 ns lock-free NV12 seqlock tap BEFORE dormant early-return so Face Priority
-     * Re-ID, On-Camera Enrollment & Wave 2 work even when FilmSim/LUT preview are OFF. */
-    z8_faceprio_layer0_tap_c(route, pkt);
     {
         int has_st = (stamp != (const void *)0 && (((uintptr_t)stamp & 3U) == 0U));
         uint64_t st_val = has_st ? read_stamp((uintptr_t)stamp) : 0ULL;
         uint64_t tick = l0_ticks();
         uint64_t enq_us = l0_pv_now_us(tick);
-        z8_faceprio_layer0_tap_sync_c(route, pkt, has_st, st_val, enq_us);
         l0_pv_on_enqueue(layer0_ctx_get(), route, (uintptr_t)pkt, (uintptr_t)cb,
                          has_st, st_val, tick, enq_us);
     }

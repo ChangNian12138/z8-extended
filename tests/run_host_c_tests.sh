@@ -718,16 +718,26 @@ echo "Host ASan+UBSan: Display Layer 0 WYSIWYG Preview 26-suite provider (layer0
   -o "$TMPDIR_TESTS/test_layer0_host"
 "$TMPDIR_TESTS/test_layer0_host"
 
-echo "Host ASan+UBSan: modules/bird-af rules, math, focus, motion & fail-closed anchor (test_bird_af_host.c)"
-"$CC" -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror \
-  -I"$ROOT/core/include" \
-  -I"$ROOT/modules/bird-af" \
-  -I"$ROOT/modules/ai-af/include" \
-  -I"$ROOT/modules/face-priority/include" \
-  "$ROOT/tests/test_bird_af_host.c" \
-  -lm \
-  -o "$TMPDIR_TESTS/test_bird_af_host"
-"$TMPDIR_TESTS/test_bird_af_host"
+echo "modules/bird-af rules, focus, tracking, frames & packet (test_bird_af_host.c)"
+case "$(uname -m)" in
+  arm64|aarch64)
+    "$CC" -std=gnu17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Wno-unused-function \
+      -I"$ROOT/core/include" \
+      -I"$ROOT/modules/bird-af" \
+      -I"$ROOT/modules/ai-af/include" \
+      -I"$ROOT/modules/face-priority/include" \
+      "$ROOT/tests/test_bird_af_host.c" \
+      -o "$TMPDIR_TESTS/test_bird_af_host"
+    "$TMPDIR_TESTS/test_bird_af_host"
+    ;;
+  *)
+    if python3 -c 'import unicorn' 2>/dev/null; then
+      python3 -B "$ROOT/tests/check_bird_arm64.py" --clang "$CC"
+    else
+      echo "SKIP: test_bird_af_host.c (needs an AArch64 host, or unicorn for tests/check_bird_arm64.py)"
+    fi
+    ;;
+esac
 
 echo "Host ASan+UBSan: start-up copy, version check and state of the feature zone (test_boot_zone_host.c)"
 "$CC" -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror \

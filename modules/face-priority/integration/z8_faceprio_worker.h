@@ -74,9 +74,6 @@ int z8_faceprio_copy_gallery_v2(void *dst_17024b);
 /* Single CPU1 step of the On-Camera Direct Face Enrollment state machine */
 int z8_faceprio_enroll_tick(void);
 
-/* Layer 0 enqueue tap exported by el1_hook/z8_faceprio_hook.c (~20 ns lock-free) */
-void z8_faceprio_layer0_tap_c(uint32_t route, const void *pkt);
-
 /* ============================================================================
  * r131 Z8NP v3 (FACENP_V3_LARGE Candidate B: 96x96, 24x24+12x12, 128-D Q7 + LM5)
  * ============================================================================ */

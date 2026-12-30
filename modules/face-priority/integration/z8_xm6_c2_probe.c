@@ -885,7 +885,7 @@ C2P_R463_SEC static uint32_t c2p_submit_slot35_sync(
     if (drained) {
         /* Cancel + drain confirmed hardware idle: exit quarantine cleanly. */
         if (z8_ai_rg_c2_is_quarantined(rg)) {
-            z8_ai_rg_c2_clear_quarantine(hub, rg, 0);
+            z8_ai_rg_c2_clear_quarantine(hub, rg, 1);
         }
     } else {
         /* Unconfirmed cancel/drain: STAY QUARANTINED! Keep C2 quarantine lease HELD
@@ -1553,6 +1553,41 @@ void z8_xm6_c2_on_core2_start(void) {
         }
     }
     z8_ai_rg_c2_unlock(rg, Z8_AI_C2_PART_M1);
+#endif
+}
+
+C2P_FV_SEC
+void z8_xm6_c2_begin_anew(void)
+{
+#if C2P_IMPL_ENABLED
+    volatile Z8AiHubState *hub = c2p_hub();
+    volatile Z8AiResGuardState *rg = z8_ai_rg_state();
+    Z8Xm6C2AsyncSlot *slot = c2p_slot_cached();
+    uint32_t epoch = 0u;
+
+    if (!hub || !slot || !rg || c2p_standby_quiesced() ||
+        __atomic_load_n(&hub->magic, __ATOMIC_ACQUIRE) != Z8_AI_HUB_MAGIC) return;
+    c2p_try_drain_quarantine(hub, slot);
+    if (!z8_ai_rg_c2_trylock(rg, Z8_AI_C2_PART_DISPATCH)) return;
+    /* A failed bird request may have yielded to a people job or a model load.
+     * Recheck under the dispatch lock and keep the loader off the shared arena. */
+    if (!c2p_has_active_c2_tx(rg, slot) && !z8_ai_rg_m1_is_quarantined(rg) &&
+        !__atomic_load_n(&rg->owner_lease[Z8_AI_OWN_C2_M1], __ATOMIC_SEQ_CST) &&
+        z8_ai_rg_acquire_reader(hub, Z8_AI_OWN_C2_DISPATCH,
+                                Z8_AI_RFLAG_SLOT3 | Z8_AI_RFLAG_CORE2_HW, &epoch)) {
+        uintptr_t arena = c2p_get_arena_base();
+        if (arena && !c2p_standby_quiesced() && !z8_ai_rg_c2_is_quarantined(rg) &&
+            !__atomic_load_n(&slot->req_in_flight, __ATOMIC_SEQ_CST) &&
+            !__atomic_load_n(&slot->armed, __ATOMIC_ACQUIRE) &&
+            c2p_core2_hw_online_idle() && z8_ai_rg_epoch_fresh(hub, epoch)) {
+            c2p_zero_bytes((void *)(arena + Z8_XM6_C2_OFF_RT_OBJ), 256u);
+            c2p_dcache_civac((void *)(arena + Z8_XM6_C2_OFF_RT_OBJ), 256u);
+            __atomic_store_n(&slot->breaker, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&hub->router_breaker_tripped, 0u, __ATOMIC_RELEASE);
+        }
+        z8_ai_rg_release_reader(hub, Z8_AI_OWN_C2_DISPATCH);
+    }
+    z8_ai_rg_c2_unlock(rg, Z8_AI_C2_PART_DISPATCH);
 #endif
 }
 
