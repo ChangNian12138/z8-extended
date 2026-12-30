@@ -30,8 +30,9 @@ uint32_t z8_face_lvgl_paint_locked(int32_t vx, int32_t vy,
                                    int32_t vw, int32_t vh,
                                    int32_t surf_h, uint8_t clear_transp);
 
-/* Release LVGL face overlay widgets & cached VGImages inside Surface 4 VG lock. */
-void z8_face_lvgl_release_locked(void);
+/* Release LVGL face overlay widgets & cached VGImages inside Surface 4 VG lock.
+ * Returns FxResult (0 = FX_OK, 5 = FX_BUSY -> caller retries next tick). */
+uint32_t z8_face_lvgl_release_locked(void);
 
 #ifdef __cplusplus
 }

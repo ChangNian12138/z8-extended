@@ -101,7 +101,7 @@ typedef struct {
     uint64_t lv_settle_us; /* pure-0x5D7 re-attach settle hysteresis after leaving menu/i-menu */
     _Atomic uint32_t submit_deferred; /* 1 when live_ui_evf_submit skipped while compositor blit busy */
 #if defined(Z8_UI_LVGL) && Z8_UI_LVGL
-    uint8_t z8ui_face_mode,z8ui_clear_transp,z8ui_pad[2];
+    uint8_t z8ui_face_mode,z8ui_clear_transp,z8ui_release_pending,z8ui_pad;
 #endif
 } UiState;
 _Static_assert(sizeof(FxSceneImage)==24u,"image ABI");
@@ -445,6 +445,9 @@ static __attribute__((section(".reserve_slot_a"),noinline,minsize)) uint32_t ico
     if(atomic_load_explicit(d->gate,memory_order_seq_cst)==ticket &&
        fx_native_display_is_current_locked(d)) {
 #if defined(Z8_UI_LVGL) && Z8_UI_LVGL
+        if(!u->z8ui_face_mode && u->z8ui_release_pending) {
+            if(icon32_flush_z8ui_release(d,&fx_native_display_profile)) u->z8ui_release_pending=0u;
+        }
         result=u->z8ui_face_mode
             ?icon32_paint_z8ui(d,&fx_native_display_profile,0,&u->icon_backing,d->scene,u->z8ui_clear_transp)
             :icon32_paint(d,&fx_native_display_profile,0,&u->icon_backing);
@@ -536,12 +539,18 @@ static __attribute__((noinline,minsize)) void icon32_compose(UiState *u,uint32_t
     u->scene.data=u->badge_data;u->scene.data_capacity=sizeof(u->badge_data);
     u->scene.data_bytes=0u;
 #if defined(Z8_UI_LVGL) && Z8_UI_LVGL
+    uint8_t prev_z8ui_face=u->z8ui_face_mode;
     u->z8ui_face_mode=0u;u->z8ui_clear_transp=0u;
     if(is_dir||guide||is_insp||is_enr) {
         if(z8_face_lvgl_prepare(status,b.w,b.h,0u,&u->z8ui_clear_transp)) {
             u->z8ui_face_mode=1u;
+            u->z8ui_release_pending=0u;
+        } else if(prev_z8ui_face) {
+            u->z8ui_release_pending=1u;
         }
-    } else if(!is_sq&&!is_ai&&((status&LIVE_ERROR)||atomic_load(&u->save_error)||u->icon_fallback_until)) {
+    } else {
+        if(prev_z8ui_face) u->z8ui_release_pending=1u;
+        if(!is_sq&&!is_ai&&((status&LIVE_ERROR)||atomic_load(&u->save_error)||u->icon_fallback_until)) {
 #else
     if(is_dir) {
         if(z8_p0_direct_confirm_compose_scene_img(status,vw,vh,&u->scene.data,&u->scene.data_capacity,&u->scene.data_bytes)) {
@@ -580,6 +589,9 @@ static __attribute__((noinline,minsize)) void icon32_compose(UiState *u,uint32_t
         u->scene.data_bytes=sizeof(im)+sw*sh*4u;
         u->commands[n++]=(FxSceneCommand){FX_SCENE_IMAGE,fb.x,fb.y,fb.w,fb.h,0u};
     }
+#if defined(Z8_UI_LVGL) && Z8_UI_LVGL
+    }
+#endif
     u->scene.count=n;
 }
 static __attribute__((section(".reserve_slot_a"),noinline,minsize)) void icon32_compose_aux(UiState *u,uint32_t aux_st) {
@@ -632,6 +644,9 @@ static __attribute__((section(".reserve_slot_a"),noinline,minsize)) void icon32_
             if(valid) {
                 uint32_t previously_painted=(u->icon_backing!=0)||(u->aux_backing!=0);
 #if defined(Z8_UI_LVGL) && Z8_UI_LVGL
+                if(!u->z8ui_face_mode && u->z8ui_release_pending) {
+                    if(icon32_flush_z8ui_release(d,p)) u->z8ui_release_pending=0u;
+                }
                 uint32_t pub_main=(u->z8ui_face_mode
                     ?icon32_paint_z8ui(d,p,1,&u->icon_backing,d->scene,1u)
                     :icon32_paint(d,p,1,&u->icon_backing))==1u;
@@ -651,6 +666,7 @@ static __attribute__((section(".reserve_slot_a"),noinline,minsize)) void icon32_
             u->icon_backing=0;u->aux_backing=0;
 #if defined(Z8_UI_LVGL) && Z8_UI_LVGL
             u->z8ui_face_mode=0u;
+            if(valid) u->z8ui_release_pending=0u;
 #endif
             atomic_store_explicit(&d->attached,0u,memory_order_release);
         }

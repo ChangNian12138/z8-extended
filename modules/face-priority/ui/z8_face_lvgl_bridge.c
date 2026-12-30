@@ -10,6 +10,7 @@
 
 #include "z8_nf_shared.h"
 #include "z8_font.h"
+#include "z8ui_entry_abi.h"
 
 extern void *memset(void *dst, int c, size_t n);
 
@@ -19,58 +20,8 @@ extern void *memset(void *dst, int c, size_t n);
 #define Z8_FACE_LVGL_SEC
 #endif
 
-#define Z8_Z8UI_ENTRY_MAGIC UINT32_C(0x4955385A)
-#define Z8_Z8UI_ENTRY_VER   1u
-
 #define Z8_ROM_LANGUAGE()         (((uint32_t (*)(void))(uintptr_t)UINT64_C(0x4032db54))())
 #define Z8_ROM_HEAP_ALLOC(sz, fl) (((void *(*)(uint32_t, uint32_t))(uintptr_t)UINT64_C(0x40d2c408))((sz), (fl)))
-
-typedef struct {
-    bool (*get_glyph_dsc)(void *user_data, uint32_t unicode,
-                          uint16_t *adv_w, uint16_t *box_w, uint16_t *box_h,
-                          int16_t *ofs_x, int16_t *ofs_y);
-    bool (*rasterize_a8)(void *user_data, uint32_t unicode,
-                         uint8_t *dst, uint32_t stride,
-                         uint16_t box_w, uint16_t box_h);
-    void *user_data;
-} Z8FaceFontProv;
-
-typedef struct {
-    uint32_t magic;
-    uint32_t version;
-    uint32_t struct_size;
-    uint32_t host_bytes;
-    uint32_t context_bytes;
-    uint32_t backend_bytes;
-    uint32_t controller_bytes;
-    uint32_t zp_native_bytes;
-    uint32_t zp_session_bytes;
-    uint32_t reserved0;
-    const void *pad_slots[22];
-    uint32_t (*host_set_fonts)(void *host,
-                               const Z8FaceFontProv *title_prov,
-                               int32_t title_lh, int32_t title_bl,
-                               const Z8FaceFontProv *body_prov,
-                               int32_t body_lh, int32_t body_bl,
-                               const Z8FaceFontProv *small_prov,
-                               int32_t small_lh, int32_t small_bl);
-    void *pad_ext[6];
-    void    *(*host_face_model_buf)(void *host);
-    uint32_t (*host_paint_face_overlay)(void *host, const void *vg,
-                                        int32_t vp_x, int32_t vp_y,
-                                        int32_t vp_w, int32_t vp_h,
-                                        int32_t surf_h, uint8_t clear_transp);
-    uint32_t (*host_release_face_overlay)(void *host, const void *vg);
-    int      (*host_prepare_face_overlay)(void *host, uint32_t status,
-                                          uint32_t vw, uint32_t vh,
-                                          uint16_t rot_deg, uint8_t *out_clear_transp);
-} Z8FaceEntryTable;
-
-_Static_assert(offsetof(Z8FaceEntryTable, host_set_fonts) == 216u, "host_set_fonts offset");
-_Static_assert(offsetof(Z8FaceEntryTable, host_paint_face_overlay) == 280u, "host_paint_face_overlay offset");
-_Static_assert(offsetof(Z8FaceEntryTable, host_release_face_overlay) == 288u, "host_release_face_overlay offset");
-_Static_assert(offsetof(Z8FaceEntryTable, host_prepare_face_overlay) == 296u, "host_prepare_face_overlay offset");
-_Static_assert(sizeof(Z8FaceEntryTable) == 304u, "Z8FaceEntryTable size");
 
 typedef struct {
     z8_font_chain_t    chain;
@@ -78,19 +29,19 @@ typedef struct {
 } Z8SharedFontSlot;
 
 typedef struct {
-    uint32_t          lang;
-    uint32_t          ready;
-    Z8SharedFontSlot  slots[3];
-    Z8FaceFontProv    provs[3];
-    z8_font_scratch_t scratch;
+    uint32_t            lang;
+    uint32_t            ready;
+    Z8SharedFontSlot    slots[3];
+    Z8UiAbiFontProvider provs[3];
+    z8_font_scratch_t   scratch;
 } Z8SharedFontGlue;
 
-extern const Z8FaceEntryTable z8ui_entry_table;
+extern const Z8UiEntryTableAbi z8ui_entry_table;
 
-static Z8_FACE_LVGL_SEC const Z8FaceEntryTable *z8_face_entry_get(void) {
-    const Z8FaceEntryTable *tbl = &z8ui_entry_table;
-    if (tbl->magic != Z8_Z8UI_ENTRY_MAGIC || tbl->version != Z8_Z8UI_ENTRY_VER ||
-        tbl->struct_size < sizeof(Z8FaceEntryTable) ||
+static Z8_FACE_LVGL_SEC const Z8UiEntryTableAbi *z8_face_entry_get(void) {
+    const Z8UiEntryTableAbi *tbl = &z8ui_entry_table;
+    if (tbl->magic != Z8UI_ENTRY_ABI_MAGIC || tbl->version != Z8UI_ENTRY_ABI_VERSION ||
+        tbl->struct_size < sizeof(Z8UiEntryTableAbi) ||
         !tbl->host_paint_face_overlay || !tbl->host_release_face_overlay || !tbl->host_prepare_face_overlay) {
         return NULL;
     }
@@ -119,7 +70,7 @@ static Z8_FACE_LVGL_SEC bool z8_shared_font_rasterize_a8(void *ud, uint32_t unic
 }
 
 Z8_FACE_LVGL_SEC void *z8_z8ui_shared_host_get(uint32_t lang) {
-    const Z8FaceEntryTable *tbl = z8_face_entry_get();
+    const Z8UiEntryTableAbi *tbl = z8_face_entry_get();
     if (!tbl || !tbl->host_bytes) return NULL;
 
     volatile Z8UiSharedState *st = z8_z8ui_shared_state();
@@ -199,13 +150,14 @@ Z8_FACE_LVGL_SEC void *z8_z8ui_shared_host_get(uint32_t lang) {
                     fg->provs[i].user_data     = &fg->slots[i];
                 }
                 if (ok) {
-                    fg->lang = lang;
-                    fg->ready = 1u;
-                    __atomic_store_n(&st->font_lang, lang, __ATOMIC_RELEASE);
-                    (void)tbl->host_set_fonts(host,
-                                              &fg->provs[0], fg->slots[0].chain.line_height, fg->slots[0].chain.base_line,
-                                              &fg->provs[1], fg->slots[1].chain.line_height, fg->slots[1].chain.base_line,
-                                              &fg->provs[2], fg->slots[2].chain.line_height, fg->slots[2].chain.base_line);
+                    if (tbl->host_set_fonts(host,
+                                            &fg->provs[0], fg->slots[0].chain.line_height, fg->slots[0].chain.base_line,
+                                            &fg->provs[1], fg->slots[1].chain.line_height, fg->slots[1].chain.base_line,
+                                            &fg->provs[2], fg->slots[2].chain.line_height, fg->slots[2].chain.base_line) == 0u) {
+                        fg->lang = lang;
+                        fg->ready = 1u;
+                        __atomic_store_n(&st->font_lang, lang, __ATOMIC_RELEASE);
+                    }
                 }
             }
         }
@@ -215,7 +167,7 @@ Z8_FACE_LVGL_SEC void *z8_z8ui_shared_host_get(uint32_t lang) {
 
 Z8_FACE_LVGL_SEC int z8_face_lvgl_prepare(uint32_t status, uint32_t vw, uint32_t vh,
                                           uint16_t rot_deg, uint8_t *out_clear_transp) {
-    const Z8FaceEntryTable *tbl = z8_face_entry_get();
+    const Z8UiEntryTableAbi *tbl = z8_face_entry_get();
     if (!tbl) return 0;
     void *host = z8_z8ui_shared_host_get(Z8_ROM_LANGUAGE());
     if (!host) return 0;
@@ -225,7 +177,7 @@ Z8_FACE_LVGL_SEC int z8_face_lvgl_prepare(uint32_t status, uint32_t vw, uint32_t
 Z8_FACE_LVGL_SEC uint32_t z8_face_lvgl_paint_locked(int32_t vx, int32_t vy,
                                                     int32_t vw, int32_t vh,
                                                     int32_t surf_h, uint8_t clear_transp) {
-    const Z8FaceEntryTable *tbl = z8_face_entry_get();
+    const Z8UiEntryTableAbi *tbl = z8_face_entry_get();
     if (!tbl) return 3u;
     volatile Z8UiSharedState *st = z8_z8ui_shared_state();
     uintptr_t hp = __atomic_load_n(&st->shared_host, __ATOMIC_ACQUIRE);
@@ -233,11 +185,11 @@ Z8_FACE_LVGL_SEC uint32_t z8_face_lvgl_paint_locked(int32_t vx, int32_t vy,
     return tbl->host_paint_face_overlay((void *)hp, NULL, vx, vy, vw, vh, surf_h, clear_transp);
 }
 
-Z8_FACE_LVGL_SEC void z8_face_lvgl_release_locked(void) {
-    const Z8FaceEntryTable *tbl = z8_face_entry_get();
-    if (!tbl) return;
+Z8_FACE_LVGL_SEC uint32_t z8_face_lvgl_release_locked(void) {
+    const Z8UiEntryTableAbi *tbl = z8_face_entry_get();
+    if (!tbl) return 0u;
     volatile Z8UiSharedState *st = z8_z8ui_shared_state();
     uintptr_t hp = __atomic_load_n(&st->shared_host, __ATOMIC_ACQUIRE);
-    if (hp <= 1u) return;
-    (void)tbl->host_release_face_overlay((void *)hp, NULL);
+    if (hp <= 1u) return 0u;
+    return tbl->host_release_face_overlay((void *)hp, NULL);
 }
