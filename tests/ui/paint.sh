@@ -13,7 +13,7 @@ test_display_cleanroom() {
   shift
   "${CC:-clang}" -std=c11 -D_POSIX_C_SOURCE=200809L -O1 -g \
     -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
-    -Wall -Wextra -Wno-unused-function -Wno-unused-parameter "$@" \
+    -Wall -Wextra -Wno-unused-function -Wno-unused-parameter ${1+"$@"} \
     -include "$ROOT/tests/ui/test_painter.inc" \
     -I"$UI_ROOT/sdk" "$UI_ROOT/runtime/z8_refresh.c" "$UI_ROOT/examples/marker.c" \
     -I"$ROOT/core/display/include" -I"$ROOT/core/include" -I"$ROOT/core/ui" \
@@ -27,4 +27,5 @@ test_display_cleanroom() {
 }
 
 test_display_cleanroom scene
+test_display_cleanroom pb_scene -DTEST_PB_ICON32
 test_display_cleanroom direct -DZ8_UI_DIRECT_PAINT=1
