@@ -44,16 +44,16 @@ def check(build):
 
     # Keep the real dispatch and page construction, stub out camera I/O and list painting.
     calls = []
-    linked = birds = False
-    own = int('bird_step' in symbols)           # the build has modules/bird-af, and with it one row more at the top
-    setters = 'ext_cfg_apply_af_opt', 'ext_cfg_follow_subject', 'ext_cfg_apply_af_c2', 'ext_cfg_bird_af'
+    linked = birds = boost = False
+    own = 2*int('bird_step' in symbols)         # the build has modules/bird-af, and with it two rows more at the top
+    setters = ('ext_cfg_apply_af_opt', 'ext_cfg_follow_subject', 'ext_cfg_apply_af_c2', 'ext_cfg_bird_af', *['ext_cfg_bird_options']*bool(own))
 
     def stub(uc, addr, size, name):
         if name == 'ext_cfg_snapshot':
             snapshot = uc.reg_read(UC_ARM64_REG_X0)
-            uc.mem_write(snapshot, bytes(840))
+            uc.mem_write(snapshot, bytes(872))
             put(snapshot+776, 'I', int(linked))
-            put(snapshot+824, 'I', int(birds))
+            put(snapshot+824, 'II', int(birds), int(boost))
         calls.append((name, uc.reg_read(UC_ARM64_REG_X0), uc.reg_read(UC_ARM64_REG_X0+1)))
         uc.reg_write(UC_ARM64_REG_X0, 1)
         uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_LR))
@@ -110,14 +110,34 @@ def check(build):
     put(ctx+76, 'I', 9+own)
     rows = ['ext_cfg_apply_af_opt', 'ext_cfg_follow_subject', 'scene', 'style', 'coast', 'part', 'ext_cfg_apply_af_c2']
     for birds in (True, False):
-        for index, name in enumerate(['ext_cfg_bird_af']*own + rows, 1):
+        for index, name in enumerate(['ext_cfg_bird_af', 'page'][:own] + rows, 1):
             put(page+88, 'H', index-1)
             calls.clear()
             put(action, 'QII', page, 0x286, 0x68c)
             call(symbols['ext_menu_activate'], action)
             writes = [c[0] for c in calls if c[0] in setters]
-            assert writes == ([name] if name in setters else [] if birds else ['ext_cfg_apply_af_opt']), (birds, name, calls)
+            assert writes == ([name] if name in setters else [] if birds or name == 'page' else ['ext_cfg_apply_af_opt']), (birds, name, calls)
     print('Rows of birds passed')
+    # The page of the module opens and writes only while the module is on.
+    for boost in (True, False) if own else ():
+        put(ctx+28, 'I', 10)
+        put(ctx+76, 'I', 9+own)
+        put(page+88, 'H', 1)
+        put(action, 'QII', page, 0x286, 0x68c)
+        call(symbols['ext_menu_activate'], action)
+        assert (read(ctx+28) != 10) == boost
+        if not boost:
+            put(ctx+28, 'I', bird_page)
+        bird_page = read(ctx+28)
+        put(ctx+76, 'I', 6)
+        for index in range(1, 6):
+            put(page+88, 'H', index-1)
+            calls.clear()
+            put(action, 'QII', page, 0x286, 0x68c)
+            call(symbols['ext_menu_activate'], action)
+            assert [c[0] for c in calls if c[0] in setters] == ['ext_cfg_bird_options']*boost, (boost, index, calls)
+    if own:
+        print('Page of birds passed')
     put(page+88, 'H', 0)
     put(ctx+28, 'I', 12)
     put(ctx+76, 'I', 3)

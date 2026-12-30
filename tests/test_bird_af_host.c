@@ -980,7 +980,7 @@ static void test_leaves_the_area(void)
 static void test_anchor_and_fail_closed(void)
 {
     z8_nf_host_ctrl.magic = Z8_NF_CTRL_MAGIC;
-    assert(sizeof(struct bird_anchor) == 16u);
+    assert(sizeof(struct bird_anchor) == 120u);
     assert(BIRD_ANCHOR_VA == UINT64_C(0x0A1171D380));
     assert(BIRD_HEAP_PLANE_OFF == 0u);
     assert(BIRD_HEAP_PLANE_SIZE == (size_t)BIRD_OWN_W * (size_t)BIRD_OWN_H);

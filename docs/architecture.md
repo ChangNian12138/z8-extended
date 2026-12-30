@@ -123,7 +123,7 @@ When built with `--profile core-no-lut` or `--disable lut-3d`:
 
 ## How `bird-af` Runs and How It Is Left Out
 
-`modules/bird-af/` runs in photo mode while the subject is `Birds`, in the automatic area, the wide areas, the custom ones and 3D-tracking. In single-point AF the window, the candidates, the subject packet and the focus decision are the camera's, and the optional SPAF adapter works on them. What the module knows counts only for the AF area and the image area that the camera asks for at that moment.
+`modules/bird-af/` runs in photo mode while the subject is `Birds`, in the automatic area, the wide areas, the custom ones, dynamic-area AF and 3D-tracking. In single-point AF the window, the candidates, the subject packet and the focus decision are the camera's, and the optional SPAF adapter works on them. What the module knows counts only for the AF area and the image area that the camera asks for at that moment.
 
 The subject is the one in effect, not only the setting: `z8_subject_in_effect` (`modules/face-priority/include/z8_faceprio_abi.h`) follows the order of the camera at `0x40F18554`, first what auto capture waits for, then what `Recall shooting functions` calls up while its button is held, then the setting of photo or video. The AF area is the one in effect as well, with `AF-area mode` of a button counted in. `bird-af`, `face-priority`, `ai-af` and the scene that follows the subject all ask for the same subject, so they change over together and never want the second accelerator for two subjects at once.
 
@@ -140,10 +140,16 @@ The code lies in the feature zone. It carries no comments; [bird-af-reference.md
 | Focus, `0x40E11440` | `bird_lens.c` | reads the distance of the bird where the frame stands, orders the lens inside its range and the limiter, and says whether the bird is in focus; without any distance it searches |
 | Lens, `0x40E0F8F4`, `0x40E0F05C` | `bird_lens.c`, `bird_lens_kind.S` | rounds an order of the module to the nearest step of the lens, and slows a lens on the FTZ near its goal instead of stopping it |
 | Display, `0x410EDCDC` (Hook B1) | `bird_packet.c` | puts the AF frame on the bird |
+| Dynamic-area AF, 20 places | `bird_areas.S` | adds the area to the 15 lists of areas with a kind of subject, reports the bird from it, and shows its points and the frame of the bird together |
+| Settings, on the worker of CPU 2 | `bird_options.c` | puts the areas, the limiter, the VR and the buttons of the page into effect |
+| Limiter page, seven places | `bird_options.c`, `bird_lens.c` | lets the stock page set a lens on the FTZ, and answers what it asks about the lens |
+| VR, `0x40F39FE8`, `0x40F7B164`, `0x40F6CEEC` | `bird_options.c` | puts the mode of the tier in the place of the setting |
+| Lens buttons, `0x40D2739C` | `bird_options.c` | reads `Fn` and `Fn2` of the lens; those of the body come from the reading that `sq-video` hooks |
+| Menu | `bird_menu.c` | the rows, texts and help of the page. They lie in the feature zone, not in the banks of the menu |
 
 **Lock.** One sum of log-odds says how likely a thing is the bird: the best hit of the finder and every look of the examiner. What a look has said fades within a second. Two looks close to each other agree anyway, so a look counts by the time since the last one, not by their number. A candidate takes the lock when the sum is high enough and the look that decides shows it. From a held bird it takes the lock when its looks say clearly more in the mean, not in the sum: the held bird gets more looks than any other. A held bird whose looks are sure in the mean keeps the lock for as long as it is in sight. After 250 ms out of sight the frame goes; the bird is let go once a3 has run out.
 
-**Place.** The image tracker carries the bird from picture to picture, from a patch of a part that a network has just seen and never of one that it followed itself. The way of the camera is measured from the whole picture and taken out, so what remains is the way of the bird. A course is laid through the places seen, each weighed by its error. What a network says is about an earlier picture: the bird goes back to where it was in that picture, is judged there, and goes the same way forward again. From 1/1250 s on, the flight tier, the head is followed in every picture through a chain of pieces round it. A bird that is not found flies on by its course for 150 ms, or for as long as a3 says behind something that is known to cover it.
+**Place.** The image tracker carries the bird from picture to picture, from a patch of a part that a network has just seen and never of one that it followed itself. The way of the camera is measured from the whole picture and taken out, so what remains is the way of the bird. A course is laid through the places seen, each weighed by its error. What a network says is about an earlier picture: the bird goes back to where it was in that picture, is judged there, and goes the same way forward again. From the shutter time of `Flight from` on, 1/1250 s as it comes, the flight tier, the head is followed in every picture through a chain of pieces round it. A bird that is not found flies on by its course for 150 ms, or for as long as a3 says behind something that is known to cover it.
 
 **Head and eye.** The networks often show two heads on a bird with open wings, the true one and the tip of a wing or the tail. `find_head()` keeps one place of the head on the bird. A head near it, or near where the picture has carried the last one, speaks for the place; one elsewhere speaks against it and takes over once nothing is left. While two heads contradict each other the frame is on the body. The eye comes and goes when the looks together say so: ten to one moves the frame. The frame stands on the eye, else on the head, else on the body.
 
@@ -151,14 +157,21 @@ The code lies in the feature zone. It carries no comments; [bird-af-reference.md
 
 **Search.** When the cells read nothing although the lens should be near enough for them, the lens is taken along its range at the pace at which the cells still get enough readings of every place. The blur that the examiner sees says how far off the bird can be, and with it where the search begins and ends. What the readings of the search agree on is the bird.
 
-**The settings of the camera** steer the focus on birds as they do the stock one; the module has none of its own.
+**The settings of the camera** steer the focus on birds as they do the stock one:
 
 | Setting | What it does while the module leads |
 | :--- | :--- |
 | a3, blocked shot response 1 to 5 | Something else than the bird has to last 500, 700, 1000, 1400 or 2000 ms before the focus goes there, and a bird out of sight is held for as long |
 | a3, subject motion | Steady: the filter expects half the change of speed (`STEADY`), so the lens runs smoother. Erratic: the full change (`SWING`) |
-| Limiter, in the menu or on the lens | The lens is sent no farther than its ends. A bird beyond them is not in focus |
+| Limiter, in the menu or on the lens | The lens is sent no farther than its ends. A bird beyond them is not in focus. With `FTZ focus limiter` on, the limiter of the menu holds for a lens on the FTZ too |
 | a1, a2, release or focus first | The stock firmware releases as always, but by the answer of the module |
+
+**The settings of the module** (`struct z8_bird_options`, 31 bytes of `AFOPT0/1.CFG`, all zero as it comes) stand on a page of the menu, and four of them can go on a button in `f2`.
+
+- **Dynamic-area AF** recognizes birds in the cells that its points on the display enclose: 3 × 3 at S, 5 × 5 at M, 11 × 9 at L. The module chooses the bird and focuses on it; without one it focuses on what lies under the points, the middle one first. The points stay on the display, and the frame of the bird is added to them in the size of what is recognized, eye, head or bird; the stock firmware takes one from a table for each of S, M and L. Each of the 20 places gives the stock result while the module does not lead.
+- **VR for each tier**: the camera works out the mode in effect from its setting; there the mode of the tier takes the place of the setting, and from then on all is stock, a lens with a VR switch of its own included. The setting stays untouched and holds again with another subject or with the module switched off. The mode changes only while no photo is taken.
+- **The focus limiter with a lens on the FTZ** is set on the stock page. The stock firmware cuts its orders for Z lenses alone, so `bird_lens.c` obeys the distances, and only while the module leads the lens. The page counts in steps of the lens, whose zero and ends an F lens does not tell; for such a lens it counts in parts of a dioptre instead, so every distance of the page can be set.
+- **Together with the SPAF adapter** its lists of areas take the place of 10 of the 15, which hold dynamic-area AF already. At two more, the gates of recognition, the hook adds to its list, and two calls that it moves are moved with it (`BIRD_AF_SITES` in `compat/spaf/relocate_spaf.py`).
 
 **In focus** is the answer of the module and not of the stock firmware, which asks only whether the lens stands where the reading is. The green frame, the dot in the finder and the release go by it. Yes: the part in the frame is in its box, and the lens, where it stands now, is off the place that the bird has reached by less than a sharp picture allows at this aperture, 13 um for each f-number, with what is not known about that place counted against it. No: while something else has the lens, while the focus tries a candidate, and while it waits for a bird that was just lost. Without a bird the answer is that of the stock firmware.
 
@@ -166,4 +179,4 @@ The code lies in the feature zone. It carries no comments; [bird-af-reference.md
 
 **Networks.** `FWEXT/BIRDFIND.BIN` (finder, a body of PCNNP 744 for the main path) and `FWEXT/BIRDEXAM.BIN` (examiner, `BC2U` for Core 2) belong together: the header of the examiner names the finder it goes with. The same header says how the examiner is run and read (`struct bird_net` in `rules/bird.h`, at `0x200`). What a score is worth is measured on these two networks and stands in `rules/bird_tune.h`. The work memory may take up to 3,335,808 bytes, the file up to 3,735,552 bytes.
 
-**Without it.** A missing or damaged file leaves the focus to the stock firmware. A look that fails or comes late does not: the rules go on with what they know. When built with `--disable bird-af`, `modules/bird-af/stub/bird_af_stub.c` answers 0 to the four calls of the shared code, its six hooks are not installed, and birds are entirely those of the stock firmware.
+**Without it.** A missing or damaged file leaves the focus to the stock firmware. A look that fails or comes late does not: the rules go on with what they know. When built with `--disable bird-af`, `modules/bird-af/stub/bird_af_stub.c` answers 0 to the calls of the shared code, its hooks, its page and its functions in `f2` are left out, and birds are entirely those of the stock firmware.

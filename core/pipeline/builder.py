@@ -245,9 +245,9 @@ def scan_physical_aliases_dual(img: bytes, banks: list[tuple[str, int, int]]) ->
 
 
 # The hooks and the packet run where the firmware saves no FP registers. The loops over pixels and cells are built for speed.
-BIRD_AF_SCALAR = ('bird_hooks.c', 'bird_packet.c', 'bird_record.c', 'bird_engine.c')
+BIRD_AF_SCALAR = ('bird_hooks.c', 'bird_packet.c', 'bird_record.c', 'bird_engine.c', 'bird_options.c', 'bird_menu.c')
 BIRD_AF_LOOPS = ('rules/bird_focus.c', 'rules/bird_motion.c', 'bird_picture.c', 'bird_cells.c')
-BIRD_AF_UNITS = ('rules/bird_all.c', 'bird_task.c', 'bird_lens.c', *BIRD_AF_LOOPS, *BIRD_AF_SCALAR, 'bird_lens_kind.S')
+BIRD_AF_UNITS = ('rules/bird_all.c', 'bird_task.c', 'bird_lens.c', *BIRD_AF_LOOPS, *BIRD_AF_SCALAR, 'bird_lens_kind.S', 'bird_areas.S')
 BIRD_AF_PARTS = (
     'bird_camera.h', 'bird_engine.h', 'bird_link.h', 'bird_picture.h', 'bird_net.c', 'bird_sight.c', 'bird_mark.c', 'bird_show.c',
     'rules/bird.h', 'rules/bird_inside.h', 'rules/bird_math.h', 'rules/bird_tune.h', 'rules/bird_vector.h',
@@ -260,7 +260,45 @@ BIRD_AF_HOOKS = (
     (0x40E11440, '88f8ff97', 'z8_bird_lens',         True),
     (0x40E0F8F4, '0da1fe97', 'z8_bird_lens_place',   True),
     (0x40E0F05C, '4a2d40b9', 'z8_bird_lens_kind',    True),
+    # The focus limiter of a lens on the FTZ
+    (0x4044C60C, '637ffe97', 'z8_bird_limiter_there', True),
+    (0x40F3EDAC, 'b64f0394', 'z8_bird_limiter_there', True),
+    (0x40FD1218, '9b060194', 'z8_bird_limiter_there', True),
+    (0x40FD1228, '78600294', 'z8_bird_limits_lens',  True),
+    (0x41083284, '13000094', 'z8_bird_by_metres',    True),
+    (0x410835D4, '3fffff97', 'z8_bird_by_metres',    True),
+    (0x40DBF7EC, '82c60094', 'z8_bird_ends',         True),
+    (0x40DC042C, '72c30094', 'z8_bird_ends',         True),
+    (0x40DC01A0, '7ccfff97', 'z8_bird_stands',       True),
+    (0x40DC05D0, '70ceff97', 'z8_bird_stands',       True),
+    # Vibration reduction for birds at rest and in flight
+    (0x40F39FE8, '27630394', 'z8_bird_vr',           True),
+    (0x40F7B164, 'e024fd97', 'z8_bird_vr_of_photo',  True),
+    (0x40F6CEEC, '3bc30094', 'z8_bird_exposes',      True),
+    # Dynamic-area AF: the lists of areas with subject detection, and what the display shows
+    (0x4042C044, '0a0f8752', 'z8_bird_areas_4042C044', False),
+    (0x40DB588C, '410f8752', 'z8_bird_areas_40DB588C', False),
+    (0x40DB58D0, '490b8752', 'z8_bird_areas_40DB58D0', False),
+    (0x40DB5C28, '49038652', 'z8_bird_areas_40DB5C28', False),
+    (0x40DB64B4, '0d0f8752', 'z8_bird_areas_40DB64B4', False),
+    (0x40DFC6B8, '0a038652', 'z8_bird_areas_40DFC6B8', False),
+    (0x40E2CC14, '0a038652', 'z8_bird_areas_40E2CC14', False),
+    (0x40E3E698, '0b0b8652', 'z8_bird_areas_40E3E698', False),
+    (0x40F18DE8, '090b8652', 'z8_bird_areas_40F18DE8', False),
+    (0x40F2CC68, '0a0f8752', 'z8_bird_areas_40F2CC68', False),
+    (0x40F2D450, '0a0b8752', 'z8_bird_areas_40F2D450', False),
+    (0x40F2D7CC, '0b078752', 'z8_bird_areas_40F2D7CC', False),
+    (0x40F2ED7C, '0a038652', 'z8_bird_areas_40F2ED7C', False),
+    (0x40FDBC7C, '090f8752', 'z8_bird_areas_40FDBC7C', False),
+    (0x4102FEE4, 'e92b1d32', 'z8_bird_areas_4102FEE4', False),
+    (0x40F2CB34, '6a001f12', 'z8_bird_shown_dynamic', False),
+    (0x40380470, '880640b9', 'z8_bird_frame_dynamic', False),
+    (0x40387848, 'e81a0051', 'z8_bird_frame_size',   False),
+    # The buttons on the lens
+    (0x40D2739C, 'f40f1ef8', 'z8_bird_lens_buttons_at', False),
 )
+# The case of Dynamic-area AF in the jump table that reports the subject. It lies in the image of the RAM.
+BIRD_AF_REPORT = (0xA029EB920, 0x40E2F7E4, 'z8_bird_report_dynamic')
 BOOT_ZONE = (0x401FEB00, 0x401FEF00)
 BOOT_ZONE_UNITS = ('boot_zone.c', 'boot_zone_hooks.S')
 FEATURE_UNITS = ('z8_features.c', 'z8_system.c')
@@ -272,12 +310,24 @@ BOOT_ZONE_HOOKS = (
 BOOT_MARK_FLASH = (0x40168380, 0x401683C0)
 
 
-def _verify_bird_hooks(linked: bytes | bytearray, final: bytes) -> None:
-    """Later overlays must preserve the call sites. The code lies in the feature zone, which is compared as a whole."""
-    for va, _, name, _ in BIRD_AF_HOOKS:
-        off = va - BASE
-        if final[off:off + 4] != linked[off:off + 4]:
+def _verify_bird_hooks(linked: bytes | bytearray, final: bytes, moved: dict[int, int | None] | None = None) -> None:
+    """Later overlays must preserve the call sites. The code lies in the feature zone, which is compared as a whole.
+
+    `moved`: the calls that an overlay has taken to another address, or replaced with a value of its own (None).
+    """
+    for va, _, name, link in BIRD_AF_HOOKS:
+        at = (moved or {}).get(va, va)
+        if at is None:
+            continue
+        want = bytes(linked[va - BASE:va - BASE + 4]) if at == va else enc_branch(at, decode_branch(linked, va)[1], link)
+        if final[at - BASE:at - BASE + 4] != want:
             raise ValueError(f'{name} call site modified after linking')
+
+
+def stock_symbols(objects: list[Path]) -> list[str]:
+    """In assembly, stock_40E2F7DC is the stock code at that address."""
+    names = {l.split()[-1] for l in subprocess.check_output(['llvm-nm', '-u', *map(str, objects)], text=True).splitlines() if 'stock_' in l}
+    return [f'--defsym={n}=0x{n.removeprefix("stock_")}' for n in sorted(names)]
 
 
 def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> list[Path]:
@@ -1323,11 +1373,11 @@ SECTIONS {
         fp_src / 'integration/z8_xm6_c2_probe.c',
         *([] if plan.get('bird_af_enabled') else [REPO_ROOT / 'modules/bird-af/stub/bird_af_stub.c']),
     ]
+    bird_ui = ['-DZ8_BIRD_AF'] if plan.get('bird_af_enabled') else []       # rows of modules/bird-af in the menu and in the list of f2
     for src_p in ext_c_srcs:
         o = obj / f'v71nf_ext_{src_p.name}.o'
         ext_objs.append(o)
-        bird = ['-DZ8_BIRD_AF'] if src_p.name == 'ext_menu_ui.c' and plan.get('bird_af_enabled') else []          # the row of modules/bird-af
-        cc_pool.add([live_clang, *ext_flags, *bird, '-c', str(src_p), '-o', str(o)], o)
+        cc_pool.add([live_clang, *ext_flags, *(bird_ui if src_p.name == 'ext_menu_ui.c' else []), '-c', str(src_p), '-o', str(o)], o)
     ext_asm_srcs = [sq_src_dir / 'sq_hooks.S']
     if plan.get('usb_diag_enabled'):
         ext_asm_srcs.insert(0, ptp_src_dir / 'z8_nf_ptp_trampoline.S')
@@ -1341,7 +1391,7 @@ SECTIONS {
     for rel in ('fp_f2_ui.c', 'fp_f2_ro_tables.c'):
         o = obj / f'v71nf_fpf2_{rel}.o'
         fpf2_objs.append(o)
-        cc_pool.add([live_clang, *ext_flags, '-c', str(fp_ui / rel), '-o', str(o)], o)
+        cc_pool.add([live_clang, *ext_flags, *bird_ui, '-c', str(fp_ui / rel), '-o', str(o)], o)
     reid_p0_objs: list[Path] = []
     o_fgeom = obj / 'v71nf_reid_z8_face_geom_v2.c.o'
     reid_p0_objs.append(o_fgeom)
@@ -1470,7 +1520,7 @@ SECTIONS {
         o = obj / f'v71nf_bird_{Path(name).name}.o'
         bird_objs.append(o)
         if name.endswith('.S'):
-            bird_flags = ['--target=aarch64-none-elf', '-mcpu=cortex-a53']
+            bird_flags = ['--target=aarch64-none-elf', '-mcpu=cortex-a53', *(['-DZ8_SPAF'] if plan['compat_spaf_enabled'] else [])]
         elif name in BIRD_AF_SCALAR:
             bird_flags = [*bird_common, '-Oz', '-mgeneral-regs-only']
         elif name in BIRD_AF_LOOPS:
@@ -1634,7 +1684,7 @@ SECTIONS {
             if fixed := protected_addresses(unit_constants(o)):
                 raise ValueError(f'module:{mid}: {unit} uses the fixed addresses {", ".join(map(hex, fixed[:6]))} of the extension. '
                                  'Use a symbol or a static variable')
-    zone_code, zone_state = linker_sections(zone_modules, plan['zone_start'], ('v71nf_bird',) if bird_objs else ())
+    zone_code, zone_state = linker_sections(zone_modules, plan['zone_start'], *((('v71nf_bird',), ('.bird_f2',)) if bird_objs else ()))
     zone_section = f"""
   .boot_zone {BOOT_ZONE[0]:#x} : {{
     *bootzone_*.o(.text*)
@@ -1747,6 +1797,8 @@ SECTIONS {{
     *v71nf_ext_ext_menu_ui.c.o(.menu_help.zh .menu_help.tc .menu_help.ja)
     *v71nf_aicore_z8_faceprio_hook.c.o(.text.fp_sync_shadow_from_dv)
     *v71nf_ext_ext_menu_ui.c.o(.text.ext_menu_activate)
+    *v71nf_ext_ext_cfg.c.o(.text.ext_cfg_bird_get .text.ext_cfg_bird_options .text.ext_cfg_bird_af)
+    *v71nf_ext_ext_menu_ui.c.o(.text.help_for_row)
     *live_runtime.c.o(.text.live_event_wrap)
     *v71nf_aiext_z8_ai_async_loader.c.o(.text.ldr_parse_first_chunk_hdr)
     *v71nf_uxgrid_z8_face_inspector.c.o(.text.z8_face_insp_is_active)
@@ -2162,7 +2214,7 @@ SECTIONS {{
     if plan.get('usb_diag_enabled'):
         exports_s1.update({'z8_nf_ptp_lookup', 'z8_nf_ptp_session', 'z8_nf_ptp_operations'})
     if plan.get('bird_af_enabled'):
-        exports_s1.update(h[2] for h in BIRD_AF_HOOKS)
+        exports_s1.update({BIRD_AF_REPORT[2], *(h[2] for h in BIRD_AF_HOOKS)})
     exports_s1.update(h['handler'] for m in zone_modules for h in manifests[m]['hooks'])
     exports_s1.update(h[2] for h in BOOT_ZONE_HOOKS)
     defined_g = {
@@ -2172,7 +2224,7 @@ SECTIONS {{
     }
     keep_s1 = [f'--undefined={s}' for s in sorted(exports_s1 & defined_g)]
     linked = subprocess.run([
-        'ld.lld', '--gc-sections', '--icf=safe', *keep_s1,
+        'ld.lld', '--gc-sections', '--icf=safe', *keep_s1, *(stock_symbols(bird_objs) if bird_objs else ()),
         '-T', str(ld1_path), '-Map', str(s1 / 'payload.map'), *map(str, all_s1_objs), '-o', str(elf1),
     ], stderr=subprocess.PIPE, text=True)
     if linked.stderr:
@@ -2615,7 +2667,8 @@ SECTIONS {
     # RAM init patches: Setup Ext (2) + Native S&Q (8) + Native Photo f2 (3) + optional Photo LUT Row 47 (2)
     gen_ext = load_mod('z8ext_gen_ext', ext_menu_dir / 'gen_ext_menu_tables.py')
     if plan['font_cjk_enabled']:
-        gen_ext.audit_stage3_cjk_glyphs(stage0_bytes, gen_ext.menu_texts(ext_menu_dir / 'ext_menu_ui.c') + features.label_source(selected),
+        gen_ext.audit_stage3_cjk_glyphs(stage0_bytes, gen_ext.menu_texts(ext_menu_dir / 'ext_menu_ui.c') + features.label_source(selected)
+                                        + (REPO_ROOT / 'modules/bird-af/bird_menu.c').read_text(encoding='utf-8'),
                                         s3_fonts / 'cjk_ext_1.hif', s3_fonts / 'cjk_ext_2.hif')
     gen_fpf2 = load_mod('z8ext_gen_fpf2', fp_ui / 'gen_fp_f2_tables.py')
     ram_patches = [
@@ -2628,6 +2681,10 @@ SECTIONS {
         ('module:sq-video', gen_sq.build_ram_init_patches(stage0_bytes, symbols)),
         ('module:face-priority', gen_fpf2.build_ram_init_patches(stage0_bytes, symbols)),
     ]
+    if plan.get('bird_af_enabled'):
+        at, case, name = BIRD_AF_REPORT
+        ram_patches.append(('module:bird-af', [{'name': name, 'file_offset': hex(gen_ext.INIT_FILE + at - gen_ext.INIT_RAM), 'bytes': 8,
+                                                'old_hex': struct.pack('<Q', case).hex(), 'new_hex': struct.pack('<Q', symbols[name]).hex()}]))
     if plan['lut_3d_enabled']:
         gen_lut = load_mod('z8ext_gen_lut', lut_menu_dir / 'gen_photo_menu_tables.py')
         ram_patches.insert(0, ('module:lut-3d', gen_lut.build_ram_init_patches(
@@ -2733,6 +2790,8 @@ SECTIONS {
         if len(img_s) == MAIN_BYTES:
             ledger.step('compat:spaf', img_s)
             ledger.gate(spaf_mod.TEXT_HOOK_VA, spaf_mod.GATE_TEXT, spaf_mod.GATE_S1)
+            for at, to in spaf_mod.BIRD_AF_SITES.items():
+                ledger.move(at, to)
             bid_f = stamp_identity(img_s, version, tag)
             ledger.step('core', img_s)
         else:
@@ -2741,7 +2800,8 @@ SECTIONS {
         spaf_banks = [('spaf_core', spaf_mod.BANK_LO, spaf_mod.BANK_HI)]
         if plan.get('bird_af_enabled'):
             spaf_banks.append(('feature_zone', *bounds['feature_zone']))
-        alias_audit_spaf = scan_physical_aliases_dual(bytes(img_s), spaf_banks)
+        alias_audit_spaf = drop_own_state_uses(scan_physical_aliases_dual(bytes(img_s), spaf_banks), placed,
+                                               (symbols['z8_zone_state_lo'], symbols['z8_zone_state_hi']), BOOT_ZONE)
         assert alias_audit_spaf['total_hits'] == 0, (
             f"SPAF physical-alias collision: {alias_audit_spaf['literal_hits'][:5]} "
             f"{alias_audit_spaf['movz_movk_hits'][:5]}")
@@ -2760,7 +2820,7 @@ SECTIONS {
     if any(main_bytes[guard_lo - BASE:guard_hi - BASE]):
         raise ValueError('NFP Log recording workspace must be zero in final MAIN')
     if plan.get('bird_af_enabled'):
-        _verify_bird_hooks(s1_img, main_bytes)
+        _verify_bird_hooks(s1_img, main_bytes, spaf_mod.BIRD_AF_SITES if plan['compat_spaf_enabled'] else None)
     for name in ('boot_zone', 'feature_zone'):
         lo, hi = bounds[name]
         if main_bytes[lo - BASE:hi - BASE] != s1_img[lo - BASE:hi - BASE]:

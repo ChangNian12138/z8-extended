@@ -12,6 +12,12 @@
 #else
 #define FP_F2_RODATA
 #endif
+/* The list of functions. With the rows of modules/bird-af it lies beside that module. */
+#if defined(Z8_BIRD_AF) && defined(__aarch64__) && !defined(V71R7_HOST_TEST)
+#define FP_F2_LIST __attribute__((section(".bird_f2")))
+#else
+#define FP_F2_LIST FP_F2_RODATA
+#endif
 
 /* ============================================================================
  * Native Photo f2 Custom Controls (Page 0x1D1 + Page 0x221 Row 119 Face Prio)
@@ -32,7 +38,7 @@ const ExtMenuCallback v71nf_fp_f2_pick_vector[5] FP_F2_RODATA = {
     (ExtMenuCallback)(uintptr_t)UINT64_C(0x40535ce4)
 };
 
-static const ExtMenuRow k_fp_f2_pick_rows[Z8_FP_F2_PICK_ROWS] FP_F2_RODATA = {
+static const ExtMenuRow k_fp_f2_pick_rows[Z8_FP_F2_PICK_ROWS] FP_F2_LIST = {
     { { 0x000007b1u, 0x0000ffffu, 0x0000ffffu, 0x00000027u, 0x10100000u, 0x0000ffffu, 0x00003275u, 0x00000041u, 0xffffffffu, 0xffffffffu, 0x00000002u } }, /* Stock f2 Row 0 */
     { { 0x00000418u, 0x0000ffffu, 0x0000ffffu, 0x00000000u, 0x00101041u, 0x00001471u, 0x00003276u, 0x0000000du, 0xffffffffu, 0xffffffffu, 0x00000002u } }, /* Stock f2 Row 1 */
     { { 0x00000270u, 0x000000f8u, 0x00000271u, 0x00000000u, 0x00101001u, 0x00000b3fu, 0x00003277u, 0x0000000du, 0xffffffffu, 0xffffffffu, 0x00000002u } }, /* Stock f2 Row 2 */
@@ -153,6 +159,12 @@ static const ExtMenuRow k_fp_f2_pick_rows[Z8_FP_F2_PICK_ROWS] FP_F2_RODATA = {
     { { 0x0000040au, 0x0000ffffu, 0x0000ffffu, 0x00000000u, 0x00101001u, 0x00000dc5u, 0x000032a5u, 0x0000000du, 0xffffffffu, 0xffffffffu, 0x00000002u } }, /* Stock f2 Row 117 */
     { { 0x00000273u, 0x0000ffffu, 0x0000ffffu, 0x00000000u, 0x00101001u, 0x00001327u, 0x000032a6u, 0x0000000du, 0xffffffffu, 0xffffffffu, 0x00000002u } }, /* Stock f2 Row 118: None (0x32A6) */
     { { 0x00001f6eu, 0x00001f6fu, 0x00001f6eu, 0x00000000u, 0x00101001u, 0x0000810du, 0x00003012u, 0x0000000du, 0xffffffffu, 0xffffffffu, 0x00000002u } }, /* Row 119: Registered face priority (0x3012) */
+#ifdef Z8_BIRD_AF
+    { { 0x00001f70u, 0x00001f71u, 0x00001f70u, 0x00000000u, 0x00101001u, 0x00001682u, 0x00004294u, 0x0000000du, 0xffffffffu, 0xffffffffu, 0x00000002u } }, /* Row 120: Bird AF */
+    { { 0x00001f72u, 0x00001f73u, 0x00001f72u, 0x00000000u, 0x00101001u, 0x00001681u, 0x00004295u, 0x0000000du, 0xffffffffu, 0xffffffffu, 0x00000002u } }, /* Row 121: Bird AF */
+    { { 0x00001f74u, 0x00001f75u, 0x00001f74u, 0x00000000u, 0x00101001u, 0x0000125fu, 0x00004296u, 0x0000000du, 0xffffffffu, 0xffffffffu, 0x00000002u } }, /* Row 122: Bird AF */
+    { { 0x00001f76u, 0x00001f77u, 0x00001f76u, 0x00000000u, 0x00101001u, 0x00000df1u, 0x00004297u, 0x0000000du, 0xffffffffu, 0xffffffffu, 0x00000002u } }, /* Row 123: Bird AF */
+#endif
 };
 
 static const ExtMenuEventEntry k_fp_f2_pick_none_prog[15] FP_F2_RODATA = {
@@ -191,7 +203,28 @@ static const ExtMenuEventEntry k_fp_f2_pick_fp_prog[15] FP_F2_RODATA = {
     { UINT64_C(0x3bb), NULL, UINT64_C(0x0), UINT64_C(0x68c) },
 };
 
-static const void *const k_fp_f2_pick_events[Z8_FP_F2_PICK_ROWS] FP_F2_RODATA = {
+#ifdef Z8_BIRD_AF
+static const ExtMenuEventEntry k_fp_f2_pick_bird_prog[15] FP_F2_RODATA = {
+    { UINT64_C(0x27e), (ExtMenuCallback)(uintptr_t)UINT64_C(0x403b1bac), UINT64_C(0x0), UINT64_C(0x1) },
+    { UINT64_C(0x27f), (ExtMenuCallback)(uintptr_t)UINT64_C(0x403b1bb0), UINT64_C(0x403b1c7c), UINT64_C(0x68c) },
+    { UINT64_C(0x283), (ExtMenuCallback)(uintptr_t)UINT64_C(0x4053ee10), UINT64_C(0x0), UINT64_C(0x68c) },
+    { UINT64_C(0x284), (ExtMenuCallback)(uintptr_t)UINT64_C(0x4053ee10), UINT64_C(0x0), UINT64_C(0x68c) },
+    { UINT64_C(0x285), (ExtMenuCallback)(uintptr_t)UINT64_C(0x403b1ba4), UINT64_C(0x0), UINT64_C(0x68d) },
+    { UINT64_C(0x286), fp_f2_pick_select_bird, UINT64_C(0x0), UINT64_C(0x68d) },
+    { UINT64_C(0x29d), (ExtMenuCallback)(uintptr_t)UINT64_C(0x4053ee10), UINT64_C(0x403b1c64), UINT64_C(0x68c) },
+    { UINT64_C(0x29e), (ExtMenuCallback)(uintptr_t)UINT64_C(0x4053ee10), UINT64_C(0x403b1c64), UINT64_C(0x68c) },
+    { UINT64_C(0x29f), (ExtMenuCallback)(uintptr_t)UINT64_C(0x403b1ba8), UINT64_C(0x403b1c5c), UINT64_C(0x68c) },
+    { UINT64_C(0x2a0), (ExtMenuCallback)(uintptr_t)UINT64_C(0x403b1ba4), UINT64_C(0x403b1c64), UINT64_C(0x68d) },
+    { UINT64_C(0x2ae), fp_f2_pick_select_bird, UINT64_C(0x0), UINT64_C(0x68d) },
+    { UINT64_C(0x281), (ExtMenuCallback)(uintptr_t)UINT64_C(0x403b1c3c), UINT64_C(0x403b1cb8), UINT64_C(0x68c) },
+    { UINT64_C(0x303), (ExtMenuCallback)(uintptr_t)UINT64_C(0x4050cffc), UINT64_C(0x0), UINT64_C(0x68c) },
+    { UINT64_C(0x306), NULL, UINT64_C(0x0), UINT64_C(0x68d) },
+    { UINT64_C(0x3bb), NULL, UINT64_C(0x0), UINT64_C(0x68c) },
+};
+
+#endif
+
+static const void *const k_fp_f2_pick_events[Z8_FP_F2_PICK_ROWS] FP_F2_LIST = {
     (const void *)(uintptr_t)UINT64_C(0x43b36fd0), /* Stock f2 Row 0 */
     (const void *)(uintptr_t)UINT64_C(0x43b36ff0), /* Stock f2 Row 1 */
     (const void *)(uintptr_t)UINT64_C(0x43b371f0), /* Stock f2 Row 2 */
@@ -311,7 +344,13 @@ static const void *const k_fp_f2_pick_events[Z8_FP_F2_PICK_ROWS] FP_F2_RODATA = 
     (const void *)(uintptr_t)UINT64_C(0x43b44f50), /* Stock f2 Row 116 */
     (const void *)(uintptr_t)UINT64_C(0x43b45150), /* Stock f2 Row 117 */
     &k_fp_f2_pick_none_prog[0], /* Row 118: None (clears Face Priority bit) */
-    &k_fp_f2_pick_fp_prog[0] /* Row 119: Registered face priority (0x3012) */
+    &k_fp_f2_pick_fp_prog[0], /* Row 119: Registered face priority (0x3012) */
+#ifdef Z8_BIRD_AF
+    &k_fp_f2_pick_bird_prog[0],
+    &k_fp_f2_pick_bird_prog[0],
+    &k_fp_f2_pick_bird_prog[0],
+    &k_fp_f2_pick_bird_prog[0],
+#endif
 };
 
 const ExtMenuDescriptor v71nf_fp_f2_pick_desc FP_F2_RODATA = {

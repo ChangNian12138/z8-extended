@@ -11,6 +11,7 @@
 #define Z8_BIRD_AF
 #include "ext_menu_ui.c"
 #include "features_card.h"
+#include "../modules/bird-af/bird_menu.c"
 
 const ExtMenuDescriptor v71nf_ext_child_desc;
 int sq_native_lookup_text(int32_t lang, uint32_t id, const uint16_t **text, uint32_t *bytes) {
@@ -59,7 +60,8 @@ static void test_help(void) {
                     assert(count && count <= EXT_CHILD_ROWS);
                     for (unsigned i = 0; i < count; ++i) {
                         const ExtLabel4 *tip = help_for_row(view, feature, i, safe, !n);
-                        int module_row = view == VIEW_FEATURE ? i > 0 :
+                        int module_row = view == VIEW_FEATURE || view == VIEW_BIRD ? i > 0 :
+                                         view == VIEW_AF_OPT ? af_row(view, i) == 14u :
                                          view == VIEW_ROOT && !safe && i >= 8u && i < 8u + z8_feature_menus;
                         assert(tip != &k_help);
                         assert((tip == &help_labels[H_back]) == (view == VIEW_ROOT ? i == count-1 : i == 0));
@@ -74,9 +76,11 @@ static void test_help(void) {
         }
     }
     assert(help_for_row(VIEW_AF_OPT, 0, 1, 0, 0) == &help_labels[H_bird]);
-    assert(help_for_row(VIEW_AF_OPT, 0, 3, 0, 0) == &help_labels[H_follow]);
-    assert(help_for_row(VIEW_AF_OPT, 0, 4, 0, 0) == &help_labels[H_scene]);
-    assert(help_for_row(VIEW_AF_OPT, 0, 5, 0, 0) == &help_labels[H_style]);
+    assert(help_for_row(VIEW_AF_OPT, 0, 2, 0, 0) == z8_bird_menu_help(0));
+    assert(help_for_row(VIEW_AF_OPT, 0, 4, 0, 0) == &help_labels[H_follow]);
+    assert(help_for_row(VIEW_AF_OPT, 0, 5, 0, 0) == &help_labels[H_scene]);
+    assert(help_for_row(VIEW_AF_OPT, 0, 6, 0, 0) == &help_labels[H_style]);
+    assert(help_for_row(VIEW_BIRD, 0, 1, 0, 0) == z8_bird_menu_help(1));
     assert(help_for_row(VIEW_AF_MORE, 0, 1, 0, 0) == &help_labels[H_lock]);
     for (unsigned l = 0; l < 4; ++l) {
         for (unsigned id = 0x1f54; id <= 0x1f5a; ++id) {
@@ -98,13 +102,14 @@ static void test_af_gray(void) {
     for (unsigned birds = 0; birds < 2; ++birds) {
         for (unsigned link = 0; link < 2; ++link) {
             unsigned main_gray = 0, more_gray = 0;
-            snap.af_birds = birds;
+            snap.af_birds = snap.af_bird_on = birds;
             snap.af_follow_subject = link;
             for (unsigned i = 0; i < view_row_count(VIEW_AF_OPT, 0, &snap); ++i)
                 main_gray |= (unsigned)af_gray(&snap, af_row(VIEW_AF_OPT, i)) << i;
             for (unsigned i = 0; i < view_row_count(VIEW_AF_MORE, 0, &snap); ++i)
                 more_gray |= (unsigned)af_gray(&snap, af_row(VIEW_AF_MORE, i)) << i;
-            assert(main_gray == (birds ? 0xf0u : link ? 0x10u : 0u));
+            assert(main_gray == (birds ? 0x1e0u : link ? 0x24u : 0x4u));    /* 0x4: the settings of bird AF, which is off */
+            assert(!row_gray(&snap, VIEW_BIRD, 0) && row_gray(&snap, VIEW_BIRD, 1) == !birds);
             assert(more_gray == (birds ? 0xeu : 0u));
         }
     }

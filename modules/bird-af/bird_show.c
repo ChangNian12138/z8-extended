@@ -178,9 +178,9 @@ static void tell(struct bird_memory *m, int k, int followed, uint32_t ms)
         q.kind = BIRD_TRIED;
         q.id = tried->id;
         q.body = q.aim = tried->b;
-    } else if (s->pick) {
+    } else if (t->area == AREA_DYNAMIC || s->pick) {
         q.body = q.aim = point;
-        q.point = 1;
+        q.point = t->area != AREA_DYNAMIC;
     }
     bird_put(&m->target, &q, sizeof q);
 }
