@@ -162,6 +162,17 @@
       "banks": [],
       "summary": "RAW pre-capture in CL and CH at every speed, switched by the d3 setting (0.3 / 0.5 / 1 s, 0.5 s at most at 20 frames per second); with d3 off CL and CH are stock. Photos of a half-press wait in front of the image processing and leave through the stock abort path unless a full press covers them, so the half-press has no time limit. Opt in via --enable burst-precapture."
     },
+    "c-burst": {
+      "name": "C-Mode Bursts That Slow Down Instead of Stopping (Default OFF)",
+      "path": "modules/c-burst",
+      "license": "GPL-3.0-only",
+      "optional": true,
+      "default_enabled": false,
+      "depends": ["core"],
+      "requires_compat": ["nfp"],
+      "banks": [],
+      "summary": "C15, C30, C60 and C120 with RAW: a burst goes on at the speed at which photos leave the buffer when the buffer is full, instead of stopping, and the shutter sound follows the photos from then on. The remaining-shots number of the C modes is exact instead of rounded up to tens. JPEG-only bursts still stop. RAW in the C modes comes from NikonFirmwarePatch v0.5.2, so the module exists only in a build with the NFP adapter (requires_compat). Opt in via --enable c-burst."
+    },
     "video-dual-card": {
       "name": "Dual-Card Video Recording (Synchronous DCF Mirror & RAW Proxy Routing)",
       "path": "modules/video-dual-card",

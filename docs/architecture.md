@@ -96,7 +96,7 @@ In `C 4.71` (`04.71.p3`), **`+118.75 KiB`** of additional zero-collision ROM cap
 
 ## Feature Zone: Modules Without Fixed Addresses
 
-A module with a `modules/<name>/module.json` has no ROM bank and no DRAM block of its own. The linker places all enabled modules one after the other in the feature zone, code first and writable state on the pages behind it, so adding, removing or resizing one moves the others. Nothing has to be reserved in advance. `<output-dir>/zone.json` lists the addresses of a build. `hs-rate`, `burst-precapture`, `video-dual-card` and `dx-fx` work this way.
+A module with a `modules/<name>/module.json` has no ROM bank and no DRAM block of its own. The linker places all enabled modules one after the other in the feature zone, code first and writable state on the pages behind it, so adding, removing or resizing one moves the others. Nothing has to be reserved in advance. `<output-dir>/zone.json` lists the addresses of a build. `hs-rate`, `burst-precapture`, `c-burst`, `video-dual-card` and `dx-fx` work this way.
 
 [docs/modules.md](modules.md) explains the manifest, the rules for the code, settings, menu rows and events. Shared code does not name a module with a manifest: the build generates its tables from the manifests of the selected modules (`core/pipeline/features.py`), and `core/runtime/features/` works from them.
 
