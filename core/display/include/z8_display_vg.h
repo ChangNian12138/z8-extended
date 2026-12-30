@@ -8,6 +8,7 @@
 
 #include "z8_display_menu.h"
 #include "z8_display_scene.h"
+#include <stddef.h>
 #include <stdatomic.h>
 
 /* Target-pinned Nikon Z8 C3.11 GUI / OpenVG ROM & DRAM entry-point table. */
@@ -81,9 +82,20 @@ typedef struct {
     uintptr_t vgGetMatrix;
     uintptr_t vgGetPixels;
     uintptr_t vgSetPixels;
+    /* Append only. The builder relocates several slots in the prefix. */
+    uintptr_t vgSetiv;
+    uintptr_t vgGetiv;
+    uintptr_t vgGetVectorSize;
+    uintptr_t vgChildImage;
 } FxNativeDisplayProfile;
 
 extern const FxNativeDisplayProfile fx_native_display_profile;
+
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+/* Synchronous page draw. GUI, graphics and VG RPC are already held.
+ * Borrow the VG context for this call only. The host finishes the frame. */
+typedef FxResult (*FxNativePaint)(void *context, const FxNativeDisplayProfile *vg);
+#endif
 
 /* Retained overlay state embedded inside caller-owned DRAM structs.
  * The 0xC0-byte Nikon GUI base object MUST remain at byte offset 0. */
@@ -101,7 +113,20 @@ typedef struct {
     uint32_t error;
     uint32_t restores;
     uint8_t segments[128u * 5u];
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+    /* Reserve the final quad's 32 bytes for the painter. The two regions
+     * never overlap, even when a scene reuses a previously bound display.
+     * Live Photo and playback embed this struct in their cross-bank ABI. */
+    uint32_t coordinates[127u * 8u];
+    FxNativePaint paint;
+    void *paint_context;
+    _Atomic uint32_t repaint;   /* Owner consumes with atomic_exchange. */
+    _Atomic uint32_t painting;
+    _Atomic uint32_t paint_stage;
+    FxResult paint_result;
+#else
     uint32_t coordinates[128u * 8u];
+#endif
     uint64_t original_objects[32][4];
     uint32_t original_object_count;
     uintptr_t application;
@@ -114,6 +139,11 @@ typedef struct {
     uint32_t target[3];
     uint32_t target_was_enabled;
 } FxNativeDisplay;
+
+_Static_assert(offsetof(FxNativeDisplay, object) == 0u &&
+               offsetof(FxNativeDisplay, coordinates) == 888u &&
+               offsetof(FxNativeDisplay, original_objects) == 4984u &&
+               sizeof(FxNativeDisplay) == 6072u, "native display ABI");
 
 typedef struct {
     uintptr_t address;
@@ -129,6 +159,12 @@ uint32_t fx_native_display_is_current_locked(const FxNativeDisplay *disp);
 FxResult fx_native_display_attach_global(FxNativeDisplay *disp, const FxDemoScene *scene);
 FxResult fx_native_display_attach(FxNativeDisplay *disp, void *page, const FxDemoScene *scene);
 FxResult fx_native_display_present(FxNativeDisplay *disp, const FxDemoScene *scene);
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+/* Owner serializes attach, present and detach. Zero-initialize before attach. */
+FxResult fx_native_display_attach_painter(FxNativeDisplay *disp, void *page,
+                                          FxNativePaint paint, void *context);
+FxResult fx_native_display_present_painter(FxNativeDisplay *disp);
+#endif
 void fx_native_display_detach(FxNativeDisplay *disp);
 void *fx_native_display_current_page(uint32_t expected_id);
 

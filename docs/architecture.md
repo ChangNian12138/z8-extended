@@ -102,6 +102,8 @@ A module with a `modules/<name>/module.json` has no ROM bank and no DRAM block o
 
 **Start-up.** The stock firmware copies its code from flash to DRAM only up to `0x412A31F4`, and it skips the copy when it believes that DRAM kept the last one. Two hooks in the `boot_zone` bank extend this. The copy hook also copies the zone. The check hook compares a marker in DRAM with the build ID: after an update, a failed copy or an interrupted one the marker does not match, and everything is copied again. The marker is written last. The stock code maps the copies even if the DMA engine reported an error, so in that case the CPU completes the copy, also of the stock code, and the marker stays empty. Every build has both hooks, because one without a module in the zone also must not run the kept code of another build.
 
+The pages behind `Setup → Z8 Extensions` are tables described in [ui-framework.md](ui-framework.md); their row tables and two of their help text blocks are linked into `reserve_font_a`.
+
 ## Dual-Mode ROM Physical-Alias Collision Gate (`ALIAS_DELTA = 0x9CF600000`)
 
 On Nikon Z8 `C 3.11`, ROM addresses above `0x40200000` have a writable physical alias at `VA + 0x9CF600000` (and mirrored `0x0E...` alias). Before packaging, `core/pipeline/builder.py` runs `scan_physical_aliases_dual()` to scan both 64-bit literals and ARM64 `MOVZ+MOVK` register materializations across the entire image against all 4 KiB pages of every active custom bank above `0x40200000` (including all 9 `reserve_*` banks) and aborts on any hit. In particular:

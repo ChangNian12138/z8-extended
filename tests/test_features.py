@@ -252,9 +252,11 @@ class CharacterTests(unittest.TestCase):
         gen = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(gen)
         menu = REPO_ROOT / 'core/runtime/ext_menu/ext_menu_ui.c'
+        all_text = gen.menu_texts(menu)
         lines = [ln for ln in menu.with_name('ext_help.inc').read_text(encoding='utf-8').splitlines() if ln.startswith('HELP')]
-        labels = gen.menu_texts(menu).splitlines()[-len(lines):]
-        self.assertGreater(len(lines), 80)
+        labels = all_text.splitlines()[-len(lines):]
+        self.assertGreater(len(lines), 50)
+        self.assertGreater(all_text.count('LABEL4('), 100)
         self.assertTrue(all(ln.startswith('LABEL4("') for ln in labels), [ln[:40] for ln in labels if not ln.startswith('LABEL4("')])
 
     def test_label_source(self):

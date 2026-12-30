@@ -65,6 +65,7 @@
     {"name": "b1_l4_telemetry", "lo": "0xA11723720", "hi": "0xA11723730", "owner": "module:ai-af", "type": "z8_b1_l4_sync_telem_t", "macro": "Z8_B1_L4_TELEM_VA"},
     {"name": "af_reserved", "lo": "0xA11723730", "hi": "0xA11724400", "owner": "module:ai-af"},
     {"name": "hil_reserved", "lo": "0xA11724400", "hi": "0xA11724500", "owner": "core"},
+    {"name": "z8ui_state", "lo": "0xA11724500", "hi": "0xA11724600", "owner": "core", "type": "Z8UiSharedState", "macro": "Z8_NF_Z8UI_STATE_VA"},
     {"name": "face_vault", "lo": "0xA11724800", "hi": "0xA11724900", "owner": "module:face-priority", "type": "Z8FaceVaultCtrl", "macro": "Z8_FACE_VAULT_CTRL_VA"},
     {"name": "enroll_shared", "lo": "0xA11724A00", "hi": "0xA11724BC0", "owner": "module:face-priority", "type": "Z8EnrollSharedBlock", "macro": "Z8_ENROLL_SHARED_VA"},
     {"name": "voice_context", "lo": "0xA11724BF0", "hi": "0xA11724BF8", "owner": "module:face-priority"},

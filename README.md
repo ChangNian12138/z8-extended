@@ -2,6 +2,8 @@
 
 **English** | [简体中文](README.zh-CN.md) · [Complete Features & Usage Manual](docs/features-and-usage.md) · [AI Agent Build Prompt](docs/ai-build-prompt.md) · [Architecture & ROM Bank Map](docs/architecture.md) · [External NFP `v0.5.2` Compatibility](compat/nfp/README.md) · [macOS App Packager](compat/nfp/macos/README.md) · [Contributing](CONTRIBUTING.md)
 
+[UI development](docs/ui-integration.md) · [SDK, plugins and offline preview](https://github.com/YCX81/z8-ui)
+
 `z8-extended` is a standalone, modular **Pure-EL1** firmware extension suite for the **Nikon Z8** (`C 4.71` / `04.71.p3`), compiled strictly from your own official Nikon `C 3.11` (`Z_8_0311.bin`) firmware package.
 
 ---

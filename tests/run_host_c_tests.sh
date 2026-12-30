@@ -263,6 +263,7 @@ for tables in none four; do
     -I"$ROOT/core/display/include" \
     -I"$ROOT/core/layer0" \
     -I"$ROOT/core/runtime/ext_menu" \
+    -I"$ROOT/core/ui" \
     -I"$ROOT/modules/c64-slots/src" \
     -I"$ROOT/modules/sq-video/src" \
     -I"$ROOT/modules/filmsim-hdf/src/include" \
@@ -275,11 +276,16 @@ for tables in none four; do
     -I"$ROOT/modules/face-priority/reid_engine" \
     -I"$ROOT/modules/face-priority/ui" \
     "$ROOT/tests/test_ext_help_host.c" \
+    "$ROOT/core/ui/z8_ui.c" \
+    "$ROOT/core/ui/root_page.c" \
     "$TMPDIR_TESTS/features_$tables.c" \
     "$ROOT/core/runtime/features/z8_features.c" \
     "${GC_LD_FLAGS[@]}" -o "$TMPDIR_TESTS/test_ext_help_$tables"
   "$TMPDIR_TESTS/test_ext_help_$tables"
 done
+
+echo "Host ASan+UBSan: menu row engine, page tables and menu snapshot (tests/ui)"
+CC="$CC" bash "$ROOT/tests/ui/menu.sh" check
 
 "$CC" "${ASAN_FLAGS[@]}" ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"} -DV71R7_HOST_TEST=1 \
   -I"$ROOT/core/include" \
@@ -473,16 +479,7 @@ CONC_SRCS=(
 "$TMPDIR_TESTS/test_conc_prod_tsan"
 
 echo "Host ASan+UBSan: clean-room core/display (memory, scene, glyph, OpenVG lifecycle)"
-"$CC" "${ASAN_FLAGS[@]}" \
-  -I"$ROOT/core/display/include" \
-  -I"$ROOT/core/include" \
-  "$ROOT/tests/test_display_cleanroom_host.c" \
-  "$ROOT/core/display/memory.c" \
-  "$ROOT/core/display/scene.c" \
-  "$ROOT/core/display/fx_glyph_export.c" \
-  "$ROOT/core/display/native_display.c" \
-  -o "$TMPDIR_TESTS/test_display_cleanroom_host"
-"$TMPDIR_TESTS/test_display_cleanroom_host"
+CC="$CC" bash "$ROOT/tests/ui/paint.sh"
 
 echo "Host ASan+UBSan: clean-room pb-fix37 native_ui detach contract"
 cat > "$TMPDIR_TESTS/pb_ui_stubs.c" <<'EOF'

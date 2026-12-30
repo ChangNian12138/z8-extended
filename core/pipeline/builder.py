@@ -38,7 +38,13 @@ from core.package import (
 from core.package.z8_package import eg_module_name, package_filename, sha256_bytes, sha256_file
 from core.pipeline import features
 from core.pipeline.ownership import Hook, WriteLedger, read_link_map, source_owner, symbol_owners
-from core.pipeline.registry import REPO_ROOT, build_plan, load_registry
+from core.pipeline.registry import (
+    REPO_ROOT,
+    Z8UI_TEMP_BANK_HI,
+    Z8UI_TEMP_BANK_LO,
+    build_plan,
+    load_registry,
+)
 from core.pipeline.resources import RW_ALIAS, RW_ALIAS_DELTA, areas_for_plan, audit_resources, dram_regions, load_resources, protected_addresses
 from core.pipeline.zone import (
     CORE_PREFIX,
@@ -308,7 +314,12 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
         r / 'core/runtime/ext_menu/ext_help.inc',
         r / 'core/runtime/ext_menu/af_follow.h',
         r / 'core/runtime/ext_menu/ext_menu_ro_tables.c',
+        r / 'core/runtime/ext_menu/ext_menu_text.h',
         r / 'core/runtime/ext_menu/gen_ext_menu_tables.py',
+        r / 'core/ui/z8_ui.c',
+        r / 'core/ui/z8_ui.h',
+        r / 'core/ui/pages.def',
+        *(r / src for src in ui_page_sources()),
         r / 'core/layer0/layer0_provider.c',
         r / 'core/layer0/photo_workspace.c',
         r / 'core/layer0/lut_hooks.S',
@@ -431,6 +442,9 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
         r / 'modules/face-priority/ui/z8_enroll_hud_card.c',
         r / 'modules/face-priority/ui/face_outline.h',
         r / 'core/font-cjk/face_outlines.py',
+        r / 'core/font/include/z8_font.h',
+        r / 'core/font/z8_font.c',
+        r / 'core/font/z8_font_entry.c',
         r / 'modules/face-priority/ui/z8_voice_prompt.c',
         r / 'modules/face-priority/ui/z8_face_vault.c',
         r / 'modules/face-priority/ui/z8_face_inspector.c',
@@ -513,9 +527,251 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
     return req
 
 
-def check_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> list[str]:
-    return [str(p.relative_to(REPO_ROOT) if p.is_relative_to(REPO_ROOT) else p)
-            for p in required_paths_for_plan(plan, font_path=font_path) if not p.is_file()]
+def ui_page_sources() -> list[str]:
+    """Menu page files listed in core/ui/pages.def, each once."""
+    text = (REPO_ROOT / 'core/ui/pages.def').read_text(encoding='utf-8')
+    return list(dict.fromkeys(re.findall(r'^Z8UI_PAGE\(.*"([^"]+)"\)$', text, re.M)))
+
+
+Z8UI_EXPECTED_LVGL_VERSION = (9, 6, 1)
+Z8UI_REQUIRED_DIRS = ('lvgl', 'port', 'draw_openvg', 'adapter', 'tests')
+
+
+def validate_z8ui_checkout(z8ui_dir: Path | None) -> list[str]:
+    """Validate an external Z8UI checkout directory layout and LVGL v9.6.1 pin."""
+    if z8ui_dir is None:
+        return ['--with-z8ui <path> is required when --ui-backend lvgl is selected']
+    root = Path(z8ui_dir)
+    if not root.is_dir():
+        return [f'Z8UI directory not found: {root}']
+    errors: list[str] = []
+    for sub in Z8UI_REQUIRED_DIRS:
+        if not (root / sub).is_dir():
+            errors.append(f'Z8UI missing required directory: {sub}/')
+    ver_h = root / 'lvgl/include/lvgl/lv_version.h'
+    if not ver_h.is_file():
+        errors.append('Z8UI missing LVGL version header: lvgl/include/lvgl/lv_version.h')
+    else:
+        text = ver_h.read_text(encoding='utf-8', errors='replace')
+        found = {}
+        for part in ('MAJOR', 'MINOR', 'PATCH'):
+            m = re.search(rf'^#define\s+LVGL_VERSION_{part}\s+(\d+)\b', text, re.M)
+            if m:
+                found[part] = int(m.group(1))
+        actual = (found.get('MAJOR'), found.get('MINOR'), found.get('PATCH'))
+        if actual != Z8UI_EXPECTED_LVGL_VERSION:
+            exp_s = '.'.join(str(x) for x in Z8UI_EXPECTED_LVGL_VERSION)
+            errors.append(f'Z8UI LVGL version mismatch: expected {exp_s}, found {actual}')
+    return errors
+
+
+def check_paths_for_plan(plan: dict, *, font_path: Path | None = None, with_z8ui_repo: Path | None = None) -> list[str]:
+    missing = [str(p.relative_to(REPO_ROOT) if p.is_relative_to(REPO_ROOT) else p)
+               for p in required_paths_for_plan(plan, font_path=font_path) if not p.is_file()]
+    if plan.get('ui_backend') == 'lvgl':
+        for extra in (
+            REPO_ROOT / 'core/ui/z8_face_lvgl_adapter.c',
+            REPO_ROOT / 'modules/face-priority/ui/z8_face_lvgl_bridge.h',
+            REPO_ROOT / 'modules/face-priority/ui/z8_face_lvgl_bridge.c',
+        ):
+            if not extra.is_file():
+                missing.append(str(extra))
+        missing.extend(validate_z8ui_checkout(with_z8ui_repo))
+    return missing
+
+
+def _build_z8ui_payload(
+    z8ui_dir: Path,
+    out_dir: Path,
+    live_clang: str,
+    s0_syms: dict[str, int],
+    s1_syms: dict[str, int],
+    cc_pool: _ParallelCompiler,
+) -> dict:
+    """Compile and link freestanding AArch64 EL1 Z8UI (LVGL + OpenVG) against Stage 0/1 exports."""
+    z8ui_root = Path(z8ui_dir).resolve()
+    ui_sdk = REPO_ROOT / 'ui/sdk'
+    ui_rt = REPO_ROOT / 'ui/runtime'
+    if not ui_sdk.is_dir():
+        raise FileNotFoundError(f'Missing ui/ submodule ({ui_sdk}); run: git submodule update --init -- ui')
+
+    zdir = out_dir / 'z8ui'
+    obj_dir = zdir / 'objects'
+    obj_dir.mkdir(parents=True, exist_ok=True)
+
+    lvgl_dirs = (
+        'lvgl/src/core', 'lvgl/src/display', 'lvgl/src/indev', 'lvgl/src/misc',
+        'lvgl/src/tick', 'lvgl/src/font', 'lvgl/src/image', 'lvgl/src/fs',
+        'lvgl/src/stdlib/builtin', 'lvgl/src/stdlib', 'lvgl/src/osal',
+        'lvgl/src/layouts/flex', 'lvgl/src/layouts', 'lvgl/src/themes/default',
+        'lvgl/src/themes', 'lvgl/src/widgets/label', 'lvgl/src/widgets/button',
+        'lvgl/src/widgets/list', 'lvgl/src/widgets/switch', 'lvgl/src/widgets/line',
+        'lvgl/src/widgets/image', 'lvgl/src/widgets/bar', 'lvgl/src/widgets/slider',
+        'lvgl/src/draw',
+    )
+    lvgl_srcs: list[Path] = [z8ui_root / 'lvgl/src/lv_init.c']
+    for rel in lvgl_dirs:
+        d = z8ui_root / rel
+        if d.is_dir():
+            lvgl_srcs.extend(sorted(d.glob('*.c')))
+    for sub in ('lvgl/src/draw/convert', 'lvgl/src/misc/cache'):
+        d = z8ui_root / sub
+        if d.is_dir():
+            lvgl_srcs.extend(sorted(d.rglob('*.c')))
+    lvgl_srcs = sorted(set(lvgl_srcs))
+
+    z8ui_incs = [
+        '-I', str(z8ui_root / 'port'),
+        '-I', str(z8ui_root / 'draw_openvg'),
+        '-I', str(z8ui_root / 'adapter'),
+        '-I', str(z8ui_root / 'lvgl'),
+        '-I', str(z8ui_root / 'lvgl/include'),
+        '-I', str(z8ui_root / 'lvgl/src'),
+        '-DLV_CONF_INCLUDE_SIMPLE',
+    ]
+    z8ext_incs = [
+        '-I', str(ui_sdk),
+        '-I', str(REPO_ROOT / 'core/ui'),
+        '-I', str(REPO_ROOT / 'core/include'),
+        '-I', str(REPO_ROOT / 'core/display/include'),
+        '-I', str(REPO_ROOT / 'core/layer0'),
+        '-I', str(REPO_ROOT / 'core/runtime/ext_menu'),
+        '-I', str(REPO_ROOT / 'modules/c64-slots/src'),
+        '-I', str(REPO_ROOT / 'modules/sq-video/src'),
+        '-I', str(REPO_ROOT / 'modules/filmsim-hdf/src/include'),
+        '-I', str(REPO_ROOT / 'modules/live-photo/src/ui'),
+        '-I', str(REPO_ROOT / 'modules/ai-af'),
+        '-I', str(REPO_ROOT / 'modules/ai-af/include'),
+        '-I', str(REPO_ROOT / 'modules/face-priority'),
+        '-I', str(REPO_ROOT / 'modules/face-priority/include'),
+        '-I', str(REPO_ROOT / 'modules/face-priority/integration'),
+        '-I', str(REPO_ROOT / 'modules/face-priority/reid_engine'),
+        '-I', str(REPO_ROOT / 'modules/face-priority/ui'),
+    ]
+    fw_cflags = [
+        '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-Oz', '-std=c11',
+        '-ffreestanding', '-fno-builtin', '-fno-pic', '-fno-stack-protector',
+        '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
+        '-ffunction-sections', '-fdata-sections',
+        '-mgeneral-regs-only', '-mstrict-align', '-moutline', '-mno-outline-atomics',
+        '-DZ8_UI_DIRECT_PAINT=1',
+        '-DZ8UI_DRAM_CTX_SLOT_VA=0xA11724500ULL',
+        '-DZ8UI_HAS_FACE_ADAPTER=1',
+        '-Wall', '-Wextra', '-Wno-unused-parameter', '-Wno-unused-function',
+        *z8ui_incs, *z8ext_incs,
+    ]
+
+    z8ui_srcs = [
+        *lvgl_srcs,
+        z8ui_root / 'port/z8ui_font.c',
+        z8ui_root / 'port/z8ui_port.c',
+        z8ui_root / 'port/z8ui_backend.c',
+        z8ui_root / 'port/z8ui_entry.c',
+        z8ui_root / 'draw_openvg/z8ui_draw_openvg.c',
+        z8ui_root / 'adapter/z8ui_page_lvgl.c',
+        z8ui_root / 'adapter/z8ui_face_lvgl.c',
+        z8ui_root / 'adapter/z8ui_z8ext_bridge.c',
+        ui_rt / 'z8_present.c',
+        ui_rt / 'z8_output.c',
+        ui_rt / 'z8_refresh.c',
+        REPO_ROOT / 'core/ui/z8_present_scene.c',
+        REPO_ROOT / 'core/ui/z8_present_native.c',
+        REPO_ROOT / 'core/ui/z8_face_lvgl_adapter.c',
+    ]
+    objs: list[Path] = []
+    for idx, src in enumerate(z8ui_srcs):
+        o = obj_dir / f'{idx:03d}_{src.name}.o'
+        objs.append(o)
+        cc_pool.add([live_clang, *fw_cflags, '-c', str(src), '-o', str(o)], o)
+    tramp_o = obj_dir / 'tramp_z8ui_vg.o'
+    objs.append(tramp_o)
+    cc_pool.add([live_clang, '--target=aarch64-none-elf', '-mcpu=cortex-a53',
+                 '-c', str(z8ui_root / 'draw_openvg/z8ui_vg_trampoline.S'), '-o', str(tramp_o)], tramp_o)
+    cc_pool.flush()
+
+    merged_syms = {**s0_syms, **s1_syms}
+    sym_defs = '\n'.join(
+        f'{k} = {v:#x};' for k, v in sorted(merged_syms.items())
+        if re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', k)
+    )
+    bank_budget = Z8UI_TEMP_BANK_HI - Z8UI_TEMP_BANK_LO
+    ld_path = zdir / 'z8ui_lvgl.ld'
+    ld_path.write_text(
+        sym_defs + f"""
+SECTIONS {{
+  . = {Z8UI_TEMP_BANK_LO:#x};
+  .z8ui : {{
+    KEEP(*(.z8ui.entry))
+    . = ALIGN(16);
+    *(.text* .rodata*)
+  }}
+  ASSERT(. <= {Z8UI_TEMP_BANK_HI:#x}, "Z8UI temporary ROM bank ({Z8UI_TEMP_BANK_LO:#x}..{Z8UI_TEMP_BANK_HI:#x}) exhausted")
+  .data : {{ *(.data*) }}
+  .bss  : {{ *(.bss*) *(COMMON) }}
+  ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "Z8UI payload must have zero .data and zero .bss")
+  /DISCARD/ : {{ *(.comment) *(.note*) *(.eh_frame*) *(.ARM.attributes) }}
+}}
+""",
+        encoding='utf-8',
+    )
+    keep = [
+        'z8ui_entry_table',
+        'z8ui_init', 'z8ui_resize', 'z8ui_update', 'z8ui_paint',
+        'z8ui_invalidate_all', 'z8ui_invalidate_area', 'z8ui_release_vg', 'z8ui_deinit',
+        'z8ui_zp_backend', 'z8ui_backend_request_repaint',
+        'z8ui_view_is_config', 'z8ui_menu_controller_init', 'z8ui_menu_controller_sync',
+        'z8ui_menu_controller_input', 'z8ui_menu_controller_deinit', 'z8ui_input_from_zp_event',
+        'zp_native_set_backend', 'zp_native_present', 'zp_native_release', 'zp_native_retarget',
+    ]
+    elf_path = out_dir / 'z8ui_lvgl.elf'
+    bin_path = out_dir / 'z8ui_lvgl.bin'
+    subprocess.run(
+        ['ld.lld', '--gc-sections', '--entry=z8ui_init', *(f'--undefined={s}' for s in keep),
+         '-T', str(ld_path), *map(str, objs), '-o', str(elf_path)],
+        check=True,
+    )
+    z8ui_undef = [l for l in subprocess.check_output(['llvm-nm', '-u', str(elf_path)], text=True).splitlines() if l.strip()]
+    assert not z8ui_undef, f'Undefined symbols in z8ui_lvgl.elf: {z8ui_undef}'
+    subprocess.run(['llvm-objcopy', '-O', 'binary', '--only-section=.z8ui', str(elf_path), str(bin_path)], check=True)
+    blob = bin_path.read_bytes()
+    assert 0 < len(blob) <= bank_budget, f'Z8UI blob size {len(blob)} exceeds bank budget {bank_budget}'
+    assert blob[:4] == b'Z8UI', f'Expected Z8UI magic at bank base {Z8UI_TEMP_BANK_LO:#x}, got {blob[:4]!r}'
+    assert not audit_split_llsc_raw(blob, Z8UI_TEMP_BANK_LO), 'Split LL/SC detected in z8ui_lvgl.bin'
+    z8ui_nm = subprocess.check_output(['llvm-nm', '--defined-only', str(elf_path)], text=True)
+    exported = {}
+    for line in z8ui_nm.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[2] in {'z8ui_entry_table', 'z8ui_host_open', 'z8ui_host_sync',
+                                             'z8ui_host_input', 'z8ui_host_close', 'z8ui_zp_backend'}:
+            exported[parts[2]] = f'0x{int(parts[0], 16):08X}'
+    assert exported.get('z8ui_entry_table') == f'0x{Z8UI_TEMP_BANK_LO:08X}', (
+        f'z8ui_entry_table must reside at {Z8UI_TEMP_BANK_LO:#x}, got {exported.get("z8ui_entry_table")}'
+    )
+    print(
+        f'  [Z8UI LVGL DONE] bank 0x{Z8UI_TEMP_BANK_LO:08X}..0x{Z8UI_TEMP_BANK_HI:08X}: '
+        f'{len(blob)} / {bank_budget} B ({bank_budget - len(blob)} B free, 0 B .data, 0 B .bss, '
+        f'SHA-256 = {sha256_bytes(blob)})',
+        flush=True,
+    )
+    return {
+        'enabled': True,
+        'lvgl_version': '.'.join(str(x) for x in Z8UI_EXPECTED_LVGL_VERSION),
+        'bank_name': 'z8ui_lvgl',
+        'bank_lo': f'0x{Z8UI_TEMP_BANK_LO:08X}',
+        'bank_hi': f'0x{Z8UI_TEMP_BANK_HI:08X}',
+        'bank_bytes': bank_budget,
+        'bytes': len(blob),
+        'free_bytes': bank_budget - len(blob),
+        'data_bytes': 0,
+        'bss_bytes': 0,
+        'sha256': sha256_bytes(blob),
+        'rom_bank_status': 'temporary_local_bank',
+        'injected_into_main': True,
+        'entry_table_va': f'0x{Z8UI_TEMP_BANK_LO:08X}',
+        'symbols': exported,
+        'elf': str(elf_path),
+        'bin': str(bin_path),
+    }
 
 
 def _build_cardslot_cave(clang: str, out_dir: Path) -> Path:
@@ -739,7 +995,9 @@ def run_build(
     with_nfp_bundle: Path | None = None,
     with_spaf_repo: Path | None = None,
     with_wav_repo: Path | None = None,
+    with_z8ui_repo: Path | None = None,
     main_only: bool = False,
+    ui_direct_paint: bool = False,
     jobs: int = 0,
     no_cache: bool = False,
 ) -> dict:
@@ -747,7 +1005,8 @@ def run_build(
     if os.name != 'posix':
         raise RuntimeError('From-source AArch64 compilation requires Linux, WSL2, or POSIX LLVM 21 toolchain')
 
-    missing = check_paths_for_plan(plan, font_path=font_path)
+    ui_direct_paint = bool(ui_direct_paint or plan.get('ui_direct_paint'))
+    missing = check_paths_for_plan(plan, font_path=font_path, with_z8ui_repo=with_z8ui_repo)
     if missing:
         raise FileNotFoundError(f'Missing inputs for build plan: {missing[:5]}')
     if plan['font_cjk_enabled']:
@@ -1056,7 +1315,13 @@ def run_build(
     # so it can import z8_pbface_* / z8_p0_direct_* directly; Stage 0 links z8_display_lib
     # against 5 deterministic placeholder addresses inside 0x40196000..0x40196014, which
     # Stage 1 relocates to the exact linked pb_output_* targets.
+    use_z8ui_lvgl = (plan.get('ui_backend') == 'lvgl')
+    display_flags = (
+        (['-DZ8_UI_DIRECT_PAINT=1'] if ui_direct_paint else [])
+        + (['-DZ8_UI_LVGL=1'] if use_z8ui_lvgl else [])
+    )
     common_cflags = [
+        *display_flags,
         '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-Oz', '-ffreestanding', '-fno-builtin',
         '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
         '-mgeneral-regs-only', '-mstrict-align', '-moutline', '-mno-outline-atomics',
@@ -1094,7 +1359,11 @@ def run_build(
 ENTRY(fx_native_display_attach_global)
 SECTIONS {
   . = 0x401a0000;
-  .disp : { KEEP(*disp_display_profile.c.o(.rodata*)) *disp_*.o(.text* .rodata*) }
+  .disp : {
+    KEEP(*disp_display_profile.c.o(.rodata*))
+    __disp_code_start = .;
+    *disp_*.o(.text* .rodata*)
+  }
   ASSERT(. <= 0x401a3000, "z8_display_lib overflow (0x401A3000..0x401B0000 reserved for .ai_core)")
   .data : { *(.data*) }
   .bss  : { *(.bss*) *(COMMON) }
@@ -1105,7 +1374,12 @@ SECTIONS {
         encoding='utf-8',
     )
     elf0 = s0 / 'stage0_disp.elf'
+    painter_exports = [
+        'fx_native_display_attach_painter', 'fx_native_display_present_painter',
+        'fx_native_display_attach',
+    ] if ui_direct_paint else []
     keep_syms = [
+        *painter_exports,
         'fx_memset', 'fx_memcpy', 'fx_memmove', 'fx_memcmp', 'fx_glyph',
         'fx_ram_copy', 'fx_ram_zero', 'fx_ram_equal',
         'fx_scene_validate', 'fx_native_vg_create_path',
@@ -1121,10 +1395,62 @@ SECTIONS {
     nm0 = subprocess.check_output(['llvm-nm', '--defined-only', str(elf0)], text=True)
     s0_syms = {p[2]: int(p[0], 16) for l in nm0.splitlines() if len(p := l.split()) == 3}
     s0_syms.update(pb_stub_addrs)
+    assert s0_syms['fx_native_display_profile'] == 0x401A0000
     disp_bin_path = s0 / 'disp.bin'
     subprocess.run(['llvm-objcopy', '-O', 'binary', '--only-section=.disp', str(elf0), str(disp_bin_path)], check=True)
     disp_blob = disp_bin_path.read_bytes()
     img[0x401A0000 - BASE:0x401A0000 - BASE + len(disp_blob)] = disp_blob
+
+    # Standalone Pure-EL1 Shared Font Service (core/font -> 0x4093E000..0x40946000)
+    font_dir = REPO_ROOT / 'core/font'
+    font_inc = font_dir / 'include'
+    font_objs = []
+    for name in ('z8_font.c', 'z8_font_entry.c'):
+        o = s0 / 'objects' / f'font_{name}.o'
+        font_objs.append(o)
+        cmd = [live_clang, *common_cflags, '-I', str(font_inc), '-c', str(font_dir / name), '-o', str(o)]
+        cc_pool.add(cmd, o)
+    cc_pool.flush()
+    ld_font = s0 / 'stage0_font.ld'
+    ld_font.write_text("""
+ENTRY(z8_font_entry_table)
+SECTIONS {
+  . = 0x4093e000;
+  .z8_font : {
+    KEEP(*(.z8_font.entry))
+    *font_*.o(.text* .rodata*)
+  }
+  ASSERT(. <= 0x40946000, "z8_font bank overflow (0x4093E000..0x40946000)")
+  .data : { *(.data*) }
+  .bss  : { *(.bss*) *(COMMON) }
+  ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "z8_font must have 0 .data/.bss")
+  /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
+}
+""", encoding='utf-8')
+    elf_font = s0 / 'stage0_font.elf'
+    font_keep = [
+        'z8_font_entry_table', 'z8_font_face_init', 'z8_font_chain_init',
+        'z8_font_chain_add_face', 'z8_font_chain_init_stock',
+        'z8_font_get_metrics', 'z8_font_rasterize_a8', 'z8_font_measure_utf8',
+    ]
+    subprocess.run(['ld.lld', '--gc-sections', *(f'--undefined={s}' for s in font_keep),
+                    '-T', str(ld_font), *map(str, font_objs), '-o', str(elf_font)], check=True)
+    nm_font = subprocess.check_output(['llvm-nm', '--defined-only', str(elf_font)], text=True)
+    font_syms = {p[2]: int(p[0], 16) for l in nm_font.splitlines() if len(p := l.split()) == 3}
+    assert font_syms.get('z8_font_entry_table') == 0x4093E000, (
+        f"z8_font_entry_table must reside at 0x4093E000, got {font_syms.get('z8_font_entry_table')}"
+    )
+    s0_syms.update(font_syms)
+    font_bin_path = s0 / 'font.bin'
+    subprocess.run(['llvm-objcopy', '-O', 'binary', '--only-section=.z8_font',
+                    str(elf_font), str(font_bin_path)], check=True)
+    font_blob = font_bin_path.read_bytes()
+    assert 0 < len(font_blob) <= 0x8000 and font_blob[:4] == b'Z8FT'
+    assert not audit_split_llsc_raw(font_blob, 0x4093E000), 'Split LL/SC detected in z8_font'
+    if any(img[0x4093E000 - BASE:0x40946000 - BASE]):
+        raise ValueError('z8_font bank 0x4093E000..0x40946000 already occupied')
+    img[0x4093E000 - BASE:0x4093E000 - BASE + len(font_blob)] = font_blob
+    print(f'  [Stage 0 z8_font] 0x4093E000..0x40946000: {len(font_blob)} / 32768 B (0 B .data/.bss)', flush=True)
 
     cs_dir = _build_cardslot_cave(live_clang, s0 / 'cardslot')
     cs_man = json.loads((cs_dir / 'manifest.json').read_text(encoding='utf-8'))
@@ -1207,7 +1533,7 @@ SECTIONS {
         o = obj / ('live_' + rel.replace('/', '_') + '.o')
         live_objs.append(o)
         cc_pool.add([
-            live_clang, '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-Oz', '-moutline',
+            live_clang, *display_flags, '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-Oz', '-moutline',
             '-ffreestanding', '-fno-builtin',
             '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
             '-ffunction-sections', '-fdata-sections', '-mgeneral-regs-only', '-mstrict-align',
@@ -1284,12 +1610,13 @@ SECTIONS {
     absent_exports.write_text(absent_source(zone_modules, manifests), encoding='utf-8')
     # 1e. Ext menu + slotcard + pair_journal + optional usb-diag + sq-video + xm6_c2_probe
     ext_flags = [
+        *display_flags,
         '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-Oz', '-std=c11', '-ffreestanding', '-fno-builtin',
         '-fno-pic', '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
         '-ffunction-sections', '-fdata-sections', '-mgeneral-regs-only', '-mstrict-align',
         '-moutline', '-mno-outline-atomics', '-Wall', '-Wextra', '-Werror',
-        '-I', str(ext_menu_dir), '-I', str(c64_src_dir), '-I', str(sq_src_dir),
-        '-I', str(ptp_src_dir), '-I', str(inc_dir), '-I', str(disp_inc),
+        '-I', str(ext_menu_dir), '-I', str(REPO_ROOT / 'core/ui'), '-I', str(c64_src_dir), '-I', str(sq_src_dir),
+        '-I', str(ptp_src_dir), '-I', str(inc_dir), '-I', str(disp_inc), '-I', str(REPO_ROOT / 'core/font/include'),
         '-I', str(filmsim_src / 'include'), '-I', str(layer0_dir), '-I', str(lut_core_dir),
         '-I', str(live_src / 'ui'), '-I', str(live_src / 'codec'), '-I', str(live_src / 'codec/freestanding'),
         '-I', str(fp_src), '-I', str(fp_src / 'include'), '-I', str(fp_src / 'integration'),
@@ -1314,6 +1641,8 @@ SECTIONS {
         ext_menu_dir / 'ext_cfg.c',
         ext_menu_dir / 'ext_menu_ui.c',
         ext_menu_dir / 'ext_menu_ro_tables.c',
+        REPO_ROOT / 'core/ui/z8_ui.c',
+        *(REPO_ROOT / src for src in ui_page_sources()),
         c64_src_dir / 'slotcard.c',
         live_src / 'codec/pair_journal.c',
         (ptp_src_dir / 'z8_nf_ptp.c') if plan.get('usb_diag_enabled') else (ptp_stub_dir / 'usb_diag_stub.c'),
@@ -1444,6 +1773,10 @@ SECTIONS {
             ], check=True)
             font_stamp.write_text(font_key + '\n', encoding='utf-8')
         face_index_args = ['--extra', str(s3_fonts)]
+        # A character the camera cannot draw is a build error, not a blank on the screen.
+        gen_ext = load_mod('z8ext_gen_ext', ext_menu_dir / 'gen_ext_menu_tables.py')
+        gen_ext.audit_stage3_cjk_glyphs(stock_main_path.read_bytes(), gen_ext.menu_text_sources(),
+                                        s3_fonts / 'cjk_ext_1.hif', s3_fonts / 'cjk_ext_2.hif')
     subprocess.run([sys.executable, '-B', str(REPO_ROOT / 'core/font-cjk/face_outlines.py'),
                     str(stock_main_path), str(obj / 'face_hif.h'), *face_index_args], check=True)
     enrux_objs = [obj / 'v71nf_enrux_z8_enroll_hud_card.c.o']
@@ -1519,7 +1852,10 @@ SECTIONS {
     uxgrid_objs = [obj / 'v71nf_uxgrid_z8_face_inspector.c.o']
     cc_pool.add([live_clang, *ext_flags, '-c', str(fp_ui / 'z8_face_inspector.c'), '-o', str(uxgrid_objs[0])], uxgrid_objs[0])
     p0ux_objs: list[Path] = []
-    for rel in ('p0_face_grid.c', 'p0_strict_enroll.c', 'p0_enroll_plan.c', 'z8_p0_ux_bridge.c'):
+    p0ux_rel = ['p0_face_grid.c', 'p0_strict_enroll.c', 'p0_enroll_plan.c', 'z8_p0_ux_bridge.c']
+    if use_z8ui_lvgl:
+        p0ux_rel.append('z8_face_lvgl_bridge.c')
+    for rel in p0ux_rel:
         o = obj / f'v71nf_p0ux_{rel}.o'
         p0ux_objs.append(o)
         cc_pool.add([live_clang, *ext_flags, '-c', str(fp_ui / rel), '-o', str(o)], o)
@@ -1547,6 +1883,7 @@ SECTIONS {
     sq_banner_chain_va = 0x404D312C if banner_hex == '150940b9' else _decode_s0_branch(0x404D3128, expect_link=False)
 
     req_s0 = [
+        *painter_exports,
         'fx_glyph',
         'fx_memset', 'fx_memcpy', 'fx_memmove', 'fx_memcmp',
         'fx_native_display_attach_global', 'fx_native_display_detach',
@@ -1554,6 +1891,9 @@ SECTIONS {
         'fx_native_display_present', 'fx_native_display_profile',
         'fx_slots_shutdown', 'memcpy', 'memmove', 'memset', 'memcmp',
     ]
+    if ui_direct_paint:
+        # An unbound presenter still calls zp_scene and validates the frame.
+        req_s0.extend(['fx_native_vg_create_path', 'fx_scene_validate'])
     defs = {k: s0_syms[k] for k in req_s0}
     defs.update(
         live_menu_text_resume=0x4032E134, live_system_dispatch_resume=0x40D60ECC,
@@ -1668,7 +2008,10 @@ SECTIONS {{
     *v71nf_p0ux_p0_enroll_plan.c.o(.text* .face_ux* .rodata*)
     *v71r7_b1_layer0_provider.c.o(.reserve_slot_a.l0_pvtr .reserve_slot_c.l0_pvtr .reserve_slot_c.l0_cold .reserve_slot_d.l0_pvtr)
     *filmsim_02-z8_hdf_kernels.c.o(.rodata.hdf_srgb_lin_lo .rodata.hdf_srgb_lin_hi)
-    *v71nf_ext_ext_menu_ui.c.o(.menu_help.index)
+    *v71nf_ext_*.o(.menu_help.index)
+    *v71nf_ext_*_page.c.o(.rodata.*rows)
+    *v71nf_ext_root_page.c.o(.menu_help.sc)
+    *v71nf_ext_lut_page.c.o(.menu_help.en)
     *(.reserve_font_a .reserve_font_a.*)
   }}
   ASSERT(SIZEOF(.reserve_font_a) <= 0x6000, "reserve_font_a overflow")
@@ -1676,7 +2019,7 @@ SECTIONS {{
   .reserve_lang_a 0x40acfb00 : {{
     *v71nf_reid_p0_reid_fsm.c.o(.text* .face_reid_p0* .rodata*)
     *v71nf_reid_p0_reid_body_fsm.c.o(.face_c2_zoom .face_c2_zoom.* .text.p0_reid_classify_face_tier* .face_reid_p0.text.p0_reid_classify_face_tier*)
-    *v71nf_ext_ext_menu_ui.c.o(.menu_help.sc)
+    *v71nf_ext_*.o(.menu_help.sc)
     *(.reserve_lang_a .reserve_lang_a.*)
   }}
   ASSERT(SIZEOF(.reserve_lang_a) <= 0x3300, "reserve_lang_a overflow")
@@ -1744,7 +2087,7 @@ SECTIONS {{
 
   /* Shared extension language blocks end below this page-aligned bank. */
   .menu_aux 0x40a78000 : {{
-    *v71nf_ext_ext_menu_ui.c.o(.menu_help.zh .menu_help.tc .menu_help.ja)
+    *v71nf_ext_*.o(.menu_help.zh .menu_help.tc .menu_help.ja)
     *v71nf_aicore_z8_faceprio_hook.c.o(.text.fp_sync_shadow_from_dv)
     *v71nf_ext_ext_menu_ui.c.o(.text.ext_menu_activate)
     *live_runtime.c.o(.text.live_event_wrap)
@@ -1976,6 +2319,8 @@ SECTIONS {{
     *v71nf_aicore_z8_ai_bluebox.c.o(.face_ux_p0)
     *v71nf_fc2z_z8_people_async_coord.c.o(.face_c2_zoom.text.z8_fhb1_people_worker_step .face_c2_zoom.text.fhb_ensure_body_model)
     *v71nf_ext_z8_nf_ptp.c.o(.text* .r463_* .ai_* .face_* .ext_* .rodata*)
+    *(.birdnp_v2.z8ui_face*)
+    *v71nf_p0ux_z8_face_lvgl_bridge.c.o(.text* .rodata*)
     . = ALIGN(16);
     *(.rodata.pbf462*)
   }}
@@ -2069,7 +2414,7 @@ SECTIONS {{
 
   .reserve_font_b 0x40bfb000 : {{
     *v71nf_c2hd_z8_c2_hd.c.o(.reserve_font_b*)
-    *v71nf_ext_ext_menu_ui.c.o(.menu_help.en)
+    *v71nf_ext_*.o(.menu_help.en)
     *(.reserve_font_b .reserve_font_b.*)
   }}
   ASSERT(SIZEOF(.reserve_font_b) <= 0x5000, "reserve_font_b overflow")
@@ -2165,6 +2510,17 @@ SECTIONS {{
         exports_s1.update(h[2] for h in BIRD_AF_HOOKS)
     exports_s1.update(h['handler'] for m in zone_modules for h in manifests[m]['hooks'])
     exports_s1.update(h[2] for h in BOOT_ZONE_HOOKS)
+    if ui_direct_paint:
+        exports_s1.add('z8ui_checked')
+    if use_z8ui_lvgl:
+        # Stage 1 helpers imported by z8ui_lvgl.elf (z8_face_lvgl_adapter.c)
+        exports_s1.update({
+            'z8_enroll_hud_title_utf8',
+            'z8_enroll_hud_coach_utf8',
+            'p0_core_thumb',
+            'z8_face_vault_ctrl',
+            'z8_enroll_shared_ctrl',
+        })
     defined_g = {
         r.split()[-1]
         for r in subprocess.check_output(['llvm-nm', '--defined-only', '-g', *map(str, all_s1_objs)], text=True).splitlines()
@@ -2188,6 +2544,7 @@ SECTIONS {{
     pb_obj_dir = s1 / 'pb_objects'
     pb_obj_dir.mkdir(parents=True, exist_ok=True)
     pb_cflags = [
+        *display_flags,
         '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-Oz', '-ffreestanding', '-fno-builtin',
         '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
         '-mgeneral-regs-only', '-mstrict-align', '-moutline', '-mno-outline-atomics',
@@ -2423,7 +2780,10 @@ SECTIONS {
     s0_pb_by_addr = {v: k for k, v in pb_stub_addrs.items()}
     disp_hi = 0x401A0000 + len(disp_blob)
     relocated_disp_calls = set()
-    for va in range(s0_syms['fx_native_display_profile'] + 0x228, disp_hi, 4):
+    # The OpenVG table grows at its tail. Never decode its pointers as instructions.
+    code_start = s0_syms['__disp_code_start']
+    assert s0_syms['fx_native_display_profile'] < code_start < disp_hi and code_start % 4 == 0
+    for va in range(code_start, disp_hi, 4):
         w_d = struct.unpack_from('<I', stage0_bytes, va - BASE)[0]
         op_d = w_d >> 26
         if op_d in (5, 37):
@@ -2460,6 +2820,7 @@ SECTIONS {
     active_banks_for_alias = [
         ('pb_fix37',    0x40196000, 0x4019F020),
         ('z8_disp_lib', 0x401A0000, 0x401A3000),
+        ('z8_font',     0x4093E000, 0x40946000),
         ('portrait_pb', 0x401FCD00, 0x401FCF40),
         ('cardslot_paths', CS_PATHS, CS_LIMIT),
         ('cardslot',    0x401FE300, 0x401FEB00),
@@ -2781,6 +3142,62 @@ SECTIONS {
                 b'LIVEPHOTO.WLM', b'FILMSIM.WLM', b'SLOTCARD.WLM', b'PORTRAIT.WLM', b'FXLUT.WLM'):
         assert main_bytes.find(sig) == -1, f'Forbidden legacy signature found: {sig!r}'
 
+    # Optional Z8UI LVGL+OpenVG payload injected into temporary local ROM bank
+    # (0x40A80000..0x40AC0000) BEFORE final identity stamp & Stage 4 packaging.
+    z8ui_receipt = None
+    if plan.get('ui_backend') == 'lvgl':
+        assert with_z8ui_repo is not None
+        if plan['font_cjk_enabled']:
+            # Independent Z8UI-side glyph audit against shared firmware fonts (zero coupling to ext_menu sources).
+            gen_ext = load_mod('z8ext_gen_ext', REPO_ROOT / 'core/runtime/ext_menu/gen_ext_menu_tables.py')
+            s3_fonts = out / 'stage3/fonts'
+            mb_stock = stock_main_path.read_bytes()
+            cov_all = (
+                gen_ext.parse_hif_cmap(gen_ext.extract_stock_font(mb_stock, 0))
+                | gen_ext.parse_hif_cmap(gen_ext.extract_stock_font(mb_stock, 2))
+                | gen_ext.parse_hif_cmap(gen_ext.extract_stock_font(mb_stock, 13))
+                | gen_ext.parse_hif_cmap(gen_ext.extract_stock_font(mb_stock, 18))
+                | gen_ext.parse_hif_cmap((s3_fonts / 'cjk_ext_1.hif').read_bytes())
+                | gen_ext.parse_hif_cmap((s3_fonts / 'cjk_ext_2.hif').read_bytes())
+                | {0x21A9, 0x2713}
+            )
+            z8ui_missing = set()
+            for rel_p in ('adapter/z8ui_page_lvgl.c', 'adapter/z8ui_face_lvgl.c', 'adapter/z8ui_z8ext_bridge.c', str(REPO_ROOT / 'core/ui/z8_face_lvgl_adapter.c')):
+                fp_z = Path(with_z8ui_repo).resolve() / rel_p
+                if not fp_z.is_file():
+                    continue
+                txt = re.sub(r'/\*.*?\*/', '', fp_z.read_text(encoding='utf-8'), flags=re.DOTALL)
+                txt = re.sub(r'//[^\n]*', '', txt)
+                for m in re.finditer(r'"((?:[^"\\\n]|\\.)*)"', txt):
+                    for ch in m.group(1):
+                        if ord(ch) > 127 and ord(ch) not in cov_all:
+                            z8ui_missing.add(ch)
+            assert not z8ui_missing, (
+                'Z8UI text contains glyphs absent from shared firmware fonts: '
+                + ', '.join(f'{c} U+{ord(c):04X}' for c in sorted(z8ui_missing))
+            )
+        z8ui_receipt = _build_z8ui_payload(with_z8ui_repo, out, live_clang, s0_syms, symbols, cc_pool)
+        z8ui_blob = Path(z8ui_receipt['bin']).read_bytes()
+        img_z = bytearray(final_main.read_bytes())
+        z_off = Z8UI_TEMP_BANK_LO - BASE
+        z_end = Z8UI_TEMP_BANK_HI - BASE
+        if any(img_z[z_off:z_end]):
+            raise ValueError(
+                f'Temporary Z8UI ROM bank 0x{Z8UI_TEMP_BANK_LO:08X}..0x{Z8UI_TEMP_BANK_HI:08X} '
+                'is non-zero before injection'
+            )
+        img_z[z_off:z_off + len(z8ui_blob)] = z8ui_blob
+        bid_f = stamp_identity(img_z, version, tag)
+        final_main.write_bytes(img_z)
+        main_bytes = bytes(img_z)
+        alias_audit_z8ui = scan_physical_aliases_dual(
+            main_bytes, [('z8ui_lvgl', Z8UI_TEMP_BANK_LO, Z8UI_TEMP_BANK_HI)]
+        )
+        assert alias_audit_z8ui['total_hits'] == 0, (
+            f"Z8UI physical-alias collision: {alias_audit_z8ui['literal_hits'][:5]} "
+            f"{alias_audit_z8ui['movz_movk_hits'][:5]}"
+        )
+
     # ── Stage 4: Pack .bin via standalone core/package ──
     pkg_name = None
     pkg_sha = None
@@ -2800,6 +3217,9 @@ SECTIONS {
 
     receipt = {
         'schema': 'z8-extended.build-receipt/v1',
+        'ui_backend': plan.get('ui_backend', 'scene'),
+        'ui_direct_paint': ui_direct_paint,
+        'z8ui': z8ui_receipt,
         'identity': ident,
         'build_id': hex(bid_f),
         'plan': plan,

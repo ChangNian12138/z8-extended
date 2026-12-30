@@ -5,6 +5,14 @@
  * Binds live backing-rectangle and target-enable callbacks via pb_output_*.
  */
 #include "z8_display_vg.h"
+#include <stddef.h>
+
+/* Offsets shared with the display and compositor fixups in builder.py. */
+_Static_assert(offsetof(FxNativeDisplayProfile, native_graphics_target_enabled) == 0xc0, "target query");
+_Static_assert(offsetof(FxNativeDisplayProfile, native_graphics_target_enable) == 0xc8, "target enable");
+_Static_assert(offsetof(FxNativeDisplayProfile, native_graphics_backing_rectangle) == 0xd8, "backing");
+_Static_assert(offsetof(FxNativeDisplayProfile, native_menu_compositor_submit) == 0x100, "compositor");
+_Static_assert(offsetof(FxNativeDisplayProfile, vgSetiv) == 0x228, "legacy profile extent");
 
 extern uint32_t pb_output_target_enabled(uint32_t dev, uint32_t grp, uint32_t tgt);
 extern void pb_output_target_enable(uint32_t dev, uint32_t grp, uint32_t tgt, uint32_t en);
@@ -66,8 +74,11 @@ const FxNativeDisplayProfile fx_native_display_profile = {
     .vgGetError                       = Z8_ADDR(0x402517fc),
     .vgSeti                           = Z8_ADDR(0x402518a8),
     .vgSetfv                          = Z8_ADDR(0x40251908),
+    .vgSetiv                          = Z8_ADDR(0x40251994),
     .vgGeti                           = Z8_ADDR(0x40251a84),
     .vgGetfv                          = Z8_ADDR(0x40251ae8),
+    .vgGetiv                          = Z8_ADDR(0x40251b64),
+    .vgGetVectorSize                  = Z8_ADDR(0x40251be0),
     .vgSetParameteri                  = Z8_ADDR(0x40251db8),
     .vgSetParameterfv                 = Z8_ADDR(0x40251f34),
     .vgLoadMatrix                     = Z8_ADDR(0x40252a68),
@@ -85,6 +96,7 @@ const FxNativeDisplayProfile fx_native_display_profile = {
     .vgCreateImage                    = Z8_ADDR(0x40253d10),
     .vgDestroyImage                   = Z8_ADDR(0x40253e40),
     .vgImageSubData                   = Z8_ADDR(0x40253f74),
+    .vgChildImage                     = Z8_ADDR(0x402541d4),
     .vgDrawImage                      = Z8_ADDR(0x4025449c),
     .vgSetPixels                      = Z8_ADDR(0x40254534),
     .vgGetPixels                      = Z8_ADDR(0x40254730),

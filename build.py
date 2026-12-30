@@ -74,6 +74,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--skip-fontzh', action='store_true', help='Skip Stage 3 CJK font overlay (English UI only)')
     ap.add_argument('--no-xm6', action='store_true', help='Skip CEVA-XM6 DSP coexist overlay (pure ARM NEON)')
     ap.add_argument('--main-only', action='store_true', help='Emit raw main.main only (skip Z_8_NNNN.bin packaging)')
+    ap.add_argument('--ui-direct-paint', action='store_true',
+                    help='Build the native display with direct OpenVG paint support (no UI installed)')
+    ap.add_argument('--ui-backend', choices=('scene', 'lvgl'), default='scene',
+                    help='UI presentation backend (default: scene; lvgl enables direct paint and requires --with-z8ui)')
+    ap.add_argument('--with-z8ui', type=Path, default=None,
+                    help='Path to external GoldJohnKing/Z8UI checkout (required when --ui-backend lvgl)')
     ap.add_argument('--jobs', type=int, default=0, help='Parallel compile workers (0 = auto CPU count)')
     ap.add_argument('--zone-start', type=lambda v: int(v, 0), default=None,
                     help='Move the automatic placement of modules. Only for tests that need a build with other addresses')
@@ -89,6 +95,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({'ok': True, **info}, indent=2))
         return 0
 
+    if args.ui_backend == 'lvgl' and args.with_z8ui is None:
+        ap.error('--ui-backend lvgl requires --with-z8ui <path>')
+    if args.ui_backend != 'lvgl' and args.with_z8ui is not None:
+        ap.error('--with-z8ui requires --ui-backend lvgl')
+
     with_nfp = bool(args.with_nfp or args.with_nfp_bundle)
     plan = build_plan(
         profile=args.profile,
@@ -100,6 +111,7 @@ def main(argv: list[str] | None = None) -> int:
         no_xm6=args.no_xm6,
         skip_fontzh=args.skip_fontzh,
         zone_start=args.zone_start,
+        ui_backend=args.ui_backend,
     )
 
     if args.plan:
@@ -107,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.check_paths:
-        missing = check_paths_for_plan(plan, font_path=args.font)
+        missing = check_paths_for_plan(plan, font_path=args.font, with_z8ui_repo=args.with_z8ui)
         if missing:
             print('MISSING REQUIRED PATHS:', file=sys.stderr)
             for m in missing:
@@ -116,6 +128,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({
             'ok': True,
             'profile': plan['profile'],
+            'ui_backend': plan['ui_backend'],
+            'ui_direct_paint': plan['ui_direct_paint'],
             'enabled_modules': plan['enabled_modules'],
             'disabled_modules': plan['disabled_modules'],
             'compat_nfp_enabled': plan['compat_nfp_enabled'],
@@ -140,7 +154,9 @@ def main(argv: list[str] | None = None) -> int:
         with_nfp_bundle=args.with_nfp_bundle,
         with_spaf_repo=args.with_spaf,
         with_wav_repo=args.with_wav,
+        with_z8ui_repo=args.with_z8ui,
         main_only=args.main_only,
+        ui_direct_paint=args.ui_direct_paint or (args.ui_backend == 'lvgl'),
         jobs=args.jobs,
         no_cache=args.no_cache,
     )
