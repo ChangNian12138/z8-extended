@@ -1,0 +1,269 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/*
+ * Host ASan+UBSan verification of Z8UI LVGL page model generation (ext_z8ui_build_model)
+ * with all five module-manifest menus (hs-rate, video-dual-card, dx-fx, gyroflow, dx-fx-sim):
+ *   - 32-row Z8UI root layout without 14-row native truncation
+ *   - Per-module VIEW_FEATURE localized title and distinct page_id (0x100 + feature)
+ *   - TOGGLE vs CHOICE vs LINK vs INFO widget kind mapping and checked state
+ *   - Independent per-feature focus memory and safe-bypass hiding
+ */
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#define Z8_BIRD_AF 1
+#define Z8_UI_LVGL 1
+#define EXT_Z8UI_HOST_MODEL_TEST 1
+
+static uint32_t g_test_lang = 1u; /* EXT_LANG_EN */
+#define ROM_LANGUAGE() (g_test_lang)
+
+#include "ext_menu_ui.c"
+#include "features_card.h"
+
+const ExtMenuDescriptor v71nf_ext_child_desc;
+const Z8UiPage z8ui_page_live = { 0 };
+const Z8UiPage z8ui_page_filmsim = { 0 };
+const Z8UiPage z8ui_page_lut = { 0 };
+const Z8UiPage z8ui_page_live_format = { 0 };
+
+
+static ExtSnapshot g_snap;
+void ext_cfg_snapshot(ExtSnapshot *out) { *out = g_snap; }
+void ext_cfg_apply_portrait(uint32_t on) { g_snap.portrait_on = on; }
+void ext_cfg_request_action(uint32_t act) { (void)act; }
+int sq_native_lookup_text(int32_t lang, uint32_t id, const uint16_t **text, uint32_t *bytes) {
+    (void)lang; (void)id; (void)text; (void)bytes;
+    return 0;
+}
+int z8_sq_is_enabled(void) { return 1; }
+const Z8SqG2BtnInfo *z8_sq_g2_btn_info(uint32_t g2_bit) { (void)g2_bit; return NULL; }
+uint32_t z8_nf_ptp_status_ui(uint32_t *executions_out) { (void)executions_out; return 0; }
+uint32_t ext_cfg_list_c64_slots(ExtC64SlotSummary *out, uint32_t cap) { (void)out; (void)cap; return 0; }
+
+/* Manifest module callbacks for the five test modules. */
+static uint8_t g_applied[6][4];
+void z8_hs_rate_apply(const uint8_t *v) { memcpy(g_applied[0], v, 2); }
+void z8_vdc_apply(const uint8_t *v) { memcpy(g_applied[1], v, 2); }
+void dx_fx_apply(const uint8_t *v) { memcpy(g_applied[2], v, 1); }
+void z8_gf_apply(const uint8_t *v) { memcpy(g_applied[3], v, 1); }
+void z8_gf_shutdown(void) {}
+void z8_gf_resume(void) {}
+void z8_gf_card(void) {}
+void z8_gf_tick(void) {}
+void dx_fx_sim_apply(const uint8_t *v) { memcpy(g_applied[4], v, 1); }
+void z8_extra_demo_apply(const uint8_t *v) { memcpy(g_applied[5], v, 1); }
+
+void z8_hs_rate_show_speeds(const uint8_t *v, char out[Z8_FEATURE_TEXT]) {
+    memcpy(out, "C30/C120 ", 10);
+    out[9] = (char)('0' + v[0]);
+    out[10] = (char)('0' + v[1]);
+    out[11] = 0;
+}
+void z8_hs_rate_show_status(const uint8_t *v, char out[Z8_FEATURE_TEXT]) {
+    (void)v;
+    strcpy(out, "READY");
+}
+
+static size_t host_utf16_to_utf8(char *dst, size_t cap, const uint16_t *src) {
+    if (!dst || cap == 0u) return 0u;
+    size_t n = 0u;
+    if (src) {
+        while (*src) {
+            uint32_t cp = *src++;
+            if (cp < 0x80u) {
+                if (n + 1u >= cap) break;
+                dst[n++] = (char)cp;
+            } else if (cp < 0x800u) {
+                if (n + 2u >= cap) break;
+                dst[n++] = (char)(0xC0u | (cp >> 6));
+                dst[n++] = (char)(0x80u | (cp & 0x3Fu));
+            } else {
+                if (n + 3u >= cap) break;
+                dst[n++] = (char)(0xE0u | (cp >> 12));
+                dst[n++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+                dst[n++] = (char)(0x80u | (cp & 0x3Fu));
+            }
+        }
+    }
+    dst[n] = 0;
+    return n;
+}
+
+static int mock_view_is_config(uint32_t view_id) { (void)view_id; return 1; }
+static uint32_t mock_host_open(void *h, void *p, const ExtZ8UiOutput *o, uint32_t v, uint32_t l,
+                               void (*cb)(void *, ExtSnapshot *), void *ud) {
+    (void)h; (void)p; (void)o; (void)v; (void)l; (void)cb; (void)ud;
+    return 0u;
+}
+static uint32_t mock_host_sync_state(void *h, uint32_t v, uint32_t l, uint32_t f) {
+    (void)h; (void)v; (void)l; (void)f;
+    return 0u;
+}
+static uint32_t mock_host_close(void *h) { (void)h; return 0u; }
+
+const ExtZ8UiEntryTable z8ui_entry_table = {
+    .magic = EXT_Z8UI_ENTRY_MAGIC,
+    .version = EXT_Z8UI_ENTRY_VER,
+    .struct_size = (uint32_t)sizeof(ExtZ8UiEntryTable),
+    .view_is_config = mock_view_is_config,
+    .host_open = mock_host_open,
+    .host_sync_state = mock_host_sync_state,
+    .host_close = mock_host_close,
+    .utf16_to_utf8 = host_utf16_to_utf8,
+};
+
+static const unsigned k_langs[4] = { EXT_LANG_EN, EXT_LANG_ZH_CN, EXT_LANG_ZH_TW, EXT_LANG_JA };
+
+int main(void) {
+    assert(z8_feature_menus == 6u);
+    card_format();
+    z8_features_load();
+    memset(&g_snap, 0, sizeof(g_snap));
+
+    ExtUiCtx u;
+    ExtZ8UiPageModel m;
+    memset(&u, 0, sizeof(u));
+    memset(&m, 0, sizeof(m));
+
+    /* 1. Root page with 6 manifest modules -> 8 fixed + 6 manifest + 1 diag = 15 rows (> EXT_CHILD_ROWS 14, Back stripped, no truncation!) */
+    u.view = VIEW_ROOT;
+    g_test_lang = EXT_LANG_EN;
+    assert(ext_z8ui_build_model(&u, &m) == 0);
+    assert(m.page_id == VIEW_ROOT);
+    assert(m.title[0] == '\0'); /* root falls back to Z8UI chrome title */
+    assert(m.count == 15u);
+    assert(u.z8ui_shown_count == 15u);
+
+    /* Row 8: hs-rate (LINK with dynamic value) */
+    assert(m.rows[8].kind == Z8UI_KIND_LINK);
+    assert(strcmp(m.rows[8].label, "Burst speed") == 0);
+    assert(strcmp(m.rows[8].value, "C30/C120 00") == 0);
+    assert(m.rows[8].help[0] != '\0');
+
+    /* Row 9: video-dual-card (LINK) */
+    assert(m.rows[9].kind == Z8UI_KIND_LINK);
+    assert(strcmp(m.rows[9].label, "Video Dual-Card") == 0);
+    assert(strcmp(m.rows[9].value, "Stock") == 0);
+
+    /* Row 10: dx-fx (standard Off/On -> TOGGLE switch, suppresses value string!) */
+    assert(m.rows[10].kind == Z8UI_KIND_TOGGLE);
+    assert(m.rows[10].checked == 0u);
+    assert(strcmp(m.rows[10].label, "FX Area with DX Lens") == 0);
+    assert(m.rows[10].value[0] == '\0');
+
+    /* Toggle dx-fx on and rebuild model */
+    z8_features_press(2u, &z8_features[2].root);
+    memset(&m, 0, sizeof(m));
+    assert(ext_z8ui_build_model(&u, &m) == 0);
+    assert(m.rows[10].kind == Z8UI_KIND_TOGGLE);
+    assert(m.rows[10].checked == 1u);
+    assert(g_applied[2][0] == 1u);
+
+    /* Row 11: gyroflow (3-state CHOICE: Off -> On -> Raw gyro) */
+    assert(m.rows[11].kind == Z8UI_KIND_CHOICE);
+    assert(strcmp(m.rows[11].label, "Gyroflow data") == 0);
+    assert(strcmp(m.rows[11].value, "Off") == 0);
+    z8_features_press(3u, &z8_features[3].root);
+    memset(&m, 0, sizeof(m));
+    assert(ext_z8ui_build_model(&u, &m) == 0);
+    assert(strcmp(m.rows[11].value, "On") == 0);
+    z8_features_press(3u, &z8_features[3].root);
+    memset(&m, 0, sizeof(m));
+    assert(ext_z8ui_build_model(&u, &m) == 0);
+    assert(strcmp(m.rows[11].value, "Raw gyro") == 0);
+
+    /* Row 12: dx-fx-sim (4-state CHOICE) */
+    assert(m.rows[12].kind == Z8UI_KIND_CHOICE);
+    assert(strcmp(m.rows[12].label, "DX lens test") == 0);
+    assert(strcmp(m.rows[12].value, "Off") == 0);
+
+    /* Row 13: 6th manifest module (index 13) + Row 14: Diagnostics (index 14 >= EXT_CHILD_ROWS, zero truncation!) */
+    assert(m.rows[13].kind == Z8UI_KIND_TOGGLE);
+    assert(strcmp(m.rows[13].label, "Extra Toggle") == 0);
+    assert(m.rows[14].kind == Z8UI_KIND_LINK);
+    assert(strcmp(m.rows[14].label, "Diagnostics & Reset") == 0);
+
+    /* 2. VIEW_FEATURE for hs-rate (feature 0): unique page_id 0x100, localized title, 3 rows */
+    u.view = VIEW_FEATURE;
+    u.feature = 0u;
+    for (unsigned l = 0u; l < 4u; ++l) {
+        g_test_lang = k_langs[l];
+        memset(&m, 0, sizeof(m));
+        assert(ext_z8ui_build_model(&u, &m) == 0);
+        assert(m.page_id == 0x100u);
+        assert(m.title[0] != '\0');
+        assert(m.count == 3u);
+        assert(m.rows[0].kind == Z8UI_KIND_CHOICE);
+        assert(m.rows[1].kind == Z8UI_KIND_CHOICE);
+        assert(m.rows[2].kind == Z8UI_KIND_INFO);
+        for (unsigned r = 0u; r < 3u; ++r) {
+            assert(m.rows[r].label[0] != '\0');
+            assert(m.rows[r].value[0] != '\0');
+            assert(m.rows[r].help[0] != '\0');
+        }
+    }
+    g_test_lang = EXT_LANG_ZH_CN;
+    memset(&m, 0, sizeof(m));
+    assert(ext_z8ui_build_model(&u, &m) == 0);
+    assert(strcmp(m.title, "连拍速度") == 0);
+    assert(strcmp(m.rows[0].value, "30 fps") == 0);
+    assert(strcmp(m.rows[2].value, "READY") == 0);
+
+    /* Toggle C30 speed -> 40 fps */
+    z8_features_press(0u, &z8_features[0].rows[0]);
+    memset(&m, 0, sizeof(m));
+    assert(ext_z8ui_build_model(&u, &m) == 0);
+    assert(strcmp(m.rows[0].value, "40 fps") == 0);
+
+    /* 3. VIEW_FEATURE for video-dual-card (feature 1): distinct page_id 0x101, localized title, 2 CHOICE rows */
+    u.view = VIEW_FEATURE;
+    u.feature = 1u;
+    g_test_lang = EXT_LANG_ZH_CN;
+    memset(&m, 0, sizeof(m));
+    assert(ext_z8ui_build_model(&u, &m) == 0);
+    assert(m.page_id == 0x101u);
+    assert(strcmp(m.title, "视频双卡录制") == 0);
+    assert(m.count == 2u);
+    assert(m.rows[0].kind == Z8UI_KIND_CHOICE);
+    assert(m.rows[1].kind == Z8UI_KIND_CHOICE); /* Primary/Both is custom choice, NOT Off/On toggle */
+    assert(strcmp(m.rows[0].value, "主卡") == 0);
+    assert(strcmp(m.rows[1].value, "主卡") == 0);
+
+    z8_features_press(1u, &z8_features[1].rows[1]);
+    memset(&m, 0, sizeof(m));
+    assert(ext_z8ui_build_model(&u, &m) == 0);
+    assert(strcmp(m.rows[1].value, "双卡") == 0);
+
+    /* Back on root: video-dual-card summary updated to Custom */
+    u.view = VIEW_ROOT;
+    g_test_lang = EXT_LANG_EN;
+    memset(&m, 0, sizeof(m));
+    assert(ext_z8ui_build_model(&u, &m) == 0);
+    assert(strcmp(m.rows[9].value, "Custom") == 0);
+
+    /* 4. Per-feature focus memory isolation */
+    u.view = VIEW_FEATURE; u.feature = 0u; ext_z8ui_set_focus_mem(&u, 2u);
+    u.view = VIEW_FEATURE; u.feature = 1u; ext_z8ui_set_focus_mem(&u, 1u);
+    u.view = VIEW_FEATURE; u.feature = 0u; assert(ext_z8ui_get_focus_mem(&u) == 2u);
+    u.view = VIEW_FEATURE; u.feature = 1u; assert(ext_z8ui_get_focus_mem(&u) == 1u);
+
+    /* 5. Out-of-range VIEW_FEATURE (cnt==1 Back only) produces 0 rows instead of phantom row */
+    u.view = VIEW_FEATURE;
+    u.feature = z8_feature_menus;
+    memset(&m, 0, sizeof(m));
+    assert(ext_z8ui_build_model(&u, &m) == 0);
+    assert(m.count == 0u);
+
+    /* 6. Safe bypass hides all dynamic manifest rows */
+    g_snap.safe_bypass = 1u;
+    g_snap.bypass_reason = 1u;
+    u.view = VIEW_ROOT;
+    memset(&m, 0, sizeof(m));
+    assert(ext_z8ui_build_model(&u, &m) == 0);
+    assert(m.count == 3u); /* asleep + make_folder + diag (Back stripped) */
+
+    printf("PASS: Z8UI dynamic feature model (5 manifest modules, 4 languages, TOGGLE/CHOICE/LINK/INFO, 32-row layout)\n");
+    return 0;
+}
