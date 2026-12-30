@@ -16,12 +16,24 @@
 #define Z8_UI_LVGL 1
 #define EXT_Z8UI_HOST_MODEL_TEST 1
 
+#define V71R7_HOST_TEST 1
+#include "z8_nf_shared.h"
+#undef V71R7_HOST_TEST
+
 static uint32_t g_test_lang = 1u; /* EXT_LANG_EN */
-#define ROM_LANGUAGE() (g_test_lang)
+static int g_stock_up_calls = 0;
+static int g_stock_down_calls = 0;
+static int mock_stock_up(void *a) { (void)a; ++g_stock_up_calls; return 11; }
+static int mock_stock_down(void *a) { (void)a; ++g_stock_down_calls; return 12; }
+#define ROM_LANGUAGE()          (g_test_lang)
+#define ROM_STOCK_UP_ACTION     mock_stock_up
+#define ROM_STOCK_DOWN_ACTION   mock_stock_down
 
 #include "ext_menu_ui.c"
 #include "features_card.h"
 
+Z8NfControlState z8_nf_host_ctrl;
+Z8UiSharedState z8_z8ui_host_state;
 const ExtMenuDescriptor v71nf_ext_child_desc;
 const Z8UiPage z8ui_page_live = { 0 };
 const Z8UiPage z8ui_page_filmsim = { 0 };
@@ -93,7 +105,7 @@ static size_t host_utf16_to_utf8(char *dst, size_t cap, const uint16_t *src) {
 
 static int mock_view_is_config(uint32_t view_id) { (void)view_id; return 1; }
 static uint32_t mock_host_open(void *h, void *p, const ExtZ8UiOutput *o, uint32_t v, uint32_t l,
-                               void (*cb)(void *, ExtSnapshot *), void *ud) {
+                               void (*cb)(void *, void *), void *ud) {
     (void)h; (void)p; (void)o; (void)v; (void)l; (void)cb; (void)ud;
     return 0u;
 }
@@ -256,7 +268,7 @@ int main(void) {
     assert(ext_z8ui_build_model(&u, &m) == 0);
     assert(m.count == 0u);
 
-    /* 6. Safe bypass hides all dynamic manifest rows */
+    /* 6. Safe bypass hides all dynamic manifest rows and falls back to native 0x5D5 layout + stock nav */
     g_snap.safe_bypass = 1u;
     g_snap.bypass_reason = 1u;
     u.view = VIEW_ROOT;
@@ -264,6 +276,40 @@ int main(void) {
     assert(ext_z8ui_build_model(&u, &m) == 0);
     assert(m.count == 3u); /* asleep + make_folder + diag (Back stripped) */
 
-    printf("PASS: Z8UI dynamic feature model (5 manifest modules, 4 languages, TOGGLE/CHOICE/LINK/INFO, 32-row layout)\n");
+    /* Native fallback layout (strip_back == 0) preserves Back row at 0 + 3 safe-bypass rows = 4 */
+    u.z8ui_strip_back = 0u;
+    u.z8ui_active = 0u;
+    uint32_t native_hash = 0u;
+    uint32_t native_cnt = ext_layout_and_hash(&u, z8ui_page(VIEW_ROOT), &g_snap, EXT_LANG_EN, 0u, &native_hash);
+    assert(native_cnt == 4u);
+    assert(u.shown_count == 4u);
+    assert(z8ui_page(VIEW_ROOT)->rows[u.shown[0]].kind == Z8UI_KIND_INFO);
+    assert(z8ui_page(VIEW_ROOT)->rows[u.shown[1]].kind == Z8UI_KIND_ACTION);
+    assert(z8ui_page(VIEW_ROOT)->rows[u.shown[2]].kind == Z8UI_KIND_LINK);
+    assert(z8ui_page(VIEW_ROOT)->rows[u.shown[3]].kind == Z8UI_KIND_BACK);
+
+    /* When Z8UI is inactive (Safe Bypass or open failure), Up/Down must route to Nikon stock handlers */
+    memset(&z8_nf_host_ctrl, 0, sizeof(z8_nf_host_ctrl));
+    u.magic = EXT_UI_CTX_MAGIC;
+    u.active = 1u;
+    uint8_t fake_page[0x80];
+    memset(fake_page, 0, sizeof(fake_page));
+    uintptr_t desc_va = (uintptr_t)&v71nf_ext_child_desc;
+    memcpy(fake_page + 0x50u, &desc_va, sizeof(desc_va));
+    u.page = fake_page;
+    z8_nf_host_ctrl.ext_ui_ctx = (uintptr_t)&u;
+    ExtMenuAction act_up = { fake_page, 0x283u, 0u };
+    ExtMenuAction act_dn = { fake_page, 0x284u, 0u };
+    g_stock_up_calls = 0;
+    g_stock_down_calls = 0;
+    assert(ext_menu_nav_action(&act_up) == 11 && g_stock_up_calls == 1);
+    assert(ext_menu_nav_action(&act_dn) == 12 && g_stock_down_calls == 1);
+
+    /* Native help action sets help_pending when Z8UI is inactive */
+    ExtMenuAction act_help = { fake_page, 0x2b0u, 0u };
+    u.help_pending = 0u;
+    assert(ext_menu_help_action(&act_help) == 0 && u.help_pending == 1u);
+
+    printf("PASS: Z8UI dynamic feature model + Safe Bypass native fallback (6 manifest modules, 15 root rows, 4 languages)\n");
     return 0;
 }
