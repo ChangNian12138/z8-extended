@@ -1509,15 +1509,38 @@ uint32_t sq_on_ui_pose_update_block(void) {
 
 /* C3.11 MOVS plans memory before MP4 open, when neither GOP nor ctts is
  * available. Normal play waits for two complete GOPs (0x40CFE354), but the
- * 28 Mbps ring can run out before the second 60-frame IP GOP fits. Use
- * the stock FHD 50/60p ring size for the matching 24/25/30p AVC plans.
- * This also reserves extra space for ordinary AVC playback in those modes.
+ * stock 1080p 24/25/30p bitstream ring (28 Mbps AVC, 45 Mbps HEVC 8-bit,
+ * 56 Mbps HEVC 10-bit) can fill up before two 120p/100p 48- or 60-frame GOPs
+ * fit. Raise each matching FHD 24/25/30p plan to at least its stock FHD
+ * 50/60p ring size (21.00 MB AVC, 33.75 MB HEVC 8-bit, 42.00 MB HEVC 10-bit).
+ * Using a floor comparison also protects lowered NFP H.265 bitrate tiers.
  * Keep the stock clock, reorder plan, and all other pools unchanged. */
 uint32_t sq_pb_ring_bytes(const uint32_t plan[4], uint32_t stock_bytes) {
-    if (stock_bytes != 10500096u || z8_nf_ctrl()->safe_bypass)
+    if (stock_bytes == 0u || z8_nf_ctrl()->safe_bypass)
         return stock_bytes;
-    if (plan[0] == 0u && plan[1] == 0u && plan[2] == 2u &&
-        plan[3] >= 4u && plan[3] <= 6u)
-        return 21000192u;
-    return stock_bytes;
+    if (plan[2] != 2u || plan[3] < 4u || plan[3] > 6u)
+        return stock_bytes;
+    uint32_t min_bytes = 0u;
+    if (plan[0] == 0u && plan[1] == 0u)
+        min_bytes = 21000192u;
+    else if (plan[0] == 1u && plan[1] == 0u)
+        min_bytes = 33751040u;
+    else if (plan[0] == 1u && plan[1] == 1u)
+        min_bytes = 42000384u;
+    return (min_bytes && stock_bytes < min_bytes) ? min_bytes : stock_bytes;
+}
+
+/* Hook 26 (0x40CFA3D8): ProRes 422 1080p playback decoder open FPS map.
+ * Stock 0x40CFA3D4..0x40CFA404 rejects fps_id 2/3/4 (30p/25p/24p) via mask 0x63
+ * because stock Z8 does not record 1080p 24/25/30p ProRes 422, leaving the
+ * ProRes driver unopened while 0x40CFC818 and 0x40D04220 ignore the 0 return
+ * (permanent hourglass deadlock). Map all fps_id 0..6 via the full 0x42AB2B80
+ * table used by memory planner 0x40CFABF8; under SAFE.FLAG keep mask 0x63. */
+int32_t sq_pb_prores_1080p_fps(uint32_t fps_id) {
+    static const uint8_t k_fps_map[7] = { 0u, 1u, 2u, 3u, 4u, 6u, 5u };
+    if (fps_id >= 7u)
+        return -1;
+    if (z8_nf_ctrl()->safe_bypass && ((0x63u >> fps_id) & 1u) == 0u)
+        return -1;
+    return (int32_t)k_fps_map[fps_id];
 }
