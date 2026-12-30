@@ -137,11 +137,11 @@
     first row < Back | now Multi-VIP Priority: List Order (#1..#8)
   OK 7
     -> view 10 row 0 target 0x68c
-    first row < Back | now Part Stability: Off
+    first row < Back | now Occlusion Coast: Off
   OKx2 7
-    af master=1 preset=0 pol=0x8 b1=0x4 wave2=1
+    af master=1 preset=0 pol=0x2 b1=0x8 wave2=1
     -> view 10 row 7 target 0x68c
-    first row < Back | now Part Stability: Off
+    first row < Back | now Occlusion Coast: Off
   OK 8
     -> view 5 row 0 target 0x68c
     first row < Back | now Diagnostics & Reset
@@ -1377,21 +1377,23 @@
        ? Return to the previous menu / page.
    1 | Enable Bird AF Boost (beta): On
        ? Finds, holds and focuses on / birds by itself while Photo / Subject Detection is Birds. / Needs BIRDFIND.BIN and / BIRDEXAM.BIN in FWEXT. / Off: stock Nikon AF.
-   2 | AI AF Enhancement: On
+   2 | Bird AF settings >
+       ? When a bird counts as in / flight, vibration reduction / for each case, Dynamic-area / AF and the FTZ focus limiter.
+   3 | AI AF Enhancement: On
        ? Master switch for the / extension AF tracking engine. / Turn off to fall back / completely to stock Nikon AF / policy.
-   3 | Follow Subject Detection: Off
+   4 | Follow Subject Detection: Off
        ? Automatically switch the / tracking scene preset to / match Nikon Subject / Detection. Auto/Off keeps / your manual scene; AF Style / never changes.
-   4 | Scene Preset: Wildlife
+   5 | Scene Preset: Wildlife
        ? Pick the tracking scene / preset (Wildlife, Portrait, / Sports, Motorsport, Custom). / Turn off Follow Subject / Detection to edit manually.
-   5 | AF Style: Standard
+   6 | AF Style: Standard
        ? Choose AF tracking feel: / Standard (balanced), / Panasonic (sticky), Sony / (snappy re-lock), or Hybrid. / Stays fixed across scenes.
-   6 | Occlusion Coast: Off
+   7 | Occlusion Coast: Off
        ? Hold the subject box briefly / when the subject passes / behind an obstacle. Turn off / for instant switching.
-   7 | Part Stability: Off
+   8 | Part Stability: Off
        ? Smooth out rapid jitter / between eye, head, and body / boxes when the subject turns / or moves quickly.
-   8 | Core 2 HD Sub-NPU: Off
+   9 | Core 2 HD Sub-NPU: Off
        ? Enable Core 2 Slot 36 HD / Sub-NPU (default: On (Auto)): / On (Auto): Photo Auto/People / + Video People / People Only: Photo & Video / FACE_C2 + BODYNP / Auto HD 480: Photo M1U480 / full-frame HD / Off: stock only (Video VIP / unaffected).
-   9 | Advanced AF >
+  10 | Advanced AF >
        ? Open Advanced AF settings: / Anti-Decoy Lock, AF Depth / Shrink, Wave 2 Eye assist, / and live telemetry counters.
 [zh-CN]
   status 纯净模式 (A卡)
@@ -1399,21 +1401,23 @@
        ? 返回上一级菜单页面。
    1 | 开启鸟类对焦增强（beta）: 开启
        ? 拍照时主体识别选「鸟类」 / 即自动运行，找鸟、锁定和 / 合焦均无需设置。 / 需在 FWEXT 放入 / BIRDFIND.BIN 和 / BIRDEXAM.BIN。 / 关闭则使用原厂对焦。
-   2 | 策略开关: 开启
+   2 | 鸟类对焦设置 >
+       ? 飞版的快门挡位、飞版和静 / 版各自的减震、多点识别与 / FTZ 限位器。
+   3 | 策略开关: 开启
        ? 扩展 AI 追焦策略总开关。 / 开启后应用下方追焦场景、 / 风格与防抢焦优化；关闭则 / 完全回到原厂对焦策略。
-   3 | 跟随主体识别: 关闭
+   4 | 跟随主体识别: 关闭
        ? 按主体识别自动切换对应追 / 焦场景（如选人物自动切人 / 像活动）。 / 主体为自动或关闭时沿用手 / 动预设，对焦风格保持不变。
-   4 | 场景预设: 野生动物
+   5 | 场景预设: 野生动物
        ? 选择追焦场景预设（野生动 / 物、人像活动、运动抓拍、 / 交通赛车或自定义）。 / 关闭「跟随主体识别」后可 / 手动切换。
-   5 | 对焦风格: 标准
+   6 | 对焦风格: 标准
        ? 选择追焦风格： / 标准（均衡）、松下风格 / （粘性强稳守主体）、索尼 / 风格（反应快瞬时咬合）、 / 融合（兼顾响应与粘性）。 / 切换主体时追焦风格保持不 / 变。
-   6 | 遮挡续追: 关闭
+   7 | 遮挡续追: 关闭
        ? 主体被树干、前景或路人短 / 暂遮挡时保持惯性续追，避 / 免立刻跑焦到背景。 / 需要频繁快速切目标时可关 / 闭。
-   7 | 部位稳定: 关闭
+   8 | 部位稳定: 关闭
        ? 减少主体转身或快速移动时 / 焦点在眼部、头部、身体之 / 间来回跳动，提升连拍合焦 / 率。
-   8 | 副路高清加速: 关闭
+   9 | 副路高清加速: 关闭
        ? 启用 Core2 副路高清算力 / （默认：开启/自动联动）： / 开启（自动联动）：照片自 / 动与人物 + 视频人物（推 / 荐） / 仅人像放大：照片+视频启 / 用 FACE_C2 远景放大与 / BODYNP / 仅自动高清：照片 M1U480 / 480p 自动主体高清检测 / 关闭：仅原厂单路（视频 / VIP 识别不受影响）。
-   9 | 高级设置 >
+  10 | 高级设置 >
        ? 进入高级对焦设置：调整防 / 背景抢焦、景深缩窗、 / Wave2 眼部辅助， / 并查看实时运行计数。
 [zh-TW]
   status 純淨模式 (A卡)
@@ -1421,21 +1425,23 @@
        ? 返回上一層選單頁面。
    1 | 開啟鳥類對焦增強（beta）: 開啟
        ? 拍照時主體識別選「鳥類」 / 即自動運作，找鳥、鎖定和 / 合焦均無需設定。 / 需在 FWEXT 放入 / BIRDFIND.BIN 和 / BIRDEXAM.BIN。 / 關閉則使用原廠對焦。
-   2 | 策略開關: 開啟
+   2 | 鳥類對焦設定 >
+       ? 飛版的快門檔位、飛版和靜 / 版各自的減震、多點識別與 / FTZ 限位器。
+   3 | 策略開關: 開啟
        ? 擴展 AI 追焦策略總開關。 / 開啟後套用下方追焦場景、 / 風格與防搶焦優化；關閉則 / 完全回到原廠對焦策略。
-   3 | 跟隨主體識別: 關閉
+   4 | 跟隨主體識別: 關閉
        ? 依主體識別自動切換對應追 / 焦場景（如選人物自動切人 / 像活動）。 / 主體為自動或關閉時沿用手 / 動預設，對焦風格保持不變。
-   4 | 場景預設: 野生動物
+   5 | 場景預設: 野生動物
        ? 選擇追焦場景預設（野生動 / 物、人像活動、運動抓拍、 / 交通賽車或自訂）。 / 關閉「跟隨主體識別」後可 / 手動切換。
-   5 | 對焦風格: 標準
+   6 | 對焦風格: 標準
        ? 選擇追焦風格： / 標準（均衡）、松下風格 / （黏性強穩守主體）、索尼 / 風格（反應快瞬時咬合）、 / 融合（兼顧反應與黏性）。 / 切換主體時追焦風格保持不 / 變。
-   6 | 遮擋續追: 關閉
+   7 | 遮擋續追: 關閉
        ? 主體被樹幹、前景或路人短 / 暫遮擋時保持慣性續追，避 / 免立刻跑焦到背景。 / 需要頻繁快速切目標時可關 / 閉。
-   7 | 部位穩定: 關閉
+   8 | 部位穩定: 關閉
        ? 減少主體轉身或快速移動時 / 焦點在眼部、頭部、身體之 / 間來回跳動，提升連拍合焦 / 率。
-   8 | 副路高清加速: 關閉
+   9 | 副路高清加速: 關閉
        ? 啟用 Core2 副路高清算力 / （預設：開啟/自動連動）： / 開啟（自動連動）：相片自 / 動與人物 + 影片人物（建 / 議） / 僅人像放大：相片+影片啟 / 用 FACE_C2 遠景放大與 / BODYNP / 僅自動高清：相片 M1U480 / 480p 自動主體高清偵測 / 關閉：僅原廠單路（影片 / VIP 識別不受影響）。
-   9 | 進階設定 >
+  10 | 進階設定 >
        ? 進入進階對焦設定：調整防 / 背景搶焦、景深縮窗、 / Wave2 眼部輔助， / 並檢視即時運作計數。
 [ja]
   status EL1 (A)
@@ -1443,21 +1449,23 @@
        ? 前のメニュー画面に戻ります。
    1 | 鳥 AF 強化を有効化 (beta): ON
        ? 静止画の被写体検出が「鳥」 / のとき自動で動作し、設定は / 不要です。 / FWEXT に BIRDFIND.BIN と / BIRDEXAM.BIN が必要です。 / OFF: 標準の AF を使います。
-   2 | AI AF 強化: ON
+   2 | 鳥 AF の設定 >
+       ? 飛行とみなす速度、飛行時と / 静止時の手ブレ補正、ダイナ / ミックエリア AF、FTZ の / フォーカスリミッター。
+   3 | AI AF 強化: ON
        ? 拡張 AI 追尾エンジンのマス / タースイッチです。 / オフにすると純正 AF 動作へ / 戻ります。
-   3 | 被写体検出に連動: OFF
+   4 | 被写体検出に連動: OFF
        ? 被写体検出に合わせて追尾シ / ーンを自動切替します。 / 自動/OFF 時は手動設定を使 / い、AF スタイルは固定です。
-   4 | シーン設定: 動物
+   5 | シーン設定: 動物
        ? 追尾シーン（動物・人物・ス / ポーツ・乗り物・カスタム） / を選びます。 / 連動中は変更できません。
-   5 | AF スタイル: 標準
+   6 | AF スタイル: 標準
        ? 追尾の挙動を選びます： / 標準、パナソニック風（粘り / 重視）、ソニー風（即応重視） / 、MIX。 / シーン変更時も維持されます。
-   6 | 一時見失い追尾: OFF
+   7 | 一時見失い追尾: OFF
        ? 被写体が障害物で一時的に隠 / れても追尾を維持します。 / 素早く別対象へ移りたい時は / オフにします。
-   7 | 瞳・部位安定: OFF
+   8 | 瞳・部位安定: OFF
        ? 被写体が動く際の目・頭・体 / ボックス間の細かな跳ねを抑 / え、連写時の歩留まりを高め / ます。
-   8 | Core2 高画質補助: OFF
+   9 | Core2 高画質補助: OFF
        ? Core2 高画質補助（既定：ON / 自動連動）： / ON（自動連動）：静止画は自 / 動・人物、動画は人物に対応 / 人物のみ：静止画+動画 / FACE_C2 拡大と BODYNP / 自動 HD 480：静止画 M1U480 / 高解像度検出 / OFF：純正のみ（動画 VIP 認 / 識は有効）。
-   9 | 詳細設定 >
+  10 | 詳細設定 >
        ? 詳細設定を開きます：背景抜 / け防止、深度 ROI、Wave2 補 / 助、リアルタイム動作回数を / 確認できます。
   OK 0
     -> view 0 row 0 target 0x68c
@@ -1475,73 +1483,80 @@
     -> view 10 row 1 target 0x68c
     first row < Back | now Enable Bird AF Boost (beta): On
   OK 2
-    af master=0 preset=0 pol=0 b1=0 wave2=1
-    -> view 10 row 0 target 0x68c
-    first row < Back | now AI AF Enhancement: On
+    -> view 16 row 0 target 0x68c
+    first row < Back | now VR while perched: Off
   OKx2 2
-    af master=0 preset=0 pol=0 b1=0 wave2=1
-    af master=0 preset=0 pol=0 b1=0 wave2=1
-    -> view 10 row 2 target 0x68c
-    first row < Back | now AI AF Enhancement: On
+    af bird flight=0 vr=0x1 switches=0
+    -> view 16 row 2 target 0x68c
+    first row < Back | now VR while perched: Off
   OK 3
-    af follow=1
+    af master=0 preset=0 pol=0 b1=0 wave2=1
     -> view 10 row 0 target 0x68c
-    first row < Back | now Follow Subject Detection: Off
+    first row < Back | now AI AF Enhancement: On
   OKx2 3
-    af follow=1
-    af follow=1
+    af master=0 preset=0 pol=0 b1=0 wave2=1
+    af master=0 preset=0 pol=0 b1=0 wave2=1
     -> view 10 row 3 target 0x68c
-    first row < Back | now Follow Subject Detection: Off
+    first row < Back | now AI AF Enhancement: On
   OK 4
-    af master=1 preset=1 pol=0x11 b1=0x1 wave2=1
+    af follow=1
     -> view 10 row 0 target 0x68c
-    first row < Back | now Scene Preset: Wildlife
+    first row < Back | now Follow Subject Detection: Off
   OKx2 4
-    af master=1 preset=1 pol=0x11 b1=0x1 wave2=1
-    af master=1 preset=1 pol=0x11 b1=0x1 wave2=1
+    af follow=1
+    af follow=1
     -> view 10 row 4 target 0x68c
-    first row < Back | now Scene Preset: Wildlife
+    first row < Back | now Follow Subject Detection: Off
   OK 5
-    af master=1 preset=0 pol=0 b1=0x40000000 wave2=1
+    af master=1 preset=1 pol=0x11 b1=0x1 wave2=1
     -> view 10 row 0 target 0x68c
-    first row < Back | now AF Style: Standard
+    first row < Back | now Scene Preset: Wildlife
   OKx2 5
-    af master=1 preset=0 pol=0 b1=0x40000000 wave2=1
-    af master=1 preset=0 pol=0 b1=0x40000000 wave2=1
+    af master=1 preset=1 pol=0x11 b1=0x1 wave2=1
+    af master=1 preset=1 pol=0x11 b1=0x1 wave2=1
     -> view 10 row 5 target 0x68c
-    first row < Back | now AF Style: Standard
+    first row < Back | now Scene Preset: Wildlife
   OK 6
-    af master=1 preset=0 pol=0x2 b1=0x8 wave2=1
+    af master=1 preset=0 pol=0 b1=0x40000000 wave2=1
     -> view 10 row 0 target 0x68c
-    first row < Back | now Occlusion Coast: Off
+    first row < Back | now AF Style: Standard
   OKx2 6
-    af master=1 preset=0 pol=0x2 b1=0x8 wave2=1
-    af master=1 preset=0 pol=0x2 b1=0x8 wave2=1
+    af master=1 preset=0 pol=0 b1=0x40000000 wave2=1
+    af master=1 preset=0 pol=0 b1=0x40000000 wave2=1
     -> view 10 row 6 target 0x68c
-    first row < Back | now Occlusion Coast: Off
+    first row < Back | now AF Style: Standard
   OK 7
-    af master=1 preset=0 pol=0x8 b1=0x4 wave2=1
+    af master=1 preset=0 pol=0x2 b1=0x8 wave2=1
     -> view 10 row 0 target 0x68c
-    first row < Back | now Part Stability: Off
+    first row < Back | now Occlusion Coast: Off
   OKx2 7
-    af master=1 preset=0 pol=0x8 b1=0x4 wave2=1
-    af master=1 preset=0 pol=0x8 b1=0x4 wave2=1
+    af master=1 preset=0 pol=0x2 b1=0x8 wave2=1
+    af master=1 preset=0 pol=0x2 b1=0x8 wave2=1
     -> view 10 row 7 target 0x68c
-    first row < Back | now Part Stability: Off
+    first row < Back | now Occlusion Coast: Off
   OK 8
+    af master=1 preset=0 pol=0x8 b1=0x4 wave2=1
+    -> view 10 row 0 target 0x68c
+    first row < Back | now Part Stability: Off
+  OKx2 8
+    af master=1 preset=0 pol=0x8 b1=0x4 wave2=1
+    af master=1 preset=0 pol=0x8 b1=0x4 wave2=1
+    -> view 10 row 8 target 0x68c
+    first row < Back | now Part Stability: Off
+  OK 9
     af c2=1
     -> view 10 row 0 target 0x68c
     first row < Back | now Core 2 HD Sub-NPU: Off
-  OKx2 8
+  OKx2 9
     af c2=1
     af c2=1
-    -> view 10 row 8 target 0x68c
+    -> view 10 row 9 target 0x68c
     first row < Back | now Core 2 HD Sub-NPU: Off
-  OK 9
+  OK 10
     -> view 11 row 0 target 0x68c
     first row < Back | now Advanced AF >
-  OKx2 9
-    -> view 11 row 9 target 0x68c
+  OKx2 10
+    -> view 11 row 10 target 0x68c
     first row < Back | now Advanced AF >
   LEFT
     -> view 0 target 0x68c
@@ -1956,6 +1971,116 @@
     first row < Back | now Shutter Mute: On
   LEFT
     -> view 1 target 0x68c
+== view 16
+[en]
+  status Pure EL1 (A:)
+   0 | < Back
+       ? Return to the previous menu / page.
+   1 | Flight from: 1/1250
+       ? From this shutter speed on a / bird is followed in flight, / slower as one that sits.
+   2 | VR while perched: Off
+       ? Off: as the camera is set. / VR off: a bird that sits gets / none. / A VR switch on the lens rules.
+   3 | VR in flight: Off
+       ? Off: as the camera is set. / VR off: a bird in flight gets / none. / A VR switch on the lens rules.
+   4 | Birds in Dynamic S/M/L: On
+       ? This firmware finds the bird / in Dynamic-area AF, with the / frame in its true size. / Off: stock Nikon AF.
+   5 | FTZ focus limiter: Off
+       ? The focus limiter of the Photo / Shooting Menu works with / lenses on the FTZ too, while / the subject is Birds.
+[zh-CN]
+  status 纯净模式 (A卡)
+   0 | < 返回上一级
+       ? 返回上一级菜单页面。
+   1 | 飞版对焦挡位: 1/1250
+       ? 快门等于或快于所选值时， / 按飞行的鸟对焦；更慢时按 / 静止的鸟对焦。
+   2 | 静版减震: 关
+       ? 关：用相机当前的减震设定。 / 减震关闭：静版挡位不减震。 / 镜头有减震开关时以镜头为 / 准。
+   3 | 飞版减震: 关
+       ? 关：用相机当前的减震设定。 / 减震关闭：飞版挡位不减震。 / 镜头有减震开关时以镜头为 / 准。
+   4 | 解锁多点SML识别: 开启
+       ? 动态区域 AF（S、M、L）由 / 本固件识别鸟类并对焦，框 / 按鸟的实际大小显示。 / 关闭则使用原厂对焦。
+   5 | 解锁FTZ限位器: 关闭
+       ? 主体为鸟类时，FTZ 镜头也 / 可以使用照片拍摄菜单里的 / 对焦限制器。
+[zh-TW]
+  status 純淨模式 (A卡)
+   0 | < 返回上一層
+       ? 返回上一層選單頁面。
+   1 | 飛版對焦檔位: 1/1250
+       ? 快門等於或快於所選值時， / 按飛行的鳥對焦；更慢時按 / 靜止的鳥對焦。
+   2 | 靜版減震: 關
+       ? 關：用相機目前的減震設定。 / 減震關閉：靜版檔位不減震。 / 鏡頭有減震開關時以鏡頭為 / 準。
+   3 | 飛版減震: 關
+       ? 關：用相機目前的減震設定。 / 減震關閉：飛版檔位不減震。 / 鏡頭有減震開關時以鏡頭為 / 準。
+   4 | 解鎖多點SML識別: 開啟
+       ? 動態區域 AF（S、M、L）由 / 本固件識別鳥類並對焦，框 / 按鳥的實際大小顯示。 / 關閉則使用原廠對焦。
+   5 | 解鎖FTZ限位器: 關閉
+       ? 主體為鳥類時，FTZ 鏡頭也 / 可以使用照片拍攝選單裡的 / 對焦限制器。
+[ja]
+  status EL1 (A)
+   0 | < 戻る
+       ? 前のメニュー画面に戻ります。
+   1 | 飛行モードにする速度: 1/1250
+       ? この速度以上では飛ぶ鳥とし / て、遅いときは止まった鳥と / して AF を行います。
+   2 | 静止時の手ブレ補正: OFF
+       ? OFF: カメラの設定のまま。 / 補正しない：止まった鳥では / 補正しません。 / レンズの VR スイッチが優先 / です。
+   3 | 飛行時の手ブレ補正: OFF
+       ? OFF: カメラの設定のまま。 / 補正しない：飛ぶ鳥では補正 / しません。 / レンズの VR スイッチが優先 / です。
+   4 | ダイナミック S/M/L で鳥認識: ON
+       ? ダイナミックエリア AF でも / 鳥を認識し、枠は実際の大き / さで表示します。 / OFF: 標準の AF を使います。
+   5 | FTZ フォーカスリミッター: OFF
+       ? 被写体が鳥のとき、FTZ の / レンズでも静止画撮影メニュ / ーのフォーカスリミッターを / 使えます。
+  OK 0
+    -> view 10 row 0 target 0x68c
+    first row < Back | now < Back
+  OKx2 0
+    -> view 0 row 0 target 0x68c
+    first row Live Photo: On | now Live Photo: On
+  OK 1
+    af bird flight=6 vr=0 switches=0
+    -> view 16 row 0 target 0x68c
+    first row < Back | now Flight from: 1/1250
+  OKx2 1
+    af bird flight=6 vr=0 switches=0
+    af bird flight=6 vr=0 switches=0
+    -> view 16 row 1 target 0x68c
+    first row < Back | now Flight from: 1/1250
+  OK 2
+    af bird flight=0 vr=0x1 switches=0
+    -> view 16 row 0 target 0x68c
+    first row < Back | now VR while perched: Off
+  OKx2 2
+    af bird flight=0 vr=0x1 switches=0
+    af bird flight=0 vr=0x1 switches=0
+    -> view 16 row 2 target 0x68c
+    first row < Back | now VR while perched: Off
+  OK 3
+    af bird flight=0 vr=0x4 switches=0
+    -> view 16 row 0 target 0x68c
+    first row < Back | now VR in flight: Off
+  OKx2 3
+    af bird flight=0 vr=0x4 switches=0
+    af bird flight=0 vr=0x4 switches=0
+    -> view 16 row 3 target 0x68c
+    first row < Back | now VR in flight: Off
+  OK 4
+    af bird flight=0 vr=0 switches=0x1
+    -> view 16 row 0 target 0x68c
+    first row < Back | now Birds in Dynamic S/M/L: On
+  OKx2 4
+    af bird flight=0 vr=0 switches=0x1
+    af bird flight=0 vr=0 switches=0x1
+    -> view 16 row 4 target 0x68c
+    first row < Back | now Birds in Dynamic S/M/L: On
+  OK 5
+    af bird flight=0 vr=0 switches=0x2
+    -> view 16 row 0 target 0x68c
+    first row < Back | now FTZ focus limiter: Off
+  OKx2 5
+    af bird flight=0 vr=0 switches=0x2
+    af bird flight=0 vr=0 switches=0x2
+    -> view 16 row 5 target 0x68c
+    first row < Back | now FTZ focus limiter: Off
+  LEFT
+    -> view 10 target 0x68c
 == view 0 (no card)
 [en]
   status Safe (No Card)

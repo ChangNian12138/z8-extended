@@ -145,6 +145,7 @@ static const double VIEWS[2] = { 1, .7 };
 #define TRIPLES 60
 #define LESS 2.0
 #define YOUNG 2
+#define GAPS 3
 
 #define SWING 1e6
 #define STEADY 5e5

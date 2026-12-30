@@ -31,10 +31,15 @@ static const ExtLabel4 *help_for_row(uint32_t view, uint32_t feature, uint32_t r
         [VIEW_PHOTO_SOURCE] = {H_back,H_shot,H_album},
         [VIEW_AF_OPT] = {H_back,H_enable,H_scene,H_lock,H_coast,H_part,H_depth,H_eye,H_style,H_hits,H_more,H_follow,H_c2hd,H_bird},
         [VIEW_DIAG] = {H_back,H_version,H_save,H_counts,H_status,H_reset},
-        [VIEW_AF_MORE] = {H_back}
+        [VIEW_AF_MORE] = {H_back},
+        [VIEW_BIRD] = {H_back}
     };
     if (view == VIEW_FEATURE)
         return !row ? &help_labels[H_back] : (feature < z8_feature_menus && row <= z8_features[feature].row_count) ? &z8_features[feature].rows[row - 1u].help : &k_help;
+#ifdef Z8_BIRD_AF
+    if (view == VIEW_BIRD && row) return z8_bird_menu_help(row);
+    if (view == VIEW_AF_OPT && af_row(view, row) == 14u) return z8_bird_menu_help(0u);
+#endif
     if (view == VIEW_ROOT && !safe && row >= EXT_ROOT_FEATURES) {
         if (row < EXT_ROOT_DIAG_ROW) return &z8_features[row - EXT_ROOT_FEATURES].root.help;
         row -= z8_feature_menus;

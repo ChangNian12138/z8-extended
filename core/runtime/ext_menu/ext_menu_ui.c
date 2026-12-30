@@ -132,6 +132,7 @@ enum {
     UI_STAY        = 0x68cu
 };
 
+
 /* Rows of modules with a module.json follow the fixed rows of the main list. */
 #define EXT_ROOT_FEATURES    8u
 #define EXT_ROOT_DIAG_ROW    (EXT_ROOT_FEATURES + z8_feature_menus)
@@ -240,7 +241,7 @@ static const ExtLabel4 k_fpd_delcfm  = LABEL4("Tap OK again to Delete!", "再按
  * Both drawing and activation use this table. Zero is Back. */
 static const uint8_t af_main_rows[] = {0,
 #ifdef Z8_BIRD_AF /* the build has modules/bird-af */
-    13,
+    13, 14,
 #endif
     1, 11, 2, 8, 4, 5, 12, 10};
 static const uint8_t af_more_rows[] = {0, 3, 6, 7, 9};
@@ -251,7 +252,11 @@ static uint32_t af_row(uint32_t view, uint32_t row) {
 }
 /* Shown gray and left alone: the scene follows the subject, or birds go their own way. */
 static int af_gray(const ExtSnapshot *s, uint32_t row) {
-    return (row == 2u && s->af_follow_subject) || (s->af_birds && row >= 2u && row <= 8u);
+    return (row == 2u && s->af_follow_subject) || (s->af_birds && row >= 2u && row <= 8u) || (row == 14u && !s->af_bird_on);
+}
+static int row_gray(const ExtSnapshot *s, uint32_t view, uint32_t row) {
+    return view == VIEW_BIRD ? row && !s->af_bird_on :
+           (view == VIEW_AF_OPT || view == VIEW_AF_MORE) && af_gray(s, af_row(view, row));
 }
 static const ExtLabel4 k_af_bird = LABEL4("Enable Bird AF Boost (beta)", "开启鸟类对焦增强（beta）", "開啟鳥類對焦增強（beta）", "鳥 AF 強化を有効化 (beta)");
 static const ExtLabel4 k_af_more = LABEL4("Advanced AF >", "高级设置 >", "進階設定 >", "詳細設定 >");
@@ -359,6 +364,7 @@ static uint32_t view_row_count(uint32_t view, uint32_t feature, const ExtSnapsho
     case VIEW_PHOTO_SOURCE: return 3u;
     case VIEW_AF_OPT:      return sizeof(af_main_rows);
     case VIEW_AF_MORE:     return sizeof(af_more_rows);
+    case VIEW_BIRD:        return Z8_BIRD_ROWS;
     case VIEW_FEATURE:     return (feature < z8_feature_menus) ? (1u + z8_features[feature].row_count) : 1u;
     case VIEW_DIAG:        return 6u;
     default:               return 1u;
@@ -649,7 +655,7 @@ EXT_Z8UI_SEC_ZONE static void ext_z8ui_legacy_meta(const ExtUiCtx *u, const ExtS
     case VIEW_AF_MORE: {
         uint32_t ar = af_row(u->view, lr);
         st = af_gray(s, ar) ? 1u : 0u;
-        if (ar == 10u) k = Z8UI_KIND_LINK;
+        if (ar == 10u || ar == 14u) k = Z8UI_KIND_LINK;
         else if (ar == 9u) k = Z8UI_KIND_INFO;
         else if (ar == 2u || ar == 8u || ar == 12u) k = Z8UI_KIND_CHOICE;
         else {
@@ -665,6 +671,21 @@ EXT_Z8UI_SEC_ZONE static void ext_z8ui_legacy_meta(const ExtUiCtx *u, const ExtS
         }
         break;
     }
+#ifdef Z8_BIRD_AF
+    case VIEW_BIRD:
+        st = row_gray(s, VIEW_BIRD, lr) ? 1u : 0u;
+        if (lr >= 1u && lr <= 3u) k = Z8UI_KIND_CHOICE;
+        else if (lr == 4u) {
+            k = Z8UI_KIND_TOGGLE;
+            ch = !(s->af_bird.switches & Z8_BIRD_DYNAMIC_OFF) ? 1u : 0u;
+        } else if (lr == 5u) {
+            k = Z8UI_KIND_TOGGLE;
+            ch = (s->af_bird.switches & Z8_BIRD_LIMITER_ON) ? 1u : 0u;
+        } else {
+            k = Z8UI_KIND_INFO;
+        }
+        break;
+#endif
     case VIEW_FEATURE:
         if (u->feature < z8_feature_menus && lr >= 1u && (lr - 1u) < z8_features[u->feature].row_count) {
             ext_feature_row_meta(u->feature, &z8_features[u->feature].rows[lr - 1u], 0, &k, &ch);
@@ -715,6 +736,17 @@ EXT_Z8UI_SEC_ZONE static int ext_z8ui_build_model(void *ud, ExtZ8UiPageModel *m)
         tbl->utf16_to_utf8(m->title, sizeof(m->title),
                            pick4(&z8_features[u->feature].root.title, lang));
     }
+#ifdef Z8_BIRD_AF
+    else if (u->view == VIEW_BIRD) {
+        size_t tl = tbl->utf16_to_utf8(m->title, sizeof(m->title),
+                                       pick4(z8_bird_menu_title(0u), lang));
+        while (tl > 0u && m->title[tl - 1u] == ' ') m->title[--tl] = 0;
+        if (tl > 0u && m->title[tl - 1u] == '>') {
+            m->title[--tl] = 0;
+            while (tl > 0u && m->title[tl - 1u] == ' ') m->title[--tl] = 0;
+        }
+    }
+#endif
     tbl->utf16_to_utf8(m->footer_status, sizeof(m->footer_status),
                        pick4(snap->safe_bypass
                                  ? ((snap->bypass_reason == Z8_NF_BYPASS_SAFE_FLAG) ? &k_st_bp_flag : &k_st_bp_card)
@@ -1556,6 +1588,9 @@ static void format_row(const ExtUiCtx *u, const ExtSnapshot *s, uint32_t row, ui
         row = af_row(u->view, row);
         if (row == 10u) wb_cat_w(b, pick4(&k_af_more, lang));
         else if (row == 0u) wb_cat_w(b, pick4(&k_back_up, lang));
+#ifdef Z8_BIRD_AF
+        else if (row == 14u) wb_cat_w(b, pick4(z8_bird_menu_title(0u), lang));
+#endif
         else if (row == 13u) wb_kv_lbl(b, &k_af_bird, s->af_bird_on ? &k_on : &k_off, lang);
         else if (row == 11u) wb_kv_lbl(b, &k_af_follow, s->af_follow_subject ? &k_on : &k_off, lang);
         else if (row == 1u) wb_kv_lbl(b, &k_af_master, s->af_master_on ? &k_on : &k_off, lang);
@@ -1589,6 +1624,13 @@ static void format_row(const ExtUiCtx *u, const ExtSnapshot *s, uint32_t row, ui
             if (s->af_cfg_override) wb_cat_a(b, " CFG");
         }
         break;
+
+#ifdef Z8_BIRD_AF
+    case VIEW_BIRD:
+        if (row == 0u) wb_cat_w(b, pick4(&k_back_up, lang));
+        else wb_kv_lbl(b, z8_bird_menu_title(row), z8_bird_menu_value(&s->af_bird, row), lang);
+        break;
+#endif
 
     case VIEW_FEATURE:
         if (row == 0u) wb_cat_w(b, pick4(&k_back_up, lang));
@@ -1773,7 +1815,7 @@ static void render_view(ExtUiCtx *u, uint8_t *page, int relayout, int restore_ro
             const Z8UiRow *r = page_row(u, u->view, i);
             uint32_t lr = i + ext_z8ui_legacy_offset(u, u->view);
             ROM_ITEM_GRAY(page, EXT_ROW_BASE_ITEM + i, r ? z8ui_state(r, &snap) == Z8UI_GREY :
-                          (u->view == VIEW_AF_OPT || u->view == VIEW_AF_MORE) && af_gray(&snap, af_row(u->view, lr)));
+                          row_gray(&snap, u->view, lr));
         }
         /* Focus after binding the actual text, including the native row cursor. */
         if ((u->view == VIEW_FACE_LIST || u->view == VIEW_PHOTO_SOURCE) && relayout && cnt > 1u) {
@@ -1942,6 +1984,7 @@ void ext_menu_timer(void) {
     render_view(u, u->page, first_post_entry, 0);
 }
 
+__attribute__((section(".z8ui.ext_menu"), noinline))
 static void leave_subview(ExtUiCtx *u) {
 #if EXT_USE_Z8UI
     if (u->z8ui_active) {
@@ -1966,7 +2009,7 @@ static void leave_subview(ExtUiCtx *u) {
         render_view(u, u->page, 1, 0);
         return;
     }
-    if (u->view == VIEW_AF_MORE) {
+    if (u->view == VIEW_AF_MORE || u->view == VIEW_BIRD) {
         u->view = VIEW_AF_OPT;
         render_view(u, u->page, 1, 0);
         return;
@@ -2369,10 +2412,10 @@ int ext_menu_activate(void *action_arg) {
 
     case VIEW_AF_OPT:
     case VIEW_AF_MORE:
+        if (row_gray(&s, u->view, row)) return 0;
         row = af_row(u->view, row);
-        if (af_gray(&s, row)) return 0;
-        if (row == 10u) {
-            open_view(u, VIEW_AF_MORE);
+        if (row == 10u || row == 14u) {
+            open_view(u, row == 14u ? VIEW_BIRD : VIEW_AF_MORE);
             return 0;
         }
         if (row == 11u) {
@@ -2428,6 +2471,16 @@ int ext_menu_activate(void *action_arg) {
             ext_cfg_apply_af_c2(next == Z8_AF_C2_RETIRED ? Z8_AF_C2_PEOPLE : next);
         }
         break;
+
+#ifdef Z8_BIRD_AF
+    case VIEW_BIRD: {
+        struct z8_bird_options o = s.af_bird;
+        if (row_gray(&s, VIEW_BIRD, row)) return 0;
+        z8_bird_menu_press(&o, row);
+        ext_cfg_bird_options(&o);
+        break;
+    }
+#endif
 
     case VIEW_FEATURE:
         if (u->feature < z8_feature_menus && (row - 1u) < z8_features[u->feature].row_count) {

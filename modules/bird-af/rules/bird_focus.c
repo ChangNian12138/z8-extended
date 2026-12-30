@@ -692,8 +692,60 @@ struct bird_read bird_read_point(struct bird_focus *f, double ms, struct bird_po
     (void)aside(cell_at(now, i), mid(now->aim), &right, &down);
     beside = mag(right) > CELL_WIDE / 2 || mag(down) > FLAT / 2;
     if (!has_read(now, i))
-        return (struct bird_read){ beside ? BIRD_INVALID : v, rough, beside ? BIRD_BLANK_BESIDE : 0, shaken(f->noise * f->noise), 0 };
-    return (struct bird_read){ beside ? BIRD_INVALID : now->at.d[i], now->at.rank[i], beside ? BIRD_BESIDE : 0, shaken(f->noise * f->noise * now->errs[i] / f->said), 0 };
+        return (struct bird_read){ beside ? BIRD_INVALID : v, rough, beside ? BIRD_BLANK_BESIDE : 0, shaken(f->noise * f->noise), 0, 0 };
+    return (struct bird_read){ beside ? BIRD_INVALID : now->at.d[i], now->at.rank[i], beside ? BIRD_BESIDE : 0, shaken(f->noise * f->noise * now->errs[i] / f->said), 0, 0 };
+}
+
+static int backed(const struct bird_map *m, int i, double most)
+{
+    const int x = i % CELLS_X, next[4] = { x ? i - 1 : -1, x < CELLS_X - 1 ? i + 1 : -1, i - CELLS_X, i + CELLS_X };
+
+    for (int k = 0; k < 4; k++)
+        if (next[k] >= 0 && next[k] < CELLS && has_read(m, next[k]) && mag((m->at.d[i] - m->at.d[next[k]]) / 256.) <= most)
+            return 1;
+    return 0;
+}
+
+struct bird_read bird_read_area(struct bird_focus *f, double ms, struct bird_point at, struct bird_point cells)
+{
+    struct bird_read r = bird_read_point(f, ms, at, BIRD_INVALID, 0);
+    const struct bird_map *now = f->last;
+    const int own = r.d != BIRD_INVALID;
+    const double about = f->is.x + f->is.v * (ms - f->t) / 1000, gate = SIGMAS * root(f->is.xx + r.spread * r.spread), off = (own ? r.d / 256. : f->other.x) - about;
+    const int holds = ms - f->centred < f->as.wait && (f->as.sure || off > 0);
+    const int gap = f->gaps > 0, asks = f->started && (holds || !(own || (f->doubts && (gap || r.passed))));
+    double sum = 0, all = 0, near = 1e30, right, down;
+    int first = -1;
+
+    r.centre = own;
+    if (own)
+        f->gaps = f->started && mag(off) > gate ? GAPS : 0;
+    else if (gap && !r.passed)
+        f->gaps--;
+    if (own && f->started && mag(off) <= GATE / SIGMAS * gate)
+        return r;
+    for (int i = 0; i < CELLS; i++) {
+        const double far = aside(cell_at(now, i), mid(now->aim), &right, &down), x = now->at.d[i] / 256.;
+
+        if (!has_read(now, i) || mag(right) > cells.x / 2 * CELL_WIDE || mag(down) > cells.y / 2 * CELL_HIGH)
+            continue;
+        if (asks && mag(x - about) <= gate) {
+            const double t = CELL_WIDE * CELL_WIDE / (CELL_WIDE * CELL_WIDE + far);
+
+            sum += t * x;
+            all += t;
+        }
+        if (far < near && backed(now, i, KEEP * 1.4142135623730951 * f->noise)) {
+            near = far;
+            first = i;
+        }
+    }
+    if (all > 0)
+        return (struct bird_read){ .d = (int)(sum / all * 256), .rough = 1, .centre = !own && !r.passed && f->centred > 0 && !gap, .spread = r.spread, .blind = r.blind };
+    if (!own && first >= 0 && !r.passed && !(gap && f->doubts))
+        r.d = now->at.d[first];
+    r.rough |= !own;
+    return r;
 }
 
 struct bird_read bird_read_none(const struct bird_focus *f) { return (struct bird_read){ .d = BIRD_INVALID, .spread = f->read.spread }; }
@@ -702,7 +754,7 @@ struct bird_read bird_read_stock(struct bird_focus *f, int v, int rough)
 {
     hears(f, BIRD_INVALID);
     f->of = 0;
-    return (struct bird_read){ v, rough, 0, f->triples[rough] ? TREMOR : f->noise, 0 };
+    return (struct bird_read){ v, rough, 0, f->triples[rough] ? TREMOR : f->noise, 0, 0 };
 }
 
 static void scatters(struct bird_focus *f, double ms, double d)
@@ -829,6 +881,7 @@ static void starts(struct bird_focus *f, struct bird_way w)
     }
     f->is = blend(f->way, f->likely);
     f->flies = moves_itself(&f->is);
+    f->centred = f->gaps = 0;
 }
 
 void bird_follow_from(struct bird_focus *f, double ms, double at, double errs)
@@ -995,7 +1048,7 @@ static int jumped(struct bird_focus *f, double ms, double d, double n, double mo
     casts_doubt(f, ms, d, n);
     bird = f->itself || (moves_itself(o) && ms - f->flew < f->as.wait);
     wait = !bird && (f->as.sure || (o->x > f->is.x && !f->as.looked)) ? f->as.wait : 0;
-    return f->luck < BY_CHANCE && o->x <= most && ms - f->since >= wait ? bird ? 1 : -1 : 0;
+    return f->luck < BY_CHANCE && o->x <= most && ms - (f->read.centre && f->centred > 0 ? f->centred : f->since) >= wait ? bird ? 1 : -1 : 0;
 }
 
 static void starts_over(struct bird_focus *f, double d, double errs)
@@ -1053,6 +1106,7 @@ int bird_follow(struct bird_focus *f, double ms, double sent, const struct bird_
         f->off += f->pace * (d - f->is.x - f->off);
         opens(f, max2(f->off * f->off - square(SIGMAS) / 2 * chance(f), 0));
         weighs(f, d, n);
+        f->centred = read->centre ? ms : f->centred;
         f->doubts = 0;
         meets(f, ms);
         if (returns(f, f->is.x, ms) || flies_off(f))

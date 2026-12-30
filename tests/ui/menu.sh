@@ -31,7 +31,7 @@ for dir in tests/ui core/ui core/include core/display/include core/layer0 core/r
   modules/face-priority/integration modules/face-priority/reid_engine modules/face-priority/ui; do
   FLAGS+=("-I$ROOT/$dir")
 done
-SOURCES=("$ROOT/core/ui/z8_ui.c")
+SOURCES=("$ROOT/core/ui/z8_ui.c" "$ROOT/modules/bird-af/bird_menu.c")
 while IFS= read -r file; do SOURCES+=("$ROOT/$file"); done \
   < <(sed -n 's/^Z8UI_PAGE(.*"\([^"]*\)")$/\1/p' "$ROOT/core/ui/pages.def" | sort -u)
 

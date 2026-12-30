@@ -458,7 +458,11 @@ def menu_text_sources(ui_c: Path = DEFAULT_UI_C) -> str:
     root = HERE.parents[2]
     pages = (root / "core/ui/pages.def").read_text(encoding="utf-8")
     listed = dict.fromkeys(re.findall(r'^Z8UI_PAGE\(.*"([^"]+)"\)$', pages, re.M))
-    files = [ui_c, root / "core/ui/z8_ui.c", *(root / f for f in listed), ui_c.with_name("ext_help.inc")]
+    bird_menu = root / "modules/bird-af/bird_menu.c"
+    files = [ui_c, root / "core/ui/z8_ui.c", *(root / f for f in listed)]
+    if bird_menu.is_file():
+        files.append(bird_menu)
+    files.append(ui_c.with_name("ext_help.inc"))
     source = "\n".join(f.read_text(encoding="utf-8") for f in files)
     return re.sub(r"\b(?:Z8UI_)?HELP\(\w+,\s*", "LABEL4(", source)
 

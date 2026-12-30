@@ -483,13 +483,6 @@ static BH_NOINLINE void bh_civac(void *addr, uint32_t bytes) {
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
-static uint32_t bh_read_subj_mode(void) {
-    uint32_t pv = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_VIDEO_SW_VA;
-    uintptr_t va = (pv != 0u) ? (uintptr_t)Z8_DRAM_VIDEO_SUBJ_DETECT_VA
-                              : (uintptr_t)Z8_DRAM_PHOTO_SUBJ_DETECT_VA;
-    return *(const volatile uint32_t *)va & 0x0Fu;
-}
-
 volatile z8_bhaf_state_t *z8_c2_hd_state(void) {
     if (*(const volatile uint32_t *)(uintptr_t)UINT64_C(0x0A1171B050) != 0u) {
         return (volatile z8_bhaf_state_t *)0;
@@ -915,7 +908,7 @@ int z8_bhaf_people_serial_active(void) {
     if ((st->ctrl_flags & (Z8_BHAF_CTRL_ARMED | Z8_BHAF_CTRL_PEOPLE_BENCH)) !=
         (Z8_BHAF_CTRL_ARMED | Z8_BHAF_CTRL_PEOPLE_BENCH)) return 0;
     uint32_t pv   = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_VIDEO_SW_VA;
-    uint32_t subj = bh_read_subj_mode();
+    uint32_t subj = z8_subject_in_effect();
     return ((pv == 0u || pv == 1u) && subj == Z8_C2_SUBJ_PEOPLE) ? 1 : 0;
 }
 
@@ -957,7 +950,7 @@ int z8_bhaf_people_slot36_exec_crop(
     *out_coarse_i16 = (const int16_t *)0;
 
     uint32_t pv   = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_VIDEO_SW_VA;
-    uint32_t subj = bh_read_subj_mode();
+    uint32_t subj = z8_subject_in_effect();
     st->last_subj_mode = subj;
     if ((pv != 0u && pv != 1u) || subj != Z8_C2_SUBJ_PEOPLE) {
         st->active = 0u;

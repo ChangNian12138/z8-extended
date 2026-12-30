@@ -1448,10 +1448,9 @@ static int af_bird_on(const ExtCfgCtx *ctx) {
     return !ctx || ctx->af_cfg.bird_af != EXT_AFOPT_BIRD_OFF;
 }
 
-/* The subject is Birds and modules/bird-af leads: scene, style and stability do not apply. */
-static int af_birds(const ExtCfgCtx *ctx, uint32_t mode) {
-    int is_photo = (*(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_VIDEO_SW_VA == 0u);
-    return is_photo && mode == 5u && af_bird_on(ctx) && z8_bird_af_on();
+/* The subject in effect is Birds and modules/bird-af leads: scene, style and stability do not apply. */
+static int af_birds(const ExtCfgCtx *ctx) {
+    return af_bird_on(ctx) && z8_bird_af_on();
 }
 
 /* Worker only. Preserve the card profile and both crop settings before a
@@ -1477,6 +1476,7 @@ static void af_load_card(ExtCfgCtx *ctx, char drv) {
 
 static void af_update(ExtCfgCtx *ctx) {
     z8_bird_af_set(af_bird_on(ctx));
+    z8_bird_af_options(&ctx->af_cfg.bird);
     uint64_t req = __atomic_load_n(&ctx->af_request, __ATOMIC_ACQUIRE);
     if (!req) return;
     uint32_t mode = af_mode();
@@ -1485,7 +1485,7 @@ static void af_update(ExtCfgCtx *ctx) {
                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
         req = (uint32_t)req;
     }
-    uint32_t v = af_resolve(req, mode) | (af_birds(ctx, mode) ? AF_REST : 0u);
+    uint32_t v = af_resolve(req, z8_subject_in_effect()) | (af_birds(ctx) ? AF_REST : 0u);
     if (v == ctx->af_applied) return;
     if (af_scene(v) == Z8_AF_PRESET_CUSTOM && z8_ai_ui_state()->af_cfg_override_active) {
         volatile Z8AfB1State *b = (volatile Z8AfB1State *)(uintptr_t)Z8_AF_B1_STATE_VA;
@@ -2324,6 +2324,7 @@ void v71nf_ext_cfg_worker_step(void) {
      * True Quiesce ROM 0x42310000 rollback always completes cleanly! */
     z8_allinone_worker_step();
 
+    z8_bird_af_tick();
     if (z8_nf_is_safe_bypass()) return;
 
     uint32_t saved = z8_features_save();
@@ -2508,7 +2509,8 @@ void ext_cfg_snapshot(ExtSnapshot *out) {
 
     ExtCfgCtx *af = cfg_ctx_get(0);
     out->af_bird_on = af_bird_on(af);
-    out->af_birds = af_birds(af, af_mode());
+    out->af_birds = af_birds(af);
+    ext_cfg_bird_get(&out->af_bird);
     uint64_t request = af ? __atomic_load_n(&af->af_request, __ATOMIC_ACQUIRE) : 0;
     if (request) {
         uint32_t v = af_resolve(request, af_mode());
@@ -2847,6 +2849,20 @@ void ext_cfg_bird_af(uint32_t on) {
     if (!ctx) return;
     ctx->af_cfg.bird_af = on ? 0u : EXT_AFOPT_BIRD_OFF;
     z8_bird_af_set(on != 0u);
+    ext_cfg_request_action(Z8_NF_SAVE_AFOPT);
+}
+
+void ext_cfg_bird_get(struct z8_bird_options *o) {
+    const ExtCfgCtx *ctx = cfg_ctx_get(0);
+    if (ctx) *o = ctx->af_cfg.bird;
+    else *o = (struct z8_bird_options){0};
+}
+
+void ext_cfg_bird_options(const struct z8_bird_options *o) {
+    ExtCfgCtx *ctx = cfg_ctx_get(0);
+    if (!ctx) return;
+    ctx->af_cfg.bird = *o;
+    z8_bird_af_options(o);
     ext_cfg_request_action(Z8_NF_SAVE_AFOPT);
 }
 

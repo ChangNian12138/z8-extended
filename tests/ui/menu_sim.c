@@ -116,6 +116,10 @@ void ext_cfg_apply_face_auto_learn(uint32_t v) { printf("    face learn=%u\n", v
 void ext_cfg_apply_face_gal_op(uint32_t op, uint32_t slot) { printf("    face gallery op=%u slot=%u\n", op, slot); }
 void ext_cfg_follow_subject(uint32_t v) { printf("    af follow=%u\n", v); }
 void ext_cfg_bird_af(uint32_t v) { printf("    af bird=%u\n", v); }
+void ext_cfg_bird_get(struct z8_bird_options *o) { *o = g_snap.af_bird; }
+void ext_cfg_bird_options(const struct z8_bird_options *o) {
+    printf("    af bird flight=%u vr=%#x switches=%#x\n", o->flight, o->vr, o->switches);
+}
 void ext_cfg_apply_af_opt(uint32_t m, uint32_t p, uint32_t f, uint32_t b, uint32_t w) {
     printf("    af master=%u preset=%u pol=%#x b1=%#x wave2=%u\n", m, p, f, b, w);
 }

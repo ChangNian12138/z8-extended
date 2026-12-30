@@ -140,6 +140,7 @@ The code of `modules/bird-af` carries no comments. Here is what each constant me
 | `UNSURE` | `.5` | Of the error of the place, for which it stays as well, as far as the bird sits: the lens does not follow scatter, and does not wait on a bird that has left. |
 
 - `BIRD_TUNE_H`: The settings of the bird recognition and focus. They belong together: one is right only beside the others. Those that belong to the networks come with them: struct bird_net in bird.h.
+| `GAPS` | `3` | In the dynamic area, so many empty readings of the point after one of another distance are gaps in that other thing. |
 | `LESS` | `2.0` | Times the scatter of a reading of the first class: where one of the second begins, until its own has been measured. |
 | `YOUNG` | `2` | How many first readings of a thing can be taken back by the one after them. Of three readings two that agree are the majority; more would let a bird that leaps start over for ever. |
 | `EACH_MOST` | `200.0` | Ms: a longer pause is none between two readings. |
@@ -262,7 +263,7 @@ One solution over the last sixteen observations (`BIRD_SEEN`), as a Gaussian pro
 - `bird_blur`: how far out of focus the examiner sees the held bird, lengths of it.
 - `bird_next`: where the cells of the next reading go.
 - `bird_read`: the distance of the bird where the frame stands: at the middle of `aim`, its part `by`.
-- `bird_read_point`: the distance under a single point without a bird.
+- `bird_read_point`: the distance under a single point without a bird. `bird_read_area`: that under the points of dynamic-area AF.
 - `bird_follow_start`: the next reading starts anew.
 - `bird_read_stock`: the distance of the original, where the module reads no cells.
 - `bird_lens`: f-number, magnification and step of the lens, and how far from its place for infinity the bird is in focus (`extends`, um): what counts as sharp, how deep a bird can be, how close the lens can stand, and how a way at one speed bends.
@@ -422,6 +423,8 @@ One solution over the last sixteen observations (`BIRD_SEEN`), as a Gaussian pro
 - `finds_to`: How far off the lens the phase cells find a thing, um: half the width of a cell in px of blur, at the f-number in use. A point blurred to `b` px lies whole in its cell at 1 - `b` / `CELL_W` of all places; on the way through the focus that makes as many readings as if every one up to half a cell came.
 - `bird_read`: What one reading says: `d`, the distance; `rough`, it is of the second class; `passed`, it did not look at the place in question; `spread`, how far it scatters; `blind`, what the shape of the bird leaves open.
 - `bird_read_point`: The cell under a point. One that lies beside it never gives the distance, in a search neither: what stands there is not what the photographer points at.
+- `bird_read_area`: The dynamic area: the cell under the point; where it says nothing the mean of those around it that agree with the distance so far; where there is none so far the nearest one that a neighbour backs (`backed`). When the point reads another distance, the others that still read the old one speak in its place for the time set in a3 from when the cell under the point last agreed with it (`centred`), and after that the point alone. So a bird that the point slips off for a moment is held, a bird that the point comes onto gets the focus, and leaves behind a small bird, which the point never read, hold nothing. A point that reads nothing has no other opinion: while the others have the bird, that time begins anew, so a twig that swings through the point waits for all of it. Only the first three empty readings (`GAPS`) after one of another distance are gaps in that other thing: they renew nothing, and once the time is over the others are silent in them, so a small bird that is read only now and then before a hedge gets the focus. Before the first focus only a distance behind the held one waits; a nearer one is taken as in `jumped`.
+- `centred`: when the cell under the point last agreed with the distance, ms; `gaps`: the empty readings that still count as gaps; `centre` of a reading: the cell under the point agrees, or it says nothing while the others have the bird.
 - `bird_errs`: The scatter of a reading, by what it says itself and by what readings of its class have shown.
 
 ## Search
@@ -495,7 +498,7 @@ The phase cells tell the distance of what stands out most, and that is not alway
 
 | Name | Value | Meaning and source |
 | :--- | :--- | :--- |
-| `BIRD_SUBJECT` | `5u` | The subject setting. |
+| `BIRD_SUBJECT` | `5u` | Birds, as the subject setting counts. `bird_is_subject` compares it with the subject in effect, `z8_subject_in_effect`. |
 | `BIRD_NONE_MS` | `500u` | A worker silent for so long has stopped: the stock firmware goes on. |
 | `BIRD_ANCHOR_VA` | `UINT64_C(0x0A1171D380)` | 16 B (0xD380..0xD38F), boot-zeroed DRAM. |
 | `BIRD_ANCHOR_MAGIC` | `UINT32_C(0x31464142)` | 'BAF1'. |
@@ -512,7 +515,7 @@ What the tasks of the camera tell each other about birds, and where the module k
 | Focus, `bird_lens.c` | `from_lens` | worker |
 
 - `struct bird_frame`: Width and height of the picture that recognition works on: 384 x 256 px in the image areas FX and DX, 384 x 216 in 16:9, 256 x 256 in 1:1, 384 x 144 and 384 x 160 in the wide formats of NFP. All of them are cut from the middle of one field of 384 x 256 at the same scale. The rules, the networks and all records count in px of that field (`FIELD_W`, `FIELD_H`), so nothing in them depends on the image area; the hooks and the packet take off `bird_left` and `bird_top`, the focus changes over to the phase cells (`on_cells`). A frame outside 64 px to the field is not one (`bird_frame_fits`): birds are left to the stock firmware.
-- `bird_of_now`: The target counts only while the camera asks for the same AF area and the same frame, and never in single-point AF. So the last bird of another area or format reaches neither the display nor the focus. A request that is just being written says nothing yet, and the bird stays.
+- `bird_of_now`: The target counts only while the camera asks for the same AF area and the same frame, and never in single-point AF. So the last bird of another area or format reaches neither the display nor the focus. A request that is just being written says nothing yet, and the bird stays. `bird_photo_area` is the area in effect, so a button that calls up a wide area out of single-point AF brings the module with it, and one that calls up single-point AF sends it away.
 - `bird_fits`: Middle and size of a part inside the frame, at least 1 px.
 - `struct bird_perf`: What the worker counts for `z8_nf_probe.py`, in ticks of the clock: turns, the part that copies the picture, the search for the patch, the rules, and readings of the focus. It lies first in the memory of the module, at the offsets that the probe reads.
 - `bird_look_hit`: middle and size, px of 384 x 256.
@@ -585,7 +588,7 @@ There is one kind of turn. It takes what has come (a picture, a look of the find
 - `begins`: Both networks are in place, and the examiner's task runs. `net_ready` says so after every wake.
 - `takes_area`: The AF area; another one starts anew (`start`).
 - `next_picture`: Whether this picture has had a turn yet.
-- `fast`: Whether the shutter time that the camera is about to use is 1/1250 s or shorter (`BIRD_FLIGHT_TV`, thirds of a stop included). Never with Time or Bulb (`open_by_hand`): the time that is set there counts for nothing.
+- `cells_of`: The size of an area in cells. That of dynamic-area AF is what its points enclose on the display, five cells beside the centre and four above and below it at L (`0x40386C30`).
 - `clocks`, `presses`, `moves`, `hears_both`, `ask_finder`, `asks`: The steps of a turn: the time and the picture; AF-ON, where a proven bird that is seen stays, whoever lets go or presses again; where the bird has gone since the last picture; what both networks say, without a bird the examiner first, for it has seen the candidates of the look before; the next look of either.
 - `hits_of`: The hits of the finder as the rules want them.
 - `hear`: What a network says about its last look. The bird goes back to where it was in that picture, is judged there, and goes the same way forward again. 1: the look shows the held bird.
@@ -739,9 +742,9 @@ There is one kind of turn. It takes what has come (a picture, a look of the find
 - `begins`: A new press starts anew. `back`: the press is on the bird that the focus had a moment ago, on a lens that tells its ends: the lens goes to where that was, and the filter goes on from there, so one stray reading does not take the lens elsewhere. `rest`: the bird has just been lost, and the focus waits. Both hold for as long as a3 says, and only for a bird whose distance is known.
 - `zooms`: The zoom turns while AF is held: the bird, its distance and its speed stay, taken over to the new focal length. The lens tells infinity only up to the way it can go beyond, so the distance is as unsure as the zoom has moved it, and the next reading decides.
 - `gone_since`: How far the bird has gone since `ms`: the distances that come in now were read some pictures ago.
-- `reads`: The distance that counts: of the bird, of the point, or that of the stock firmware.
+- `reads`: The distance that counts: of the bird, of the point, of the dynamic area, or that of the stock firmware.
 - `meets`: The bird, the candidate or the place is another one than with the last reading: the filter, and what was right, start anew before that reading counts.
-- `expects`: The nearest and the farthest place that the bird can have reached since a reading last fitted it, and how it is followed (`struct bird_manner`): a3 in the table of the module (`WAITS`).
+- `expects`: The nearest and the farthest place that the bird can have reached since a reading last fitted it, and how it is followed (`struct bird_manner`): a3 in the table of the module for a bird, in the table of the camera for a dynamic area.
 - `searches`: What a miss means for the search. While it searches a reading counts only when others agree. `blind`: nothing was read where the lens should be able to read it, so it is somewhere else. A point whose next strip reads nothing either stays blind; one that is on its way back to the bird does not search. `unread`: no reading yet since the press.
 - `follows`: The filter, or the search in its place. `came`: when the lens got to the distance of the bird; `known`: a look since then has shown it sharp there (`clear` of the target), and nothing has changed the distance; `had`: the last reading of it, or the last look that shows it sharp where the lens stands. A look alone does not say that a large bird is no farther: a heron 5 m behind the reeds is blurred by a fortieth of its length.
 - `judges`: In focus or not; `there`: the lens has reached the thing; `kept`: it was sharp in this press, and another distance waits by a3 before it takes the lens, from a candidate too.
@@ -757,9 +760,12 @@ There is one kind of turn. It takes what has come (a picture, a look of the find
 - `sees`: A new look: where the lens stood when its picture was taken, from the ring of the lens, how far from there the bird can be by what it says of the blur (`within`), and `whole`, the defocus that blurs the bird by its own length.
 - `allows`: Where the bird can be, for the cells: within `within` of the place of the last look and as far beyond as it can have flown since, and for a bird that stays also by its other looks. A distance outside is given up for the place where the bird looked sharpest. A search ends once the looks leave no more than the cells can read from one place, and goes back to that place when it finds nothing. For a marked thing that stays there is no look; there only layers count that hang together with its last distance (`bird_keeps` in `rules/bird_focus.c`), until a3 has run out: what else lies in the area three times the mark is not it.
 - `waits`: Below the shutter time of flight the lens waits by a3 at the distance of the bird before it searches.
-- `limits_of`: The ends of the way of the lens, steps, with what the limiter leaves of it: as 0x40E0F0D8 cuts the order of the stock focus.
+- `limits_of`: The ends of the way of the lens, steps, with what the limiter leaves of it: as 0x40E0F0D8 cuts the order for a Z lens, by `limits_by_metres` for one on the FTZ.
+- `limits_by_metres`: Where the lens stands at the limits in metres, for a lens on the FTZ. Such a lens reports its distance in coarse codes and its place with a zero that drifts between two presses, so the place of a limit is found anew for each press: a reading gives it with the error of its code, the edge between two codes (`crossed`), at the mean of their dioptres, with half the way moved in between, and the edge with the smallest error stays. A limit far from the reading has in addition the error of the scale, its way times the magnification at the limit. The lens may go so far beyond the place as it may be wrong: never short of the limit that was set. With a bird beyond it the lens of the recording went 2.5 % past a near limit of 23.7 m and 3.4 % past a far one of 11.9 m.
+- `METRES_OLD` 8 ms: the age of the distance in the state of the camera, by the steps at which its codes change in a recording of the AF-S 500 f/5.6E PF. `METRES_READ` 1.0292: half a code, codes standing 2^(1/12) apart. `METRES_MOST` 76 m: the last code, which means everything beyond too.
+- `struct bird_limit`: a limit of this press: the distance that was set, the error, the place, and whether an edge gave it.
 - `moves` holds the place at which the order arrives, its speed included, inside these ends; an order beyond them becomes the end itself, without a speed.
-- `lock_on`: a3 as it is set.
+- `lock_on`, `stock_waits`: a3 as it is set, and what the camera waits at that step.
 - `on_cells`: The box as it lies on the 29 x 17 cells of the full sensor: the rules know those, and a smaller part of the sensor has its own. The table of the camera gives the places of the cells in units of the frame, so `cell` and `width` take the frame along.
 - `leads`: Our order for the one call of the stock routine 0x40E0F660, which takes one when the byte at `ORDER` is set.
 - `goes_out`: What the stock routine made of the order. It keeps the lens where AF-S has locked it, where the hand turns the ring and where the camera is in manual focus; then the order is not ours, and its answer is not timed.
@@ -768,6 +774,7 @@ There is one kind of turn. It takes what has come (a picture, a look of the find
 - `call_focused`: In focus or not, in place of the answer of 0x40E11A50, which asks only whether the lens stands where the reading is.
 - `z8_bird_lens_place`: The place of an order, in steps x 256, as a whole step. The original cuts it towards zero, half a step short on the mean; while the module leads the nearest step counts, with the part of a step that its goal has. In place of the call at `0x40E0F8F4`.
 - `z8_bird_lens_leads`, `z8_bird_lens_kind` (`bird_lens_kind.S`, `0x40E0F05C`): While the module leads, a lens on the FTZ that is ahead of its goal is slowed as a Z lens is. The original stops it.
+- `z8_bird_by_metres` (`0x41083284`, `0x410835D4`), `z8_bird_ends` (`0x40DBF7EC`, `0x40DC042C`), `z8_bird_stands` (`0x40DC01A0`, `0x40DC05D0`): What the stock limiter page asks about the lens: steps for a distance and back, both ends, and where the lens stands. While the limiter is ours (`limits` of the anchor) the answers are in millionths of a dioptre (`PER_DIOPTRE`), 0 at infinity, without an end. The page leaves out every distance beyond the ends, and the stock routine for them (`0x40DF11F4`) knows Z lenses only: for a lens on the FTZ it says 0 for both, so the page began wherever the count of the lens had its 0. The steps are kept with the limits; the focus goes by the distances.
 
 ## Places in the stock firmware
 
@@ -799,8 +806,41 @@ Calls of the stock firmware go through the module, each at the one place where i
 
 `modules/bird-af/bird_packet.c`
 
+- `z8_bird_af_shown`: the target holds a bird that is in sight, for the report from dynamic-area AF.
 - `z8_bird_af_packet`: The stock firmware makes its own subject out of the parts that bird_hits hands it, some looks late. Here it gets the places of now.
 - `at`: an animal has its body where people have the head.
+
+## The settings of the module
+
+`modules/bird-af/bird_options.c`, `modules/bird-af/bird_areas.S`, `modules/bird-af/bird_menu.c`
+
+`struct z8_bird_options` (`core/include/z8_bird_af.h`) lies in `AFOPT0/1.CFG`; `ext_cfg.c` loads and saves it and hands every change to `z8_bird_af_options`. The copy in the anchor is what the module goes by. `z8_bird_af_tick` puts it into effect, on the worker of CPU 2.
+
+| Name | Value | Meaning and source |
+| :--- | :--- | :--- |
+| `VR_MODE` | `0x0700067B` | The VR mode of the camera for photos: 0 off, 1 Normal, 2 Sport. |
+| `VR_STAYS` | `300` | Ms without a photo and with the same tier before the VR mode changes. A dial that is turned across the limit, a button let go between two bursts and a metering that wavers there take their time from the hand and the light, not from lens or aperture. |
+| `F_LENS` | `0xFFFF` | The number of a lens on the FTZ that tells none. No lens has it. |
+| `FTZ` | `3` | The kind of mount at `LENS_MOUNT` for a lens on the FTZ. |
+| `STYLE_TRUE_SIZE` | `0x11` | The style with which the display draws a frame in the size that it is given. |
+
+- `bird_flight_speed`: Whether the shutter time that the camera is about to use has reached the one that the photographer has chosen, thirds of a stop from 1/500 s, or always, or never. Never with Time or Bulb (`open_by_hand`): the time that is set there counts for nothing. No other place holds a limit.
+- `obey_areas`: Whether the camera recognizes subjects in dynamic-area AF. It works that out once, from the settings, and keeps the answer until one of them changes; so it hears of every change of ours as of one of the subject setting. `dynamic` in the anchor: the bit of the area while the module leads and its switch is on, else 0, and then every place in `bird_areas.S` gives the stock result.
+- `z8_bird_areas_…`: One for each list of areas with a kind of subject, named by its place; the list is a word with a bit for each area, and gets that of dynamic-area AF.
+- `z8_bird_report_dynamic` (jump table at `0xA029EB920`): the focus task reports the bird from dynamic-area AF as from the areas with a subject.
+- `z8_bird_shown_dynamic`, `z8_bird_frame_dynamic`, `z8_bird_frame_size` (`0x40F2CB34`, `0x40380470`, `0x40387848`): The live view shows the points and the frame of the bird together, and the frame has the size of what is recognized.
+- `limits`, `z8_bird_limiter_there` (`0x4044C60C`, `0x40F3EDAC`, `0x40FD1218`): The camera has a focus limiter for this lens: its own answer, or ours for a lens on the FTZ.
+- `obey_limits`: Hands the switch, and the distances of the stock settings `0x7B01` and `0x7B02`, to the focus.
+- `own_limits`, `z8_bird_limits_lens` (`0x40FD1228`): The camera keeps the number of the lens with its limits (`0x7B00`, 16 bits), and at mounting `0x40FD11EC` puts the set of another number aside. An F lens can have the number 0, and a set with 0 is taken for none: it would stay, and its steps would hold for the next Z lens. So a lens on the FTZ gets the number that it reports itself, else that of the setting `0x04002D18`, else `F_LENS` 65535, which no lens has; a set without a number gets it as soon as it is saved, and a set of another lens is put aside whenever it is found. Only the distances of a set with this number count.
+- `vr_wanted`: The mode of the tier that the shutter time picks, when the camera offers it for the lens, else that of the camera.
+- `obey_vr`: Puts it in effect when no photo has been taken and nothing else was wanted for `VR_STAYS`, and has the camera work out what follows from the setting. Every exposure takes the mode in effect with it, so a change in a burst would start the VR anew between two photos.
+- `z8_bird_vr` (`0x40F39FE8`): The camera reads the setting for the mode in effect (rule `0x40EF4DB4`, result `0x217B`).
+- `z8_bird_vr_of_photo` (`0x40F7B164`): For a photo it sends the setting itself to the lens once more (`0x40F7B124`), so the mode of the tier has to stand there too. In video that place reads another setting.
+- `z8_bird_exposes` (`0x40F6CEEC`): when the last photo was exposed, whoever released it.
+- `reads_keys`: The function of each button in the bank in use. A button that has a stock function by now has none of ours.
+- `takes`: A button with a function of ours is taken out of the reading for as long as it is pressed, so the camera does nothing with it. The function counts once, when it goes down on the shooting screen (`shooting`). `body`, `lens`: the buttons that are pressed (`down`), and that were taken (`taken`), a bit for each; the camera reads the two groups apart.
+- `pressed`: What a button does: turns the switch, or takes `Flight from` from the chosen time to always, never and back. The chosen time stays in the low six bits.
+- `z8_bird_menu_title`, `_value`, `_help`, `_press`: The page: name, value and help of a row, and what `OK` does to it. The rows of the functions in `f2` (`.bird_f2`) lie in the feature zone too: the bank of that page has no room for them.
 
 ## Records between tasks
 

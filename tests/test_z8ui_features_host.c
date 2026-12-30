@@ -31,6 +31,8 @@ static int mock_stock_down(void *a) { (void)a; ++g_stock_down_calls; return 12; 
 
 #include "ext_menu_ui.c"
 #include "features_card.h"
+#undef LABEL4
+#include "../modules/bird-af/bird_menu.c"
 
 Z8NfControlState z8_nf_host_ctrl;
 Z8UiSharedState z8_z8ui_host_state;
@@ -347,6 +349,55 @@ int main(void) {
     u.help_pending = 0u;
     assert(ext_menu_help_action(&act_help) == 0 && u.help_pending == 1u);
 
-    printf("PASS: Z8UI dynamic feature model + Safe Bypass native fallback (6 manifest modules, 15 root rows, 4 languages)\n");
+    /* 7. Bird AF settings submenu (VIEW_AF_OPT link + VIEW_BIRD 5 rows + gray gating + toggle/choice kinds) */
+    g_snap.safe_bypass = 0u;
+    g_snap.af_bird_on = 0u;
+    memset(&g_snap.af_bird, 0, sizeof(g_snap.af_bird));
+    g_test_lang = EXT_LANG_EN;
+    u.view = VIEW_AF_OPT;
+    memset(&m, 0, sizeof(m));
+    assert(ext_z8ui_build_model(&u, &m) == 0);
+    assert(m.count >= 2u);
+    assert(m.rows[0].kind == Z8UI_KIND_TOGGLE && m.rows[0].checked == 0u);
+    assert(m.rows[1].kind == Z8UI_KIND_LINK && m.rows[1].state == 1u);
+    assert(strcmp(m.rows[1].label, "Bird AF settings") == 0);
+    assert(m.rows[1].help[0] != 0);
+
+    u.view = VIEW_BIRD;
+    memset(&m, 0, sizeof(m));
+    assert(ext_z8ui_build_model(&u, &m) == 0);
+    assert(m.page_id == VIEW_BIRD);
+    assert(strcmp(m.title, "Bird AF settings") == 0);
+    assert(m.count == 5u);
+    for (uint32_t bi = 0u; bi < 5u; ++bi) {
+        assert(m.rows[bi].state == 1u); /* gray when Bird AF boost is off */
+        assert(m.rows[bi].help[0] != 0);
+    }
+
+    g_snap.af_bird_on = 1u;
+    g_test_lang = EXT_LANG_ZH_CN;
+    u.view = VIEW_AF_OPT;
+    memset(&m, 0, sizeof(m));
+    assert(ext_z8ui_build_model(&u, &m) == 0);
+    assert(m.rows[1].kind == Z8UI_KIND_LINK && m.rows[1].state == 0u);
+    assert(strcmp(m.rows[1].label, "\xe9\xb8\x9f\xe7\xb1\xbb\xe5\xaf\xb9\xe7\x84\xa6\xe8\xae\xbe\xe7\xbd\xae") == 0);
+
+    u.view = VIEW_BIRD;
+    memset(&m, 0, sizeof(m));
+    assert(ext_z8ui_build_model(&u, &m) == 0);
+    assert(strcmp(m.title, "\xe9\xb8\x9f\xe7\xb1\xbb\xe5\xaf\xb9\xe7\x84\xa6\xe8\xae\xbe\xe7\xbd\xae") == 0);
+    assert(m.count == 5u);
+    assert(m.rows[0].kind == Z8UI_KIND_CHOICE && m.rows[0].state == 0u && strcmp(m.rows[0].value, "1/1250") == 0);
+    assert(m.rows[1].kind == Z8UI_KIND_CHOICE && m.rows[1].state == 0u);
+    assert(m.rows[2].kind == Z8UI_KIND_CHOICE && m.rows[2].state == 0u);
+    assert(m.rows[3].kind == Z8UI_KIND_TOGGLE && m.rows[3].checked == 1u && m.rows[3].value[0] == 0);
+    assert(m.rows[4].kind == Z8UI_KIND_TOGGLE && m.rows[4].checked == 0u && m.rows[4].value[0] == 0);
+    z8_bird_menu_press(&g_snap.af_bird, 4u);
+    z8_bird_menu_press(&g_snap.af_bird, 5u);
+    memset(&m, 0, sizeof(m));
+    assert(ext_z8ui_build_model(&u, &m) == 0);
+    assert(m.rows[3].checked == 0u && m.rows[4].checked == 1u);
+
+    printf("PASS: Z8UI dynamic feature model + Bird AF settings + Safe Bypass native fallback\n");
     return 0;
 }

@@ -16,7 +16,8 @@ Generates pure-const `.rodata.fp_f2` tables (`fp_f2_ro_tables.c`) for Bank 29
        - Patch `desc` ptr (`0xA02901970`, 8 B) -> `&v71nf_fp_f2_pick_desc`
          (120 rows: stock `0..118` preserved 1-to-1 by index with Row 118 `None`
          wrapped to clear Face Priority binding + appended Row 119 `0x3012`
-         "Registered face priority" with icon `0x810D` and text `0x1F6E`/`0x1F6F`).
+         "Registered face priority" with icon `0x810D` and text `0x1F6E`/`0x1F6F`,
+         and under `Z8_BIRD_AF` Rows 120..123 with the functions of modules/bird-af).
 
 Also audits 100% of zh-CN, zh-TW, and JA `LABEL4(...)` strings in `fp_f2_ui.c`
 against the Stage 3 CJK font set (requiring 0 missing glyphs).
@@ -81,6 +82,11 @@ FP_F2_PICK_ITEM = 0x3012
 FP_F2_TITLE_TEXT = 0x1F6E
 FP_F2_HELP_TEXT = 0x1F6F
 FP_F2_MENU_ICON_BMP = 0x810D
+
+# Under Z8_BIRD_AF: Bird AF on/off, flight, Dynamic-area AF, FTZ focus limiter (the order of Z8_BIRD_KEY_*)
+FP_F2_BIRD_ITEM = 0x4294
+FP_F2_BIRD_TEXT = 0x1F70
+FP_F2_BIRD_ICONS = (0x1682, 0x1681, 0x125F, 0x0DF1)
 
 FONT_PTR_TABLE = 0x42DEC310
 FONT_SIZE_TABLE = 0x42DEC3D0
@@ -323,6 +329,14 @@ def generate_c(main_bytes: bytes) -> str:
     f2_row119[5] = FP_F2_MENU_ICON_BMP
     f2_row119[6] = FP_F2_PICK_ITEM
     f2_rows.append(f2_row119)
+    bird_rows = []
+    for i, icon in enumerate(FP_F2_BIRD_ICONS):
+        row = list(f2_rows[F2_PICK_NONE_ROW])
+        row[0] = row[2] = FP_F2_BIRD_TEXT + 2 * i
+        row[1] = FP_F2_BIRD_TEXT + 2 * i + 1
+        row[5] = icon
+        row[6] = FP_F2_BIRD_ITEM + i
+        bird_rows.append(row)
 
     f2_evs = list(unpack(f"{F2_PICK_ORIG_COUNT}Q", f2_evs_raw, 0))
     f2_none_prog = build_event_prog_replace(
@@ -332,6 +346,10 @@ def generate_c(main_bytes: bytes) -> str:
     f2_fp_prog = build_event_prog_replace(
         main_bytes, F2_PICK_NONE_EV, F2_PICK_NONE_ENTRIES,
         F2_PICK_SELECT_CB, "fp_f2_pick_select_fp",
+    )
+    f2_bird_prog = build_event_prog_replace(
+        main_bytes, F2_PICK_NONE_EV, F2_PICK_NONE_ENTRIES,
+        F2_PICK_SELECT_CB, "fp_f2_pick_select_bird",
     )
 
     L = [
@@ -348,6 +366,12 @@ def generate_c(main_bytes: bytes) -> str:
         '#define FP_F2_RODATA __attribute__((section(".rodata.fp_f2")))',
         "#else",
         "#define FP_F2_RODATA",
+        "#endif",
+        "/* The list of functions. With the rows of modules/bird-af it lies beside that module. */",
+        "#if defined(Z8_BIRD_AF) && defined(__aarch64__) && !defined(V71R7_HOST_TEST)",
+        '#define FP_F2_LIST __attribute__((section(".bird_f2")))',
+        "#else",
+        "#define FP_F2_LIST FP_F2_RODATA",
         "#endif",
         "",
         "/* ============================================================================",
@@ -367,7 +391,7 @@ def generate_c(main_bytes: bytes) -> str:
         f"    (ExtMenuCallback)(uintptr_t)UINT64_C({f2_pick_vec[3]:#x}),",
         f"    (ExtMenuCallback)(uintptr_t)UINT64_C({f2_pick_vec[4]:#x})",
         "};\n",
-        "static const ExtMenuRow k_fp_f2_pick_rows[Z8_FP_F2_PICK_ROWS] FP_F2_RODATA = {",
+        "static const ExtMenuRow k_fp_f2_pick_rows[Z8_FP_F2_PICK_ROWS] FP_F2_LIST = {",
     ]
     for i, w in enumerate(f2_rows):
         if i == F2_PICK_ORIG_COUNT:
@@ -377,18 +401,28 @@ def generate_c(main_bytes: bytes) -> str:
         else:
             tag = f" /* Stock f2 Row {i} */"
         L.append("    { { " + ", ".join(f"0x{x:08x}u" for x in w) + " } }," + tag)
+    L.append("#ifdef Z8_BIRD_AF")
+    for i, w in enumerate(bird_rows, len(f2_rows)):
+        L.append("    { { " + ", ".join(f"0x{x:08x}u" for x in w) + f" }} }}, /* Row {i}: Bird AF */")
+    L.append("#endif")
     L.append("};\n")
 
     emit_event_array(L, "k_fp_f2_pick_none_prog", f2_none_prog)
     emit_event_array(L, "k_fp_f2_pick_fp_prog", f2_fp_prog)
+    L.append("#ifdef Z8_BIRD_AF")
+    emit_event_array(L, "k_fp_f2_pick_bird_prog", f2_bird_prog)
+    L.append("#endif\n")
 
-    L.append("static const void *const k_fp_f2_pick_events[Z8_FP_F2_PICK_ROWS] FP_F2_RODATA = {")
+    L.append("static const void *const k_fp_f2_pick_events[Z8_FP_F2_PICK_ROWS] FP_F2_LIST = {")
     for i, ptr in enumerate(f2_evs):
         if i == F2_PICK_NONE_ROW:
             L.append("    &k_fp_f2_pick_none_prog[0], /* Row 118: None (clears Face Priority bit) */")
         else:
             L.append(f"    (const void *)(uintptr_t)UINT64_C({ptr:#x}), /* Stock f2 Row {i} */")
-    L.append("    &k_fp_f2_pick_fp_prog[0] /* Row 119: Registered face priority (0x3012) */")
+    L.append("    &k_fp_f2_pick_fp_prog[0], /* Row 119: Registered face priority (0x3012) */")
+    L.append("#ifdef Z8_BIRD_AF")
+    L += ["    &k_fp_f2_pick_bird_prog[0],"] * len(bird_rows)
+    L.append("#endif")
     L.append("};\n")
 
     L.append("const ExtMenuDescriptor v71nf_fp_f2_pick_desc FP_F2_RODATA = {")
