@@ -433,18 +433,14 @@ static void test_native_display_batches(void)
 #define ICON32_VG_RPC_UNLOCK()  mock_rpc_unlock()
 #define ICON32_VG_FINISH()      mock_vg_finish()
 #define ICON32_ACTIVE_BACKING() mock_icon32_active_backing()
+#ifdef TEST_PB_ICON32
+#include "../core/runtime/pb-fix37/icon32_alpha.h"
+#else
 #include "../modules/live-photo/src/ui/icon32_alpha.h"
-
-/* Match icon32's signed VGint return type. The scene driver calls its
- * own profile through a uint32_t function pointer. */
-static int32_t mock_icon32_geti(uint32_t key) {
-    return (int32_t)mock_vg_geti(key);
-}
+#endif
 
 static void test_icon32_ovg_rpc_lock_and_finish_contract(void)
 {
-    FxNativeDisplayProfile icon_profile = fx_native_display_profile;
-    icon_profile.vgGeti = P(mock_icon32_geti);
     FxNativeDisplay disp;
     fx_memset(&disp, 0, sizeof(disp));
     disp.surface = g_surface;
@@ -473,7 +469,7 @@ static void test_icon32_ovg_rpc_lock_and_finish_contract(void)
     g_icon32_active_mismatch_left = 0u;
     g_mock_vg_err_code = 0u;
     uintptr_t last_backing = 0u;
-    assert(icon32_paint(&disp, &icon_profile, 0, &last_backing) == 1u);
+    assert(icon32_paint(&disp, &fx_native_display_profile, 0, &last_backing) == 1u);
     assert(last_backing == g_icon32_backing_val);
     assert(g_icon32_selects == 1u && g_rpc_locks == 1u && g_rpc_unlocks == 1u && g_vg_finishes == 1u);
     assert(!g_gfx_lock_held && !g_rpc_lock_held && g_vg_draw_pending == 0u);
@@ -481,14 +477,14 @@ static void test_icon32_ovg_rpc_lock_and_finish_contract(void)
     /* 2. Concurrent active-backing switch between select and vg_rpc_lock -> retries cleanly */
     g_rpc_locks = g_rpc_unlocks = g_vg_finishes = g_icon32_selects = 0u;
     g_icon32_active_mismatch_left = 1u;
-    assert(icon32_paint(&disp, &icon_profile, 0, &last_backing) == 1u);
+    assert(icon32_paint(&disp, &fx_native_display_profile, 0, &last_backing) == 1u);
     assert(g_icon32_selects == 2u && g_rpc_locks == 2u && g_rpc_unlocks == 2u && g_vg_finishes == 1u);
     assert(!g_gfx_lock_held && !g_rpc_lock_held);
 
     /* 3. Persistent foreign active backing -> aborts without touching vg* or leaking locks */
     g_rpc_locks = g_rpc_unlocks = g_vg_finishes = g_icon32_selects = 0u;
     g_icon32_active_mismatch_left = 4u;
-    assert(icon32_paint(&disp, &icon_profile, 0, &last_backing) == 0u);
+    assert(icon32_paint(&disp, &fx_native_display_profile, 0, &last_backing) == 0u);
     assert(g_icon32_selects == 2u && g_rpc_locks == 2u && g_rpc_unlocks == 2u && g_vg_finishes == 0u);
     assert(!g_gfx_lock_held && !g_rpc_lock_held);
 
@@ -496,7 +492,7 @@ static void test_icon32_ovg_rpc_lock_and_finish_contract(void)
     g_icon32_child_obj = NULL;
     g_rpc_locks = g_rpc_unlocks = g_vg_finishes = g_icon32_selects = 0u;
     g_icon32_active_mismatch_left = 0u;
-    assert(icon32_paint(&disp, &icon_profile, 1, &last_backing) == 1u);
+    assert(icon32_paint(&disp, &fx_native_display_profile, 1, &last_backing) == 1u);
     assert(last_backing == 0u && g_rpc_locks == 1u && g_rpc_unlocks == 1u && g_vg_finishes == 1u);
     assert(!g_gfx_lock_held && !g_rpc_lock_held && g_vg_clear_pending == 0u);
 
@@ -504,7 +500,7 @@ static void test_icon32_ovg_rpc_lock_and_finish_contract(void)
     g_icon32_child_obj = disp.object;
     g_rpc_locks = g_rpc_unlocks = g_vg_finishes = 0u;
     g_mock_vg_err_code = 0x1005u;
-    assert(icon32_paint(&disp, &icon_profile, 0, &last_backing) == 0u);
+    assert(icon32_paint(&disp, &fx_native_display_profile, 0, &last_backing) == 0u);
     assert(disp.error == 0x1005u && g_rpc_locks == 1u && g_rpc_unlocks == 1u);
     assert(!g_gfx_lock_held && !g_rpc_lock_held);
     g_mock_vg_err_code = 0u;
