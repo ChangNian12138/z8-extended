@@ -838,9 +838,8 @@ static inline uint32_t w_read_photo_video_mode(void) {
 }
 
 static inline uint32_t w_read_subj_detect_mode(uint32_t is_video) {
-    uintptr_t va = is_video ? (uintptr_t)Z8_DRAM_VIDEO_SUBJ_DETECT_VA
-                            : (uintptr_t)Z8_DRAM_PHOTO_SUBJ_DETECT_VA;
-    return *(const volatile uint32_t *)va;
+    (void)is_video;
+    return z8_subject_in_effect();
 }
 
 
@@ -9910,7 +9909,7 @@ static FP_R124_AIEXT_SEC uint8_t fp_enroll_af_can_lr_select(const Z8EnrollShared
     (void)sh;
     if (w_read_photo_video_mode() == 0u) {
         uint32_t m  = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_AF_AREA_MODE_VA;
-        uint32_t sd = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_SUBJ_DETECT_VA;
+        uint32_t sd = z8_subject_in_effect();
         int area_ok = z8_setdb_af_area_is_valid(m) &&
                       !z8_setdb_af_area_is_point_only(m) &&
                       (m != Z8_SETDB_AF_AREA_3D);

@@ -495,7 +495,7 @@ The phase cells tell the distance of what stands out most, and that is not alway
 
 | Name | Value | Meaning and source |
 | :--- | :--- | :--- |
-| `BIRD_SUBJECT` | `5u` | The subject setting. |
+| `BIRD_SUBJECT` | `5u` | Birds, as the subject setting counts. `bird_is_subject` compares it with the subject in effect, `z8_subject_in_effect`. |
 | `BIRD_NONE_MS` | `500u` | A worker silent for so long has stopped: the stock firmware goes on. |
 | `BIRD_ANCHOR_VA` | `UINT64_C(0x0A1171D380)` | 16 B (0xD380..0xD38F), boot-zeroed DRAM. |
 | `BIRD_ANCHOR_MAGIC` | `UINT32_C(0x31464142)` | 'BAF1'. |
@@ -512,7 +512,7 @@ What the tasks of the camera tell each other about birds, and where the module k
 | Focus, `bird_lens.c` | `from_lens` | worker |
 
 - `struct bird_frame`: Width and height of the picture that recognition works on: 384 x 256 px in the image areas FX and DX, 384 x 216 in 16:9, 256 x 256 in 1:1, 384 x 144 and 384 x 160 in the wide formats of NFP. All of them are cut from the middle of one field of 384 x 256 at the same scale. The rules, the networks and all records count in px of that field (`FIELD_W`, `FIELD_H`), so nothing in them depends on the image area; the hooks and the packet take off `bird_left` and `bird_top`, the focus changes over to the phase cells (`on_cells`). A frame outside 64 px to the field is not one (`bird_frame_fits`): birds are left to the stock firmware.
-- `bird_of_now`: The target counts only while the camera asks for the same AF area and the same frame, and never in single-point AF. So the last bird of another area or format reaches neither the display nor the focus. A request that is just being written says nothing yet, and the bird stays.
+- `bird_of_now`: The target counts only while the camera asks for the same AF area and the same frame, and never in single-point AF. So the last bird of another area or format reaches neither the display nor the focus. A request that is just being written says nothing yet, and the bird stays. `bird_photo_area` is the area in effect, so a button that calls up a wide area out of single-point AF brings the module with it, and one that calls up single-point AF sends it away.
 - `bird_fits`: Middle and size of a part inside the frame, at least 1 px.
 - `struct bird_perf`: What the worker counts for `z8_nf_probe.py`, in ticks of the clock: turns, the part that copies the picture, the search for the patch, the rules, and readings of the focus. It lies first in the memory of the module, at the offsets that the probe reads.
 - `bird_look_hit`: middle and size, px of 384 x 256.

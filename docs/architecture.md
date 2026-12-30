@@ -125,6 +125,8 @@ When built with `--profile core-no-lut` or `--disable lut-3d`:
 
 `modules/bird-af/` runs in photo mode while the subject is `Birds`, in the automatic area, the wide areas, the custom ones and 3D-tracking. In single-point AF the window, the candidates, the subject packet and the focus decision are the camera's, and the optional SPAF adapter works on them. What the module knows counts only for the AF area and the image area that the camera asks for at that moment.
 
+The subject is the one in effect, not only the setting: `z8_subject_in_effect` (`modules/face-priority/include/z8_faceprio_abi.h`) follows the order of the camera at `0x40F18554`, first what auto capture waits for, then what `Recall shooting functions` calls up while its button is held, then the setting of photo or video. The AF area is the one in effect as well, with `AF-area mode` of a button counted in. `bird-af`, `face-priority`, `ai-af` and the scene that follows the subject all ask for the same subject, so they change over together and never want the second accelerator for two subjects at once.
+
 The code lies in the feature zone. It carries no comments; [bird-af-reference.md](bird-af-reference.md) says what every constant and every part is and where its value comes from.
 
 | Where | File | What it does |

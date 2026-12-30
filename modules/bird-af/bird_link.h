@@ -194,12 +194,12 @@ static inline uint64_t bird_ticks(void) { return (uint64_t)z8_bird_host_ms * 240
 static inline uint32_t bird_hz(void) { return 24000000u; }
 #else
 static inline volatile struct bird_anchor *bird_anchor(void) { return (volatile struct bird_anchor *)(uintptr_t)BIRD_ANCHOR_VA; }
-static inline uint32_t bird_photo_area(void) { return *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_AF_AREA_MODE_VA; }
+static inline uint32_t bird_photo_area(void) { return *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_AF_AREA_NOW_VA; }
 
 static inline int bird_is_subject(void)
 {
     return !*(const volatile uint32_t *)Z8_NF_STANDBY_QUIESCE_VA && !*(const volatile uint32_t *)Z8_DRAM_PHOTO_VIDEO_SW_VA
-        && (*(const volatile uint32_t *)Z8_DRAM_PHOTO_SUBJ_DETECT_VA & 15u) == BIRD_SUBJECT;
+        && z8_subject_in_effect() == BIRD_SUBJECT;
 }
 
 static inline uint64_t bird_ticks(void)

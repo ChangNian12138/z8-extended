@@ -25,6 +25,9 @@
 #include "z8_auto_hd_decode.h"
 #include "z8_async_af_telem.h"
 #include "z8_ai_res_guard.h"
+#ifndef Z8_M1_ARM64_HOST_TEST
+#include "z8_faceprio_abi.h"
+#endif
 
 /* Bounded Phase A Layer 0 micro-settle retry constants (G05 fake-tear fix) */
 #define Z8_M1_L0_MAX_ATTEMPTS       4u     /* 1 initial + up to 3 retries */
@@ -682,12 +685,9 @@ static uint32_t m1_get_subj_mode(void) {
     }
     return Z8_C2_SUBJ_UNKNOWN;
 #else
-    /* Prefer Nikon's live Photo/Video Subject Detection register (updates immediately on mode
-     * switch even on blank frames before CVT1 Stage 1 runs), falling back to CVT1 + 0x50. */
-    uint32_t pv = *(const volatile uint32_t *)(uintptr_t)UINT64_C(0x0A03D7C94C);
-    uintptr_t sva = (pv != 0u) ? (uintptr_t)UINT64_C(0x0A03D5C25C)
-                               : (uintptr_t)UINT64_C(0x0A03D48520);
-    uint32_t sm = *(const volatile uint32_t *)sva & 0x0Fu;
+    /* Prefer the subject in effect (it changes at once, even on blank frames before CVT1
+     * Stage 1 runs), falling back to CVT1 + 0x50. */
+    uint32_t sm = z8_subject_in_effect();
     if (sm <= Z8_C2_SUBJ_TRAINS) return sm;
     const volatile uint32_t *cvt = (const volatile uint32_t *)(uintptr_t)Z8_C2_CVT_STATE_VA;
     if (cvt[0] == Z8_C2_CVT_MAGIC) {

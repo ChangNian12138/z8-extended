@@ -138,7 +138,7 @@ BB_R124_SECTION static int bb_read_af_area_and_subj(uint8_t *out_af_area, uint8_
         return 0;
     }
     uint32_t af = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_AF_AREA_MODE_VA;
-    uint32_t sd = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_SUBJ_DETECT_VA;
+    uint32_t sd = z8_subject_in_effect();
     if (out_af_area)  *out_af_area  = z8_setdb_af_area_is_valid(af) ? (uint8_t)af : 0xFFu;
     if (out_subj_det) *out_subj_det = (sd <= 6u) ? (uint8_t)sd : 0xFFu;
     int area_ok = z8_setdb_af_area_is_valid(af) &&
