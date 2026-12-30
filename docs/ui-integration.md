@@ -50,3 +50,23 @@ The embedded display stays at 6,072 bytes in both configurations. With direct pa
 The OpenVG function table is a separate read-only structure. The [new entries](https://github.com/YCX81/z8-ui/blob/main/docs/ui-backend.md#scissor-rectangles-and-child-images) follow `vgSetPixels`. The linker defines the start of code after the table. Treat the table and the host as a matched build. The driver saves up to 32 scissor rectangles in inactive path scratch space and restores the list before the enable flag.
 
 After building, run `bash tests/ui/target.sh path/to/output` with Clang, ld.lld and llvm-nm. This also links the marker, presenter and scene fallback against the actual `stage1/payload.ld` exports. A missing driver export fails the link even if the regular partial link passed.
+
+## Deferred Follow-Up Items
+
+### Host the Registered Faces Grid Inside Setup Page 0x5D5
+
+Selecting Registered People in the Face Priority subpage currently exits to LiveView and displays a centered 600x380 grid overlay. The target behavior is:
+
+- Display the 2x4 avatar grid and the sample inspector inside Page 0x5D5 without exiting to LiveView.
+- Fill the full 480 px screen height and keep the 644 px menu region at x=76 so the stock Nikon category bar stays visible on the left.
+- Exit the setup menu to LiveView or Playback only when the user selects Take a Photo or Choose from Photos.
+
+This change requires updates to the face-priority input path (`z8_ai_bluebox.c`, `z8_p0_ux_bridge.c`, and `p0_face_grid.c`). The controller must separate menu-hosted input from the LiveView f2 hotkey path and handle directional, OK, DISP, Delete, and MENU events inside Page 0x5D5. This item is deferred to a dedicated face-priority follow-up phase.
+
+### Full Visual QA for Populated Face Scenes, 4 Languages, and Portrait Rotation (Stage B)
+
+Initial verification on an empty card covers Page 0x5D5, the empty 2x4 avatar grid, the source picker, and the transparent framing guide. The following manual checks are deferred:
+
+- Mount a virtual card with enrolled face samples and inspect the populated 2x4 grid, quick action bar, delete modal, and sample inspector wall (64x64 thumbnails and 128x128 preview).
+- Verify all direct-capture and album confirmation states (extracting, confirm, saved, and error) and the 384x96 multi-angle enrollment card.
+- Inspect text layout across English, Simplified Chinese, Traditional Chinese, and Japanese, and verify 90/270 degree vertical rotation.

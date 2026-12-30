@@ -48,6 +48,9 @@ extern int z8_p0_direct_confirm_compose_scene_img(uint32_t status, uint32_t vw, 
                                                   uint8_t **out_scene_data, uint32_t *out_scene_cap,
                                                   uint32_t *out_scene_bytes);
 extern void z8_face_insp_release_heap_buf(void);
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+extern int z8_face_lvgl_prepare(uint32_t status, uint32_t vw, uint32_t vh, uint16_t rot_deg, uint8_t *out_clear_transp);
+#endif
 extern void z8_sq_imenu_poll_redraw(void);
 #define FN(a,t) ((t)(uintptr_t)(a))
 #define UI_MAGIC 0x4c50554bu /* icon32 layout; cold boot required */
@@ -96,6 +99,7 @@ typedef struct {
     uintptr_t aux_backing;
     uint64_t lv_settle_us; /* pure-0x5D7 re-attach settle hysteresis after leaving menu/i-menu */
     _Atomic uint32_t submit_deferred; /* 1 when live_ui_evf_submit skipped while compositor blit busy */
+    uint8_t z8ui_face_mode,z8ui_clear_transp,z8ui_pad[2];
 } UiState;
 _Static_assert(sizeof(FxSceneImage)==24u,"image ABI");
 _Static_assert(offsetof(UiState,badge_data)%4u==0u,"pixel alignment");
@@ -435,7 +439,13 @@ static __attribute__((section(".reserve_slot_a"),noinline,minsize)) uint32_t ico
     uint32_t result=1;
     if(atomic_load_explicit(d->gate,memory_order_seq_cst)==ticket &&
        fx_native_display_is_current_locked(d)) {
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+        result=u->z8ui_face_mode
+            ?icon32_paint_z8ui(d,&fx_native_display_profile,0,&u->icon_backing,d->scene,u->z8ui_clear_transp)
+            :icon32_paint(d,&fx_native_display_profile,0,&u->icon_backing);
+#else
         result=icon32_paint(d,&fx_native_display_profile,0,&u->icon_backing);
+#endif
         uint32_t blocked=(result==2u);
         if(result!=0u && u->aux_active) {
             uint32_t cb_save=d->callbacks;
@@ -520,6 +530,12 @@ static __attribute__((noinline,minsize)) void icon32_compose(UiState *u,uint32_t
     u->commands[n++]=(FxSceneCommand){FX_SCENE_RECT,x,y,b.w,b.h,0u};
     u->scene.data=u->badge_data;u->scene.data_capacity=sizeof(u->badge_data);
     u->scene.data_bytes=0u;
+    u->z8ui_face_mode=0u;u->z8ui_clear_transp=0u;
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+    if((is_dir||guide||is_insp||is_enr)&&z8_face_lvgl_prepare(status,b.w,b.h,0u,&u->z8ui_clear_transp)) {
+        u->z8ui_face_mode=1u;
+    } else
+#endif
     if(is_dir) {
         if(z8_p0_direct_confirm_compose_scene_img(status,vw,vh,&u->scene.data,&u->scene.data_capacity,&u->scene.data_bytes)) {
             u->commands[n++]=(FxSceneCommand){FX_SCENE_IMAGE,x,y,b.w,b.h,0u};
@@ -607,7 +623,13 @@ static __attribute__((section(".reserve_slot_a"),noinline,minsize)) void icon32_
             valid=valid&&icon32_owner(d,p);
             if(valid) {
                 uint32_t previously_painted=(u->icon_backing!=0)||(u->aux_backing!=0);
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+                uint32_t pub_main=(u->z8ui_face_mode
+                    ?icon32_paint_z8ui(d,p,1,&u->icon_backing,d->scene,1u)
+                    :icon32_paint(d,p,1,&u->icon_backing))==1u;
+#else
                 uint32_t pub_main=icon32_paint(d,p,1,&u->icon_backing)==1u;
+#endif
                 uint32_t pub_aux=(u->aux_backing!=0)?(icon32_paint_scene(d,p,1,&u->aux_backing,&u->aux_scene)==1u):0u;
                 published=pub_main||pub_aux;
                 if((published || (!previously_painted && fx_native_display_is_current_locked(d))) &&
@@ -618,7 +640,7 @@ static __attribute__((section(".reserve_slot_a"),noinline,minsize)) void icon32_
                     published=1;
                 }
             }
-            u->icon_backing=0;u->aux_backing=0;
+            u->icon_backing=0;u->aux_backing=0;u->z8ui_face_mode=0u;
             atomic_store_explicit(&d->attached,0u,memory_order_release);
         }
     }

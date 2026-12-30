@@ -234,4 +234,85 @@ restore:
 static inline uint32_t icon32_paint(FxNativeDisplay *d,const FxNativeDisplayProfile *p,int erase,uintptr_t *last_backing) {
     return icon32_paint_scene(d,p,erase,last_backing,d->scene);
 }
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT && !defined(V71R7_HOST_TEST)
+extern uint32_t z8_face_lvgl_paint_locked(int32_t vx,int32_t vy,int32_t vw,int32_t vh,
+                                          int32_t surf_h,uint8_t clear_transp);
+extern void z8_face_lvgl_release_locked(void);
+
+static __attribute__((section(".birdnp_v2.z8ui_face"),noinline,minsize))
+uint32_t icon32_paint_z8ui(FxNativeDisplay *d,const FxNativeDisplayProfile *p,int erase,
+                           uintptr_t *last_backing,const FxDemoScene *scene,uint8_t clear_transp) {
+    if(!scene || scene->count<2u || !scene->commands || scene->commands[1].kind!=FX_SCENE_RECT ||
+       d->viewport[0]>=d->viewport[2] || d->viewport[1]>=d->viewport[3] ||
+       d->viewport[2]>d->width || d->viewport[3]>d->height || d->width>4096u || d->height>4096u)return 0;
+    const FxSceneCommand *b=&scene->commands[1];
+    if(!b->glyph || !b->scale || (uint32_t)b->x+b->glyph>(uint32_t)d->viewport[2]-d->viewport[0] ||
+       (uint32_t)b->y+b->scale>(uint32_t)d->viewport[3]-d->viewport[1])return 0;
+    const uint16_t rect[4]={d->viewport[0]+b->x,d->viewport[1]+b->y,
+                            d->viewport[0]+b->x+b->glyph,d->viewport[1]+b->y+b->scale};
+    if(!icon32_unobstructed(d,p,rect,!erase))return 2;
+    ICON32_VG(p,gui_bind_target,void (*)(void *))(d->object);
+    ICON32_VG(p,native_graphics_acquire,void (*)(void))();
+    uintptr_t backing=0;
+    for(uint32_t attempt=0u;attempt<2u;++attempt) {
+        backing=ICON32_SELECT(d);
+        if(!backing || (erase && backing!=*last_backing)) {
+            ICON32_VG(p,native_graphics_release,void (*)(void))();
+            return 0;
+        }
+        ICON32_VG_RPC_LOCK();
+        uintptr_t active=ICON32_ACTIVE_BACKING();
+        if(!active || active==backing)break;
+        ICON32_VG_RPC_UNLOCK();
+        backing=0;
+    }
+    if(!backing) {
+        ICON32_VG(p,native_graphics_release,void (*)(void))();
+        return 0;
+    }
+    (void)ICON32_VG(p,vgGetError,uint32_t (*)(void))();
+    uint32_t keys[]={0x1131u,0x1130u,0x1170u,0x1102u,0x1104u,0x1105u,0x1100u};
+    const int32_t values[]={0,0,0,1,0x2001,0x1f00,0x1401}; /* SRC_OVER for LVGL */
+    int32_t old[7];uint32_t changed=0;
+    for(uint32_t i=0;i<7u;i++)old[i]=ICON32_VG(p,vgGeti,int32_t (*)(uint32_t))(keys[i]);
+    uint32_t error=ICON32_VG(p,vgGetError,uint32_t (*)(void))();
+    uint32_t busy=0u;
+    if(error)goto restore;
+    for(;changed<7u;changed++)ICON32_VG(p,vgSeti,void (*)(uint32_t,int32_t))(keys[changed],values[changed]);
+    error=ICON32_VG(p,vgGetError,uint32_t (*)(void))();
+    if(error)goto restore;
+    if(!erase) {
+        uint32_t rc=z8_face_lvgl_paint_locked((int32_t)rect[0],(int32_t)rect[1],
+                                              (int32_t)b->glyph,(int32_t)b->scale,
+                                              (int32_t)d->height,clear_transp);
+        if(rc==5u) {
+            busy=1u; /* FX_BUSY: retry next tick */
+        } else if(rc!=0u) {
+            error=0x1003u;
+        } else {
+            ICON32_VG_FINISH();
+        }
+    } else {
+        uint32_t bottom=d->height-rect[3];
+        uint32_t saved[4],transparent[4]={0};
+        ICON32_VG(p,vgGetfv,void (*)(uint32_t,int32_t,void *))(0x1121u,4,saved);
+        ICON32_VG(p,vgSetfv,void (*)(uint32_t,int32_t,const void *))(0x1121u,4,transparent);
+        ICON32_VG(p,vgClear,void (*)(int32_t,int32_t,int32_t,int32_t))(rect[0],bottom,b->glyph,b->scale);
+        z8_face_lvgl_release_locked();
+        ICON32_VG_FINISH();
+        ICON32_VG(p,vgSetfv,void (*)(uint32_t,int32_t,const void *))(0x1121u,4,saved);
+    }
+restore:
+    for(uint32_t i=changed;i-->0;)ICON32_VG(p,vgSeti,void (*)(uint32_t,int32_t))(keys[i],old[i]);
+    uint32_t last=ICON32_VG(p,vgGetError,uint32_t (*)(void))();
+    ICON32_VG_RPC_UNLOCK();
+    ICON32_VG(p,native_graphics_release,void (*)(void))();
+    if(busy)return 2;
+    d->error=error?error:last;
+    if(d->error)return 0;
+    *last_backing=erase?0:backing;
+    if(!erase)d->callbacks++;
+    return 1;
+}
+#endif
 #endif

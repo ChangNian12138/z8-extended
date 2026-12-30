@@ -384,6 +384,8 @@ def required_paths_for_plan(plan: dict) -> list[Path]:
         r / 'modules/face-priority/ui/p0_ui_labels.h',
         r / 'modules/face-priority/ui/p0_face_grid.h',
         r / 'modules/face-priority/ui/p0_face_grid.c',
+        r / 'modules/face-priority/ui/z8_face_lvgl_bridge.h',
+        r / 'modules/face-priority/ui/z8_face_lvgl_bridge.c',
         r / 'modules/face-priority/ui/p0_strict_enroll.h',
         r / 'modules/face-priority/ui/p0_strict_enroll.c',
         r / 'modules/face-priority/ui/p0_enroll_plan.h',
@@ -587,6 +589,8 @@ def _build_z8ui_payload(
         '-ffunction-sections', '-fdata-sections',
         '-mgeneral-regs-only', '-mstrict-align', '-moutline', '-mno-outline-atomics',
         '-DZ8_UI_DIRECT_PAINT=1',
+        '-DZ8UI_DRAM_CTX_SLOT_VA=0xA11724500ULL',
+        '-DZ8UI_HAS_FACE_ADAPTER=1',
         '-Wall', '-Wextra', '-Wno-unused-parameter', '-Wno-unused-function',
         *z8ui_incs, *z8ext_incs,
     ]
@@ -599,12 +603,14 @@ def _build_z8ui_payload(
         z8ui_root / 'port/z8ui_entry.c',
         z8ui_root / 'draw_openvg/z8ui_draw_openvg.c',
         z8ui_root / 'adapter/z8ui_page_lvgl.c',
+        z8ui_root / 'adapter/z8ui_face_lvgl.c',
         z8ui_root / 'adapter/z8ui_z8ext_bridge.c',
         ui_rt / 'z8_present.c',
         ui_rt / 'z8_output.c',
         ui_rt / 'z8_refresh.c',
         REPO_ROOT / 'core/ui/z8_present_scene.c',
         REPO_ROOT / 'core/ui/z8_present_native.c',
+        REPO_ROOT / 'core/ui/z8_face_lvgl_adapter.c',
     ]
     objs: list[Path] = []
     for idx, src in enumerate(z8ui_srcs):
@@ -1729,7 +1735,7 @@ SECTIONS {
     uxgrid_objs = [obj / 'v71nf_uxgrid_z8_face_inspector.c.o']
     cc_pool.add([live_clang, *ext_flags, '-c', str(fp_ui / 'z8_face_inspector.c'), '-o', str(uxgrid_objs[0])], uxgrid_objs[0])
     p0ux_objs: list[Path] = []
-    for rel in ('p0_face_grid.c', 'p0_strict_enroll.c', 'p0_enroll_plan.c', 'z8_p0_ux_bridge.c'):
+    for rel in ('p0_face_grid.c', 'p0_strict_enroll.c', 'p0_enroll_plan.c', 'z8_p0_ux_bridge.c', 'z8_face_lvgl_bridge.c'):
         o = obj / f'v71nf_p0ux_{rel}.o'
         p0ux_objs.append(o)
         cc_pool.add([live_clang, *ext_flags, '-c', str(fp_ui / rel), '-o', str(o)], o)
@@ -2184,6 +2190,8 @@ SECTIONS {{
     *v71nf_aicore_z8_ai_bluebox.c.o(.face_ux_p0)
     *v71nf_fc2z_z8_people_async_coord.c.o(.face_c2_zoom.text.z8_fhb1_people_worker_step .face_c2_zoom.text.fhb_ensure_body_model)
     *v71nf_ext_z8_nf_ptp.c.o(.text* .r463_* .ai_* .face_* .ext_* .rodata*)
+    *(.birdnp_v2.z8ui_face*)
+    *v71nf_p0ux_z8_face_lvgl_bridge.c.o(.text* .rodata*)
     . = ALIGN(16);
     *(.rodata.pbf462*)
   }}
@@ -2914,7 +2922,7 @@ SECTIONS {
                 | {0x21A9, 0x2713}
             )
             z8ui_missing = set()
-            for rel_p in ('adapter/z8ui_page_lvgl.c', 'adapter/z8ui_z8ext_bridge.c'):
+            for rel_p in ('adapter/z8ui_page_lvgl.c', 'adapter/z8ui_face_lvgl.c', 'adapter/z8ui_z8ext_bridge.c', str(REPO_ROOT / 'core/ui/z8_face_lvgl_adapter.c')):
                 fp_z = Path(with_z8ui_repo).resolve() / rel_p
                 if not fp_z.is_file():
                     continue
