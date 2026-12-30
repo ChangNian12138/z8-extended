@@ -19,7 +19,6 @@
       { "name": "lut_core", "lo": "0x409DB000", "hi": "0x409EC000" },
       { "name": "pb_fix37",    "lo": "0x40196000", "hi": "0x4019F020" },
       { "name": "z8_disp_lib", "lo": "0x401A0000", "hi": "0x401A3000" },
-      { "name": "z8_font",     "lo": "0x4093E000", "hi": "0x40946000" },
       { "name": "ext_menu",    "lo": "0x401B0000", "hi": "0x401E1000" },
       { "name": "cardslot_paths", "lo": "0x40A2F000", "hi": "0x40A30000" },
       { "name": "cardslot",    "lo": "0x401FE300", "hi": "0x401FEB00" },

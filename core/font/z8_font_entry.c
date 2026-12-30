@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only
- * Fixed-address read-only entry table for z8_font (0x40B70000).
+ * Read-only entry table for z8_font (auto-placed in feature_zone).
  */
 #include "z8_font.h"
 

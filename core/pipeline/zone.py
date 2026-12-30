@@ -177,6 +177,8 @@ def check_sections(name: str, sections: list[Section]) -> list[str]:
         kind = s.name.split('.')[1] if s.name.startswith('.') and len(s.name) > 1 else ''
         if s.flags & 1 and s.type != 8:
             problems.append(f'{name}: {s.name} is a writable variable with an initial value. Set it at run time')
+        elif s.name in ('.z8ui.entry', '.z8_font.entry') and not (s.flags & 1) and not (s.flags & 4):
+            continue
         elif kind != ('bss' if s.flags & 1 else 'text' if s.flags & 4 else 'rodata'):
             problems.append(f'{name}: section {s.name} has a custom name')
     return problems
@@ -304,7 +306,7 @@ def linker_sections(modules: list[str], start: int, stateless: tuple[str, ...] =
     `stateless` names objects by prefix that the builder compiles itself and that have code and constants only.
     """
     lo, hi = zone_limits(start)
-    code = ''.join(f'    . = ALIGN(16);\n    *{prefix}_*.o(.text .text.*)\n    . = ALIGN(16);\n    *{prefix}_*.o(.rodata .rodata.*)\n'
+    code = ''.join(f'    . = ALIGN(16);\n    KEEP(*{prefix}_*.o(.z8ui.entry .z8_font.entry))\n    . = ALIGN(16);\n    *{prefix}_*.o(.text .text.*)\n    . = ALIGN(16);\n    *{prefix}_*.o(.rodata .rodata.*)\n'
                    for prefix in (CORE_PREFIX, *(f'zone_{m}' for m in modules), *stateless))
     # The unused line behind each module keeps a pointer to the end of its state out of the next one.
     state = ''.join(f'    . = ALIGN(64);\n    *{prefix}_*.o(.bss .bss.*)\n    . += 64;\n' for prefix in (CORE_PREFIX, *(f'zone_{m}' for m in modules)))

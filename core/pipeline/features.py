@@ -176,7 +176,8 @@ def shown_characters(root: Path, manifests: dict[str, dict]) -> dict[str, str]:
     return {n: ''.join(sorted({c for row in rows for c in row[i] if ord(c) > 127})) for i, n in enumerate(LANGUAGES)}
 
 
-def generate_c(modules: list[str], manifests: dict[str, dict], icons: dict[str, bytes] | None = None) -> str:
+def generate_c(modules: list[str], manifests: dict[str, dict], icons: dict[str, bytes] | None = None,
+               *, max_root_rows: int = MAX_ROOT_ROWS) -> str:
     """The tables of the selected modules, in their order. Modules with a menu come first."""
     own_texts = {n: t for m in modules for n, t in manifests[m].get('texts', {}).items()}
     own_icons = {n: (icons or {})[n] for m in modules for n in manifests[m].get('icons', {})}
@@ -185,8 +186,8 @@ def generate_c(modules: list[str], manifests: dict[str, dict], icons: dict[str, 
             raise ValueError(f'The selected modules have {len(names)} {kind}, but only {len(ids)} IDs are free')
     chosen = [m for m in modules if 'menu' in manifests[m]] + [m for m in modules if 'config' in manifests[m] and 'menu' not in manifests[m]]
     menus = sum('menu' in manifests[m] for m in chosen)
-    if menus > MAX_ROOT_ROWS:
-        raise ValueError(f'The main list has room for {MAX_ROOT_ROWS} modules, but {menus} are selected: {", ".join(chosen[:menus])}')
+    if menus > max_root_rows:
+        raise ValueError(f'The main list has room for {max_root_rows} modules, but {menus} are selected: {", ".join(chosen[:menus])}')
     strings: dict[str, str] = {}
     out: list[str] = []
 

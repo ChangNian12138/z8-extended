@@ -32,27 +32,43 @@ def _make_fake_z8ui(root: Path, *, major: int = 9, minor: int = 6, patch: int = 
 
 
 class UiBackendSwitchTests(unittest.TestCase):
-    def test_default_plan_is_scene_and_lvgl_allocates_temp_bank(self):
-        from core.pipeline.registry import Z8UI_TEMP_BANK_HI, Z8UI_TEMP_BANK_LO
+    def test_default_plan_is_scene_and_lvgl_uses_feature_zone(self):
+        from core.pipeline.resources import areas_for_plan, audit_areas
         p_scene = build_plan(profile='full')
         self.assertEqual(p_scene['ui_backend'], 'scene')
         self.assertFalse(p_scene['ui_direct_paint'])
-        self.assertFalse(any(b['name'] == 'z8ui_lvgl' for b in p_scene['banks']))
+        self.assertFalse(p_scene['ui_zone_placed'])
+        self.assertFalse(any(b['name'] in ('z8ui_lvgl', 'z8_font') for b in p_scene['banks']))
         self.assertEqual(check_paths_for_plan(p_scene), [])
 
         for prof in ('full', 'core-no-lut', 'bird-only'):
             p_lvgl = build_plan(profile=prof, ui_backend='lvgl', with_spaf=True)
             self.assertEqual(p_lvgl['ui_backend'], 'lvgl')
             self.assertTrue(p_lvgl['ui_direct_paint'])
-            z_banks = [b for b in p_lvgl['banks'] if b['name'] == 'z8ui_lvgl']
-            self.assertEqual(len(z_banks), 1)
-            self.assertEqual(int(z_banks[0]['lo'], 16), Z8UI_TEMP_BANK_LO)
-            self.assertEqual(int(z_banks[0]['hi'], 16), Z8UI_TEMP_BANK_HI)
-            self.assertEqual(z_banks[0]['bytes'], 256 * 1024)
+            self.assertTrue(p_lvgl['ui_zone_placed'])
+            self.assertFalse(any(b['name'] in ('z8ui_lvgl', 'z8_font') for b in p_lvgl['banks']))
+            self.assertTrue(any(b['name'] == 'feature_zone' for b in p_lvgl['banks']))
+            self.assertEqual(audit_areas(areas_for_plan(p_lvgl)), [])
 
-    def test_lvgl_temp_bank_rejects_with_nfp(self):
+    def test_lvgl_coexists_with_nfp_spaf_and_wav(self):
+        from core.pipeline.resources import areas_for_plan, audit_areas
+        for prof in ('full', 'core-no-lut', 'bird-only'):
+            plan = build_plan(profile=prof, ui_backend='lvgl', with_nfp=True, with_spaf=True, with_wav=True)
+            self.assertEqual(plan['ui_backend'], 'lvgl')
+            self.assertTrue(plan['compat_nfp_enabled'])
+            self.assertTrue(plan['compat_spaf_enabled'])
+            self.assertTrue(plan['compat_wav_enabled'])
+            self.assertTrue(plan['ui_zone_placed'])
+            self.assertEqual(audit_areas(areas_for_plan(plan)), [])
+
+    def test_lvgl_feature_tables_allow_more_than_four_manifest_menus(self):
+        from core.pipeline import features, zone
+        manifests = zone.load_manifests(REPO_ROOT)
+        five = ['hs-rate', 'video-dual-card', 'dx-fx', 'gyroflow', 'dx-fx-sim']
         with self.assertRaises(ValueError):
-            build_plan(profile='full', ui_backend='lvgl', with_nfp=True)
+            features.generate_c(five, manifests)
+        src = features.generate_c(five, manifests, max_root_rows=20)
+        self.assertIn('z8_feature_menus = 5;', src)
 
     def test_unknown_ui_backend_rejected(self):
         with self.assertRaises(ValueError):

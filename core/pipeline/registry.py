@@ -139,14 +139,6 @@ def audit_bank_overlaps(spans: list[BankSpan]) -> list[tuple[BankSpan, BankSpan]
 
 
 VALID_UI_BACKENDS: tuple[str, ...] = ('scene', 'lvgl')
-# Temporary local RX ROM bank for optional Z8UI (LVGL + OpenVG) local integration.
-# Contiguous 256 KiB zero cave strictly below stock loader RX limit (0x40B8A000),
-# clear of all core/module banks, CJK fonts, SPAF, and hs-rate.
-# Conflicts with --with-nfp STRING_TABLES until upstream Issue #14 auto-allocation lands.
-Z8UI_TEMP_BANK_LO = 0x40A80000
-Z8UI_TEMP_BANK_HI = 0x40AC0000
-
-
 def build_plan(
     *,
     profile: str = 'full',
@@ -163,11 +155,6 @@ def build_plan(
     """Produce a deterministic, overlap-checked build plan dictionary."""
     if ui_backend not in VALID_UI_BACKENDS:
         raise ValueError(f'Unknown UI backend {ui_backend!r}; available: {list(VALID_UI_BACKENDS)}')
-    if ui_backend == 'lvgl' and with_nfp:
-        raise ValueError(
-            f'Temporary local Z8UI ROM bank ({Z8UI_TEMP_BANK_LO:#x}..{Z8UI_TEMP_BANK_HI:#x}) '
-            'conflicts with --with-nfp STRING_TABLES; disable --with-nfp or wait for Issue #14'
-        )
     registry = load_registry()
     enabled = resolve_selection(registry, profile=profile, enable=enable, disable=disable)
     # A module with requires_compat exists only when each adapter it names is
@@ -181,9 +168,6 @@ def build_plan(
     start, _ = zone_limits(ZONE[0] if zone_start is None else zone_start)
     automatic = load_manifests(REPO_ROOT)
     spans = collect_banks(registry, enabled, include_nfp=with_nfp, include_spaf=with_spaf)
-    if ui_backend == 'lvgl':
-        spans.append(BankSpan(owner='optional:z8ui', name='z8ui_lvgl',
-                              lo=Z8UI_TEMP_BANK_LO, hi=Z8UI_TEMP_BANK_HI))
     overlaps = audit_bank_overlaps(spans)
     if overlaps:
         a, b = overlaps[0]
@@ -217,6 +201,7 @@ def build_plan(
         'font_cjk_enabled': not skip_fontzh,
         'ui_backend': ui_backend,
         'ui_direct_paint': ui_backend == 'lvgl',
+        'ui_zone_placed': ui_backend == 'lvgl',
         'total_bank_bytes': sum(s.size for s in spans),
         'banks': [
             {

@@ -21,9 +21,6 @@
 extern "C" {
 #endif
 
-#define Z8_FONT_BANK_LO       UINT64_C(0x4093E000)
-#define Z8_FONT_BANK_HI       UINT64_C(0x40946000)
-#define Z8_FONT_ENTRY_VA      Z8_FONT_BANK_LO
 #define Z8_FONT_ENTRY_MAGIC   0x5446385Au /* "Z8FT" */
 #define Z8_FONT_ENTRY_VERSION 1u
 
@@ -93,7 +90,7 @@ bool     z8_font_rasterize_a8(const z8_font_chain_t *chain,
                               uint16_t box_h);
 uint32_t z8_font_measure_utf8(const z8_font_chain_t *chain, const char *utf8);
 
-/* Fixed-address read-only entry table placed at Z8_FONT_ENTRY_VA (0x40B70000). */
+/* Read-only entry table linked into feature_zone (.z8_font.entry). */
 typedef struct {
     uint32_t magic;
     uint32_t version;
@@ -119,9 +116,7 @@ extern const z8_font_entry_table_t z8_font_entry_table;
 
 static inline const z8_font_entry_table_t *z8_font_entry_get(void)
 {
-#if defined(__aarch64__) && !defined(V71R7_HOST_TEST) && !defined(Z8_FONT_HOST_TEST)
-    const z8_font_entry_table_t *tbl =
-        (const z8_font_entry_table_t *)(uintptr_t)Z8_FONT_ENTRY_VA;
+    const z8_font_entry_table_t *tbl = &z8_font_entry_table;
     if (tbl->magic != Z8_FONT_ENTRY_MAGIC ||
         tbl->version != Z8_FONT_ENTRY_VERSION ||
         tbl->struct_size < sizeof(z8_font_entry_table_t) ||
@@ -129,9 +124,6 @@ static inline const z8_font_entry_table_t *z8_font_entry_get(void)
         return NULL;
     }
     return tbl;
-#else
-    return &z8_font_entry_table;
-#endif
 }
 
 #ifdef __cplusplus

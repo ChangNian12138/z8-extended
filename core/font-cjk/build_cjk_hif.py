@@ -44,7 +44,7 @@ DESCENT = 288
 # Curated mandatory CJK punctuation & symbols
 CJK_PUNCTUATION = (
     "—–·《》【】「」『』‘’“”：；！？，。、（）、…～〜＆"
-    "％℃±×÷°′″※§→←↑↓●○◆◇■□▲△★☆"
+    "％℃±×÷°′″※§→←↑↓●○◆◇■□▲△▶◀★☆"
 )
 
 # Curated Traditional Chinese UI & Photography/FilmSim/Camera Level-2 Han
