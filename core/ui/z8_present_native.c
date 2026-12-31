@@ -83,44 +83,17 @@ FxResult zp_native_set_backend(ZpNative *n, const ZpBackend *b, void *context) {
 }
 #endif
 
-#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
-/* Quiet page-exit detach: remove painter object under gui_mutex without
- * clearing a1b441800, repainting the exiting page, or submitting a blank
- * frame right before Nikon transitions to the next menu page. */
-static void quiet_detach_painter(FxNativeDisplay *d) {
-    if (!d || !d->attached || d->paint_stage != 0u) return;
-    const FxNativeDisplayProfile *p = &fx_native_display_profile;
-    void (*acq)(void *) = (void (*)(void *))(uintptr_t)p->native_mutex_acquire;
-    void (*rel)(void *) = (void (*)(void *))(uintptr_t)p->native_mutex_release;
-    uint32_t (*rem)(void *, void *) =
-        (uint32_t (*)(void *, void *))(uintptr_t)p->gui_object_remove;
-    void *mtx = (void *)(uintptr_t)p->gui_mutex;
-    if (acq) acq(mtx);
-    if (d->attached) {
-        uint32_t removed = rem ? rem(d->surface, d->object) : 1u;
-        if (!d->paint || (removed & 1u)) {
-            d->paint = 0;
-            d->paint_context = 0;
-            d->attached = 0u;
-            ++d->restores;
-        }
-    }
-    if (rel) rel(mtx);
-}
-#endif
-
 static FxResult release_display(ZpNative *n) {
 #if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
     if (n->defer_armed) {
-        uint32_t exp = 2u; /* PAINT_ARMED */
-        (void)atomic_compare_exchange_strong(&n->display.paint_stage, &exp, 0u);
+        fx_native_display_disarm_defer(&n->display);
         n->defer_armed = 0;
     }
 #endif
     if (n->display.attached) {
 #if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
-        if (!n->display.global_overlay && (n->display.exact_colors & 2u)) {
-            quiet_detach_painter(&n->display);
+        if (!n->display.global_overlay && (n->display.exact_colors & FX_NATIVE_QUIET_DETACH)) {
+            fx_native_display_detach_quiet(&n->display);
         } else
 #endif
         fx_native_display_detach(&n->display);

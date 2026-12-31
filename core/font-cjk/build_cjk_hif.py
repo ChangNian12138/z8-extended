@@ -780,7 +780,6 @@ def main():
     blob0 = extract_stock_font(stock, 0)   # zh-TW
     blob13 = extract_stock_font(stock, 13) # JA
     blob18 = extract_stock_font(stock, 18) # full ASCII + symbols
-    cmap13, _ = parse_stock_hif_cmap_and_glyphs(extract_stock_font(stock, 13))   # ja
 
     cmap2, gaddr2 = parse_stock_hif_cmap_and_glyphs(blob2)
     cmap0, _ = parse_stock_hif_cmap_and_glyphs(blob0)

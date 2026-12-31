@@ -159,11 +159,59 @@ uint32_t fx_native_display_is_current_locked(const FxNativeDisplay *disp);
 FxResult fx_native_display_attach_global(FxNativeDisplay *disp, const FxDemoScene *scene);
 FxResult fx_native_display_attach(FxNativeDisplay *disp, void *page, const FxDemoScene *scene);
 FxResult fx_native_display_present(FxNativeDisplay *disp, const FxDemoScene *scene);
+#define FX_NATIVE_EXACT_COLORS 1u
+#define FX_NATIVE_QUIET_DETACH 2u
+
 #if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+#define FX_NATIVE_PAINT_IDLE  0u
+#define FX_NATIVE_PAINT_ARMED 2u
+
 /* Owner serializes attach, present and detach. Zero-initialize before attach. */
 FxResult fx_native_display_attach_painter(FxNativeDisplay *disp, void *page,
                                           FxNativePaint paint, void *context);
 FxResult fx_native_display_present_painter(FxNativeDisplay *disp);
+
+/* Disarm a deferred direct-paint transition when releasing the display. */
+static inline void fx_native_display_disarm_defer(FxNativeDisplay *disp)
+{
+    if (!disp) {
+        return;
+    }
+    uint32_t exp = FX_NATIVE_PAINT_ARMED;
+    (void)atomic_compare_exchange_strong(&disp->paint_stage, &exp, FX_NATIVE_PAINT_IDLE);
+}
+
+/* Quiet page-exit detach: remove painter object under gui_mutex without
+ * clearing the native target, repainting the exiting page, or submitting
+ * a blank frame right before Nikon transitions to the next menu page.
+ * Kept inline so Stage 0 z8_display_lib stays within its ROM budget. */
+static inline void fx_native_display_detach_quiet(FxNativeDisplay *disp)
+{
+    if (!disp || !disp->attached || disp->paint_stage != FX_NATIVE_PAINT_IDLE) {
+        return;
+    }
+    const FxNativeDisplayProfile *p = &fx_native_display_profile;
+    void (*acq)(void *) = (void (*)(void *))(uintptr_t)p->native_mutex_acquire;
+    void (*rel)(void *) = (void (*)(void *))(uintptr_t)p->native_mutex_release;
+    uint32_t (*rem)(void *, void *) =
+        (uint32_t (*)(void *, void *))(uintptr_t)p->gui_object_remove;
+    void *mtx = (void *)(uintptr_t)p->gui_mutex;
+    if (acq) {
+        acq(mtx);
+    }
+    if (disp->attached) {
+        uint32_t removed = rem ? rem(disp->surface, disp->object) : 1u;
+        if (!disp->paint || (removed & 1u)) {
+            disp->paint = 0;
+            disp->paint_context = 0;
+            disp->attached = 0u;
+            ++disp->restores;
+        }
+    }
+    if (rel) {
+        rel(mtx);
+    }
+}
 #endif
 void fx_native_display_detach(FxNativeDisplay *disp);
 void *fx_native_display_current_page(uint32_t expected_id);

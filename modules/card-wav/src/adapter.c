@@ -272,10 +272,6 @@ static void cxx_tail_request(void){
  FN(0x40f9cccc,void(*)(const void *))(&request);
 #endif
 }
-/* Legacy hook symbols remain inert in the build. No downstream frame event
- * may retrigger the loop or tail; the original native loop owns recurrence. */
-void m2_frame_snapshot(uint64_t *args){args[10]=args[11]=args[12]=0;}
-void m2_frame_commit(uint64_t *args){(void)args;}
 
 int m2_bind_file(uint8_t *pcm,uint32_t bytes,uint32_t file){
  struct state *p=P;

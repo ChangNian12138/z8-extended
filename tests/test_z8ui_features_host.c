@@ -107,7 +107,7 @@ static size_t host_utf16_to_utf8(char *dst, size_t cap, const uint16_t *src) {
 }
 
 static int mock_view_is_config(uint32_t view_id) { (void)view_id; return 1; }
-static uint32_t mock_host_open(void *h, void *p, const ExtZ8UiOutput *o, uint32_t v, uint32_t l,
+static uint32_t mock_host_open(void *h, void *p, const Z8UiAbiOutput *o, uint32_t v, uint32_t l,
                                void (*cb)(void *, void *), void *ud) {
     (void)h; (void)p; (void)o; (void)v; (void)l; (void)cb; (void)ud;
     return 0u;
@@ -123,10 +123,10 @@ static int g_mock_defer_pending = 0;
 static uint32_t mock_host_get_focus(const void *h) { (void)h; return g_mock_focus; }
 static int mock_host_is_defer_pending(const void *h) { (void)h; return g_mock_defer_pending; }
 
-const ExtZ8UiEntryTable z8ui_entry_table = {
-    .magic = EXT_Z8UI_ENTRY_MAGIC,
-    .version = EXT_Z8UI_ENTRY_VER,
-    .struct_size = (uint32_t)sizeof(ExtZ8UiEntryTable),
+const Z8UiEntryTableAbi z8ui_entry_table = {
+    .magic = Z8UI_ENTRY_ABI_MAGIC,
+    .version = Z8UI_ENTRY_ABI_VERSION,
+    .struct_size = (uint32_t)sizeof(Z8UiEntryTableAbi),
     .view_is_config = mock_view_is_config,
     .host_open = mock_host_open,
     .host_sync_state = mock_host_sync_state,
@@ -149,7 +149,7 @@ int main(void) {
     memset(&g_snap, 0, sizeof(g_snap));
 
     ExtUiCtx u;
-    ExtZ8UiPageModel m;
+    Z8UiAbiPageModel m;
     memset(&u, 0, sizeof(u));
     memset(&m, 0, sizeof(m));
 

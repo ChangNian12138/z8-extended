@@ -655,6 +655,23 @@ static void rasterize_return_arrow(uint8_t *dst, uint32_t stride, int32_t w, int
     }
 }
 
+static void zero_pad_mask(uint8_t *dst, uint32_t stride,
+                          int32_t mw, int32_t mh, uint16_t box_w, uint16_t box_h)
+{
+    for (int32_t py = 0; py < mh; ++py) {
+        uint8_t *row = dst + (size_t)py * stride;
+        for (uint32_t px = (uint32_t)mw; px < box_w; ++px) {
+            row[px] = 0u;
+        }
+    }
+    for (uint32_t py = (uint32_t)mh; py < box_h; ++py) {
+        uint8_t *row = dst + (size_t)py * stride;
+        for (uint32_t px = 0u; px < box_w; ++px) {
+            row[px] = 0u;
+        }
+    }
+}
+
 bool z8_font_rasterize_a8(const z8_font_chain_t *chain,
                           z8_font_scratch_t *scratch,
                           uint32_t unicode,
@@ -671,14 +688,7 @@ bool z8_font_rasterize_a8(const z8_font_chain_t *chain,
 
     if (unicode == 0x21A9u) {
         rasterize_return_arrow(dst, stride, mw, mh);
-        for (int32_t py = 0; py < mh; ++py) {
-            uint8_t *row = dst + (size_t)py * stride;
-            for (uint32_t px = (uint32_t)mw; px < box_w; ++px) row[px] = 0u;
-        }
-        for (uint32_t py = (uint32_t)mh; py < box_h; ++py) {
-            uint8_t *row = dst + (size_t)py * stride;
-            for (uint32_t px = 0u; px < box_w; ++px) row[px] = 0u;
-        }
+        zero_pad_mask(dst, stride, mw, mh, box_w, box_h);
         return true;
     }
 
@@ -687,14 +697,7 @@ bool z8_font_rasterize_a8(const z8_font_chain_t *chain,
     if (!chain_find_glyph(chain, unicode, &face, &gh)) {
         if (unicode == 0x2713u) {
             rasterize_checkmark(dst, stride, (uint16_t)mw, (uint16_t)mh);
-            for (int32_t py = 0; py < mh; ++py) {
-                uint8_t *row = dst + (size_t)py * stride;
-                for (uint32_t px = (uint32_t)mw; px < box_w; ++px) row[px] = 0u;
-            }
-            for (uint32_t py = (uint32_t)mh; py < box_h; ++py) {
-                uint8_t *row = dst + (size_t)py * stride;
-                for (uint32_t px = 0u; px < box_w; ++px) row[px] = 0u;
-            }
+            zero_pad_mask(dst, stride, mw, mh, box_w, box_h);
             return true;
         }
         return false;
@@ -712,16 +715,8 @@ bool z8_font_rasterize_a8(const z8_font_chain_t *chain,
             if (v > 255) v = 255;
             out_row[px] = (uint8_t)v;
         }
-        for (uint32_t px = (uint32_t)mw; px < box_w; ++px) {
-            out_row[px] = 0u;
-        }
     }
-    for (uint32_t py = (uint32_t)mh; py < box_h; ++py) {
-        uint8_t *out_row = dst + (size_t)py * stride;
-        for (uint32_t px = 0u; px < box_w; ++px) {
-            out_row[px] = 0u;
-        }
-    }
+    zero_pad_mask(dst, stride, mw, mh, box_w, box_h);
     return true;
 }
 
