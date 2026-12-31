@@ -198,6 +198,28 @@ class SpafAdapterTests(unittest.TestCase):
             imm2 -= 0x400000
         self.assertEqual(((new_va + 8) & ~0xFFF) + (imm2 << 12), stock_adrp_page)
 
+    def test_bird_spaf_gates_plan_and_cli(self):
+        import json
+        import subprocess
+        import sys
+        from core.pipeline.registry import REPO_ROOT, build_plan
+
+        p_def = build_plan(profile='full')
+        self.assertIn('bird_spaf_gates', p_def)
+        self.assertFalse(p_def['bird_spaf_gates'])
+
+        p_gates = build_plan(profile='full', bird_spaf_gates=True)
+        self.assertTrue(p_gates['bird_spaf_gates'])
+        self.assertFalse(p_gates['compat_spaf_enabled'])
+
+        r = subprocess.run(
+            [sys.executable, '-B', str(REPO_ROOT / 'build.py'), '--plan', '--bird-spaf-gates'],
+            capture_output=True, text=True, check=True,
+        )
+        cli_plan = json.loads(r.stdout)
+        self.assertTrue(cli_plan['bird_spaf_gates'])
+        self.assertFalse(cli_plan['compat_spaf_enabled'])
+
 
 if __name__ == '__main__':
     unittest.main()

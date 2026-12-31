@@ -1456,6 +1456,23 @@ int main(void) {
     test_gallery_v2_dual_backend_and_conflict();
     test_persistent_fp_hud_and_60x60_badge();
     test_f2_physical_edge_long_press_and_grid_sync();
+    {
+        extern void ext_af_cfg_reset_defaults_host(ExtAfOptCfg *c);
+        ExtAfOptCfg dirty_af;
+        ext_af_cfg_default(&dirty_af);
+        dirty_af.bird_af = EXT_AFOPT_BIRD_OFF;
+        dirty_af.c2_hd_mode = Z8_AF_C2_PEOPLE;
+        dirty_af.bird.flight = Z8_BIRD_FLIGHT_ALWAYS;
+        dirty_af.bird.vr = (uint8_t)(Z8_BIRD_VR_NORMAL | (Z8_BIRD_VR_SPORT << 2));
+        dirty_af.bird.switches = (uint8_t)(Z8_BIRD_DYNAMIC_OFF | Z8_BIRD_LIMITER_ON);
+        z8_bird_key_set(&dirty_af.bird, 0u, 0u, Z8_BIRD_KEY_BIRDS);
+        z8_bird_key_set(&dirty_af.bird, 3u, 17u, Z8_BIRD_KEY_LIMITER);
+        ext_af_cfg_reset_defaults_host(&dirty_af);
+        assert(dirty_af.bird_af == 0u);
+        assert(dirty_af.c2_hd_mode == Z8_AF_C2_AUTO);
+        const uint8_t *raw_bird = (const uint8_t *)&dirty_af.bird;
+        for (size_t i = 0u; i < sizeof(dirty_af.bird); ++i) assert(raw_bird[i] == 0u);
+    }
     printf("test_ai_af_faceprio_host: ALL 5 SUITES PASSED (0 ASan/UBSan issues)\n");
     return 0;
 }

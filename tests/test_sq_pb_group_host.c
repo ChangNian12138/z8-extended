@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only
- * Host ASan+UBSan unit test for S&Q playback reorder group fix (Hook 22: 0x40CF9A04)
- * and MoviePlayCfg slow-mo sanitizer (Hook 19: 0x4071AFF0) in production sq_engine.c.
+ * Host ASan+UBSan unit test for S&Q playback fixes in production sq_engine.c:
+ * Hook 26 (0x40CFA3D8 ProRes 422 1080p 24/25/30p open), Hook 24 (0x402F3EB8
+ * AVC/HEVC FHD ring buffer), Hook 22 (0x40CF9A04 non-CTTS reorder group),
+ * and Hook 19 (0x4071AFF0 MoviePlayCfg slow-mo sanitizer).
  */
 #include <assert.h>
 #include <stdint.h>
@@ -84,13 +86,17 @@ static void test_pb_group_matrix(void) {
 }
 
 static void test_hook22_wrapper(void) {
-    /* Works even when S&Q recording master switch is OFF (0), since already-recorded clips must play! */
+    /* Zero-state uninitialized control block falls back to stock passthrough. */
     reset_env();
     z8_sq_host_pb_play_codec = 0u;
     z8_sq_host_pb_mp4_codec = 0u;
     z8_sq_host_pb_mp4_w = 1920u;
     z8_sq_host_pb_mp4_h = 1080u;
     z8_sq_host_pb_mp4_ctts_state = 1u;
+    assert(sq_on_pb_group_fix(0x0403u) == 3u);
+
+    /* Works even when S&Q recording master switch is OFF (0), since already-recorded clips must play! */
+    z8_nf_host_ctrl.magic = Z8_NF_CTRL_MAGIC;
     assert(sq_on_pb_group_fix(0x0403u) == 1u);
 
     /* B-frame clip keeps group 3 */
@@ -104,15 +110,21 @@ static void test_hook22_wrapper(void) {
 }
 
 static void test_hook19_cfg_fix(void) {
-    reset_env();
     uint8_t cfg[0x30];
     memset(cfg, 0, sizeof(cfg));
-    /* Non-1080p-8b-H264 slow-mo fps_mode=7 -> normalized to 2, is_slow cleared */
     cfg[0x04] = 1u; /* HEVC */
     cfg[0x08] = 1u; /* 4K */
     cfg[0x0C] = 7u; /* Slow 30p */
     cfg[0x18] = 2u; /* 10-bit */
     cfg[0x28] = 1u; /* is_slow */
+
+    /* Zero-state uninitialized control block leaves cfg untouched. */
+    reset_env();
+    sq_on_pb_cfg_fix(cfg);
+    assert(cfg[0x0C] == 7u && cfg[0x28] == 1u);
+
+    /* Initialized active control block normalizes non-1080p-8b-H264 slow-mo. */
+    z8_nf_host_ctrl.magic = Z8_NF_CTRL_MAGIC;
     sq_on_pb_cfg_fix(cfg);
     assert(cfg[0x0C] == 2u && cfg[0x28] == 0u);
 
@@ -124,31 +136,120 @@ static void test_hook19_cfg_fix(void) {
 }
 
 static void test_playback_ring(void) {
+    const uint32_t avc_small   = 10500096u; /* 28 Mbps FHD 24/25/30p AVC */
+    const uint32_t hevc8_small = 16875520u; /* 45 Mbps FHD 24/25/30p HEVC 8-bit */
+    const uint32_t hevc10_small = 21000192u; /* 56 Mbps FHD 24/25/30p HEVC 10-bit */
+    const uint32_t avc24[4]    = {0, 0, 2, 6};
+    const uint32_t hevc8_25[4] = {1, 0, 2, 5};
+    const uint32_t hevc10_30[4] = {1, 1, 2, 4};
+
+    /* Zero-state uninitialized control block (magic == 0) must fall back to stock
+     * and must NOT double HEVC 10-bit or raise AVC/HEVC 8-bit buffers. */
     reset_env();
-    const uint32_t small = 10500096u;
+    assert(sq_pb_ring_bytes(avc24, avc_small) == avc_small);
+    assert(sq_pb_ring_bytes(hevc8_25, hevc8_small) == hevc8_small);
+    assert(sq_pb_ring_bytes(hevc10_30, hevc10_small) == hevc10_small);
+
+    /* Initialized active control block enables the FHD 24/25/30p ring floor. */
+    reset_env();
+    z8_nf_host_ctrl.magic = Z8_NF_CTRL_MAGIC;
+
     for (uint32_t codec = 0; codec < 3; ++codec)
     for (uint32_t depth = 0; depth < 2; ++depth)
     for (uint32_t size = 0; size < 4; ++size)
     for (uint32_t rate = 0; rate < 10; ++rate) {
         const uint32_t plan[4] = {codec, depth, size, rate};
-        int match = !codec && !depth && size == 2 && rate >= 4 && rate <= 6;
-        assert(sq_pb_ring_bytes(plan, small) == (match ? 21000192u : small));
+        int fhd_low_fps = (size == 2u && rate >= 4u && rate <= 6u);
+        uint32_t target = 0u;
+        if (fhd_low_fps) {
+            if (codec == 0u && depth == 0u) target = 21000192u;
+            else if (codec == 1u && depth == 0u) target = 33751040u;
+            else if (codec == 1u && depth == 1u) target = 42000384u;
+        }
+        assert(sq_pb_ring_bytes(plan, avc_small) ==
+               (target && avc_small < target ? target : avc_small));
+        assert(sq_pb_ring_bytes(plan, hevc8_small) ==
+               (target && hevc8_small < target ? target : hevc8_small));
+        assert(sq_pb_ring_bytes(plan, hevc10_small) ==
+               (target && hevc10_small < target ? target : hevc10_small));
         assert(sq_pb_ring_bytes(plan, 0u) == 0u);
         assert(sq_pb_ring_bytes(plan, 45000704u) == 45000704u);
     }
-    const uint32_t avc24[4] = {0, 0, 2, 6};
-    /* Two 60-frame GOPs from a 120 -> 24p proxy, plus initial headers. */
-    const uint32_t needed = 5532535u + 5302853u + 24u + 4u + 12u;
-    assert(needed > small && needed <= sq_pb_ring_bytes(avc24, small));
+
+    /* Two 60-frame GOPs from a 120 -> 24p AVC proxy, plus initial headers. */
+    const uint32_t avc_needed = 5532535u + 5302853u + 24u + 4u + 12u;
+    assert(avc_needed > avc_small && avc_needed <= sq_pb_ring_bytes(avc24, avc_small));
+
+    /* Two 60-frame GOPs from 180 Mbps HEVC 8-bit 120p -> 25/30p (22.5 MB peak). */
+    const uint32_t hevc8_needed = 22522500u;
+    assert(hevc8_needed > hevc8_small && hevc8_needed <= sq_pb_ring_bytes(hevc8_25, hevc8_small));
+
+    /* Two 60-frame GOPs from 225 Mbps HEVC 10-bit 120p -> 24/30p (28.15 MB peak). */
+    const uint32_t hevc10_needed = 28153125u;
+    assert(hevc10_needed > hevc10_small && hevc10_needed <= sq_pb_ring_bytes(hevc10_30, hevc10_small));
+
+    /* Normal video (e.g. 4K or FHD 60p) keeps stock buffer untouched. */
+    const uint32_t normal_4k[4] = {1, 1, 1, 4};
+    const uint32_t normal_fhd60[4] = {1, 1, 2, 2};
+    assert(sq_pb_ring_bytes(normal_4k, hevc10_small) == hevc10_small);
+    assert(sq_pb_ring_bytes(normal_fhd60, hevc10_small) == hevc10_small);
+
+    /* Low-memory path (stock_bytes == 0) never inflates an unavailable pool. */
+    assert(sq_pb_ring_bytes(avc24, 0u) == 0u);
+    assert(sq_pb_ring_bytes(hevc8_25, 0u) == 0u);
+    assert(sq_pb_ring_bytes(hevc10_30, 0u) == 0u);
+
+    /* Explicit SAFE.FLAG forces pure stock passthrough for all codecs. */
     z8_nf_host_ctrl.safe_bypass = 1u;
-    assert(sq_pb_ring_bytes(avc24, small) == small);
+    assert(sq_pb_ring_bytes(avc24, avc_small) == avc_small);
+    assert(sq_pb_ring_bytes(hevc8_25, hevc8_small) == hevc8_small);
+    assert(sq_pb_ring_bytes(hevc10_30, hevc10_small) == hevc10_small);
+}
+
+static void test_prores_1080p_fps(void) {
+    /* Zero-state uninitialized control block (magic == 0) keeps stock 0x63 whitelist. */
+    reset_env();
+    assert(sq_pb_prores_1080p_fps(0u) == 0);
+    assert(sq_pb_prores_1080p_fps(1u) == 1);
+    assert(sq_pb_prores_1080p_fps(2u) == -1);
+    assert(sq_pb_prores_1080p_fps(3u) == -1);
+    assert(sq_pb_prores_1080p_fps(4u) == -1);
+    assert(sq_pb_prores_1080p_fps(5u) == 6);
+    assert(sq_pb_prores_1080p_fps(6u) == 5);
+    assert(sq_pb_prores_1080p_fps(7u) == -1);
+
+    /* Normal operation with initialized control block: all 7 fps_id values
+     * (60/50/30/25/24/120/100p) map via Nikon's full 0x42AB2B80 table. */
+    reset_env();
+    z8_nf_host_ctrl.magic = Z8_NF_CTRL_MAGIC;
+    static const int32_t k_expected[7] = { 0, 1, 2, 3, 4, 6, 5 };
+    for (uint32_t id = 0u; id < 7u; ++id) {
+        assert(sq_pb_prores_1080p_fps(id) == k_expected[id]);
+    }
+    /* Out-of-range fps_id values remain rejected. */
+    assert(sq_pb_prores_1080p_fps(7u) == -1);
+    assert(sq_pb_prores_1080p_fps(8u) == -1);
+    assert(sq_pb_prores_1080p_fps(0xFFu) == -1);
+    assert(sq_pb_prores_1080p_fps(UINT32_MAX) == -1);
+
+    /* Explicit SAFE.FLAG restores stock 0x63 whitelist (only 60/50/120/100p accepted). */
+    z8_nf_host_ctrl.safe_bypass = 1u;
+    assert(sq_pb_prores_1080p_fps(0u) == 0);
+    assert(sq_pb_prores_1080p_fps(1u) == 1);
+    assert(sq_pb_prores_1080p_fps(2u) == -1);
+    assert(sq_pb_prores_1080p_fps(3u) == -1);
+    assert(sq_pb_prores_1080p_fps(4u) == -1);
+    assert(sq_pb_prores_1080p_fps(5u) == 6);
+    assert(sq_pb_prores_1080p_fps(6u) == 5);
+    assert(sq_pb_prores_1080p_fps(7u) == -1);
 }
 
 int main(void) {
     test_playback_ring();
+    test_prores_1080p_fps();
     test_pb_group_matrix();
     test_hook22_wrapper();
     test_hook19_cfg_fix();
-    printf("PASS: test_sq_pb_group_host (Hook 24 ring + Hook 22 non-CTTS group 3->1 + Hook 19 + SAFE.FLAG)\n");
+    printf("PASS: test_sq_pb_group_host (Hook 26 ProRes 1080p + Hook 24 ring + Hook 22 + Hook 19 + SAFE.FLAG)\n");
     return 0;
 }

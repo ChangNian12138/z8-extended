@@ -87,6 +87,18 @@ Q3_ORIGIN_SITE = 0xDDE78C
 Q3_RELOC_SITE = 0xDDD814
 Q3_STORE_WORD = 0xB9037A60
 
+# Hooks of modules/bird-af in stock code that this layer replaces. The two calls have moved to these addresses.
+# At the others the layer has its own list of AF areas. Ten hold dynamic-area AF already and take the place of the hook.
+# The two gates of recognition hold single-point AF alone: there the hook stays and adds to that list (Z8_SPAF in bird_areas.S).
+BIRD_AF_GATES, BIRD_AF_GATE_AREAS = (0x40E3E698, 0x40F18DE8), 0x305A
+BIRD_AF_SITES = {
+    0x40F39FE8: 0x40F39E80,
+    0x40F3EDAC: 0x40F3DC84,
+    **{va: va for va in BIRD_AF_GATES},
+    **dict.fromkeys((0x4042C044, 0x40DB64B4, 0x40DFC6B8, 0x40E2CC14, 0x40F2CC68, 0x40F2D450, 0x40F2D7CC, 0x40F2ED7C,
+                     0x40FDBC7C, 0x4102FEE4)),
+}
+
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -270,6 +282,32 @@ def _relocate_q3(image: bytearray, q3: dict) -> None:
                      _encode_b(q3['ret_va'], site + 4 + BASE))
 
 
+def _lift_bird_hooks(image: bytearray, stock: bytes) -> dict[int, int]:
+    """Put the stock instructions back under the hooks of modules/bird-af, and return the hooks."""
+    hooks = {}
+    for va in BIRD_AF_SITES:
+        off = va - BASE
+        if image[off:off + 4] != stock[off:off + 4]:
+            hooks[va] = _u32(image, off)
+            image[off:off + 4] = stock[off:off + 4]
+    return hooks
+
+
+def _place_bird_hooks(image: bytearray, stock: bytes, hooks: dict[int, int]) -> None:
+    for va, hook in hooks.items():
+        off, moved = va - BASE, BIRD_AF_SITES[va]
+        if image[off:off + 4] == stock[off:off + 4]:
+            struct.pack_into('<I', image, off, hook)
+        elif va in BIRD_AF_GATES:
+            if _u32(image, off) >> 5 & 0xFFFF != BIRD_AF_GATE_AREAS:
+                raise SystemExit(f'the list of AF areas at {va:#x} is not {BIRD_AF_GATE_AREAS:#x}')
+            struct.pack_into('<I', image, off, hook)
+        elif moved:
+            if _branch_target(_u32(image, moved - BASE), moved) != _branch_target(_u32(stock, off), va):
+                raise SystemExit(f'the call of {va:#x} is not at {moved:#x}')
+            struct.pack_into('<I', image, moved - BASE, _encode_b(moved, _branch_target(hook, va), True))
+
+
 def _load_data(repo: Path) -> tuple[list, list, bytes, bytes]:
     data = repo / 'data'
     spans = json.loads((data / 'af0447-spans-lite.json').read_text(encoding='utf-8'))['spans']
@@ -406,6 +444,7 @@ def apply_spaf(img: bytearray, stock_main: bytes, repo: Path, *,
     q3 = _detect_nfp_q3(img)
 
     image = bytearray(img)
+    bird_hooks = _lift_bird_hooks(image, stock_main)
     title_hits = 0
     applied_spans = applied_patches = 0
 
@@ -460,6 +499,7 @@ def apply_spaf(img: bytearray, stock_main: bytes, repo: Path, *,
 
     if q3 is not None:
         _relocate_q3(image, q3)
+    _place_bird_hooks(image, stock_main, bird_hooks)
 
     # Core/arena relocation with dynamic title-id migration.
     core_new = _relocate_unit(core, CORE_OLD_VA, core_va, mappings)

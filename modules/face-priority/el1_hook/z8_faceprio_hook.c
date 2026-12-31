@@ -382,7 +382,7 @@ static inline __attribute__((always_inline)) uint32_t fp_read_photo_af_area_setd
     if (*(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_VIDEO_SW_VA != 0u) {
         return Z8_SETDB_AF_AREA_UNSET;
     }
-    uint32_t m = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_AF_AREA_MODE_VA;
+    uint32_t m = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_AF_AREA_NOW_VA;
     return z8_setdb_af_area_is_valid(m) ? m : Z8_SETDB_AF_AREA_UNSET;
 }
 static inline const volatile int16_t *fp_af_area_q12_rect(void) {
@@ -1409,10 +1409,7 @@ FP_R110_SECTION static int fp_det_mode_changed(z8_fp_a0_state_t *a0, const z8_su
          * detector_flags[] rotation into c_mask (that caused 7-9 Hz blue<->white/yellow
          * flicker in Auto mode by repeatedly calling fp_reset_reid_hyst_and_epoch!). */
         (void)db;
-        uint32_t pv  = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_VIDEO_SW_VA;
-        uintptr_t mva = (pv != 0u) ? (uintptr_t)Z8_DRAM_VIDEO_SUBJ_DETECT_VA
-                                   : (uintptr_t)Z8_DRAM_PHOTO_SUBJ_DETECT_VA;
-        uint32_t md  = *(const volatile uint32_t *)mva & 0x0Fu;
+        uint32_t md  = z8_subject_in_effect();
         uint32_t sen = *(const volatile uint8_t *)(uintptr_t)Z8_DRAM_SS_SUBJ_DET_ENABLE ? 0x10u : 0u;
         uint32_t cur_bm = 0x80u | sen | md;
         if ((bm_reg & 0x80u) != 0u && bm_reg != cur_bm) {

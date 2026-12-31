@@ -24,6 +24,7 @@
 #include "slotcard_cfg.h"
 #include "sq_engine.h"
 #include "fp_f2_ui.h"
+#include "z8_bird_af.h"
 
 /* ============================================================================
  * 1. Native Menu Constants (Setup Menu 0x297 Row 0 -> Child Page 0x5D5)
@@ -176,6 +177,7 @@ int  sq_native_lookup_text(int32_t language, uint32_t text_id,
 int ext_menu_entry(void *page);
 int ext_menu_exit(void *page);
 int ext_menu_refresh(void *page);
+int ext_menu_nav_action(void *action);
 int ext_menu_activate(void *action);
 int ext_menu_back_action(void *action);
 int ext_menu_help_action(void *action);
@@ -295,6 +297,7 @@ typedef struct {
     uint32_t af_c2_hd_mode;
     uint32_t af_birds;            /* the subject is Birds: scene, style and stability do not apply */
     uint32_t af_bird_on;
+    struct z8_bird_options af_bird;
     uint32_t af_c2_submits;
 } ExtSnapshot;
 
@@ -324,7 +327,6 @@ void ext_cfg_apply_face_auto_learn(uint32_t auto_learn_on);
 void ext_cfg_apply_face_trigger_mode(uint32_t trigger_mode);
 void ext_cfg_apply_face_gal_op(uint32_t op, uint32_t slot);
 void ext_cfg_follow_subject(uint32_t on);
-void ext_cfg_bird_af(uint32_t on);
 void ext_cfg_apply_af_opt(uint32_t master_on, uint32_t preset, uint32_t pol_feat_mask,
                           uint32_t b1_feat_mask, uint32_t wave2_on);
 void ext_cfg_apply_af_c2(uint32_t c2_hd_mode);

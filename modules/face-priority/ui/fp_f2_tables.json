@@ -12,13 +12,13 @@
     "fp_f2_row118_events_count": 15
   },
   "cjk_glyph_audit": {
-    "label4_entries": 2,
-    "zh_cn_used": 25,
+    "label4_entries": 10,
+    "zh_cn_used": 72,
     "zh_cn_missing": 0,
-    "zh_tw_used": 25,
+    "zh_tw_used": 71,
     "zh_tw_missing": 0,
-    "ja_used": 29,
+    "ja_used": 76,
     "ja_stock_missing": 0
   },
-  "generated_c_sha256": "28683d8955a0e156300eab81353b0b94a20139b88f1c2253bc5c5a2d9b1f464e"
+  "generated_c_sha256": "29ef59e0946742f81d7d079d6228e1dbc0b636f05c8bbf4f11fc84e8020799aa"
 }

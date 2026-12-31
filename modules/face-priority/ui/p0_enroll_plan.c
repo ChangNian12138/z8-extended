@@ -695,6 +695,7 @@ uint32_t p0_enroll_session_confirm(P0EnrollSession *sess,
     return PBF_OK;
 }
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 /* ============================================================================
  * 4. 600x380 RGBA8888 Avatar Confirm & Auto-Supplement Renderer
  * ============================================================================ */
@@ -1051,3 +1052,4 @@ void p0_enroll_confirm_render_rgba(const P0EnrollSession *sess,
                                        extracted_rgb565 ? extracted_rgb565 : sess->thumb_rgb565,
                                        ext_w, ext_h, rgba_out);
 }
+#endif /* !Z8_UI_LVGL */

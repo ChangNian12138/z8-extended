@@ -138,6 +138,7 @@ def audit_bank_overlaps(spans: list[BankSpan]) -> list[tuple[BankSpan, BankSpan]
     return overlaps
 
 
+VALID_UI_BACKENDS: tuple[str, ...] = ('scene', 'lvgl')
 def build_plan(
     *,
     profile: str = 'full',
@@ -145,17 +146,20 @@ def build_plan(
     disable: list[str] | None = None,
     with_nfp: bool = False,
     with_spaf: bool = False,
-    with_wav: bool = False,
+    bird_spaf_gates: bool = False,
     no_xm6: bool = False,
     skip_fontzh: bool = False,
     zone_start: int | None = None,
+    ui_backend: str = 'scene',
 ) -> dict:
     """Produce a deterministic, overlap-checked build plan dictionary."""
+    if ui_backend not in VALID_UI_BACKENDS:
+        raise ValueError(f'Unknown UI backend {ui_backend!r}; available: {list(VALID_UI_BACKENDS)}')
     registry = load_registry()
     enabled = resolve_selection(registry, profile=profile, enable=enable, disable=disable)
     # A module with requires_compat exists only when each adapter it names is
     # active in this build. It moves from enabled to disabled.
-    active_compat = ({'nfp'} if with_nfp else set()) | ({'spaf'} if with_spaf else set()) | ({'wav'} if with_wav else set())
+    active_compat = ({'nfp'} if with_nfp else set()) | ({'spaf'} if with_spaf else set())
     enabled = [m for m in enabled
                if set(registry['modules'][m].get('requires_compat', ())) <= active_compat]
     disabled = [m for m in registry['modules'] if m not in enabled]
@@ -192,9 +196,12 @@ def build_plan(
         'zone_start': start,
         'compat_nfp_enabled': with_nfp,
         'compat_spaf_enabled': with_spaf,
-        'compat_wav_enabled': with_wav,
+        'bird_spaf_gates': bool(bird_spaf_gates),
         'xm6_dsp_enabled': not no_xm6,
         'font_cjk_enabled': not skip_fontzh,
+        'ui_backend': ui_backend,
+        'ui_direct_paint': ui_backend == 'lvgl',
+        'ui_zone_placed': ui_backend == 'lvgl',
         'total_bank_bytes': sum(s.size for s in spans),
         'banks': [
             {
