@@ -574,10 +574,35 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
     return req
 
 
-def ui_page_sources() -> list[str]:
-    """Menu page files listed in core/ui/pages.def, each once."""
+def parse_pages_def(text: str, defines: set[str] | frozenset[str] = frozenset()) -> list[str]:
+    """Extract active Z8UI_PAGE source paths from pages.def, honoring #ifdef/#ifndef/#else/#endif."""
+    active_stack: list[bool] = []
+    sources: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith('#ifdef '):
+            sym = line[7:].strip().split()[0]
+            active_stack.append(sym in defines)
+        elif line.startswith('#ifndef '):
+            sym = line[8:].strip().split()[0]
+            active_stack.append(sym not in defines)
+        elif line == '#else':
+            if active_stack:
+                active_stack[-1] = not active_stack[-1]
+        elif line == '#endif':
+            if active_stack:
+                active_stack.pop()
+        elif all(active_stack):
+            m = re.match(r'^Z8UI_PAGE\(.*"([^"]+)"\)$', line)
+            if m and m.group(1) not in sources:
+                sources.append(m.group(1))
+    return sources
+
+
+def ui_page_sources(defines: set[str] | frozenset[str] = frozenset()) -> list[str]:
+    """Menu page files listed in core/ui/pages.def for the active defines, each once."""
     text = (REPO_ROOT / 'core/ui/pages.def').read_text(encoding='utf-8')
-    return list(dict.fromkeys(re.findall(r'^Z8UI_PAGE\(.*"([^"]+)"\)$', text, re.M)))
+    return parse_pages_def(text, defines)
 
 
 Z8UI_EXPECTED_LVGL_VERSION = (9, 6, 1)
@@ -628,7 +653,9 @@ def check_paths_for_plan(plan: dict, *, font_path: Path | None = None, with_z8ui
     if plan.get('ui_backend') == 'lvgl':
         for extra in (
             REPO_ROOT / 'core/ui/z8ui_entry_abi.h',
-            REPO_ROOT / 'core/ui/z8_face_lvgl_adapter.c',
+            REPO_ROOT / 'core/ui/z8ui_shared_host.h',
+            REPO_ROOT / 'core/ui/z8ui_shared_host.c',
+            REPO_ROOT / 'modules/face-priority/ui/z8_face_lvgl_adapter.c',
             REPO_ROOT / 'modules/face-priority/ui/z8_face_lvgl_bridge.h',
             REPO_ROOT / 'modules/face-priority/ui/z8_face_lvgl_bridge.c',
         ):
@@ -684,6 +711,7 @@ def _compile_z8ui_objects(
     z8ext_incs = [
         '-I', str(ui_sdk),
         '-I', str(REPO_ROOT / 'core/ui'),
+        '-I', str(REPO_ROOT / 'core/font/include'),
         '-I', str(REPO_ROOT / 'core/include'),
         '-I', str(REPO_ROOT / 'core/display/include'),
         '-I', str(REPO_ROOT / 'core/layer0'),
@@ -728,7 +756,9 @@ def _compile_z8ui_objects(
         ui_rt / 'z8_refresh.c',
         REPO_ROOT / 'core/ui/z8_present_scene.c',
         REPO_ROOT / 'core/ui/z8_present_native.c',
-        REPO_ROOT / 'core/ui/z8_face_lvgl_adapter.c',
+        REPO_ROOT / 'core/ui/z8ui_shared_host.c',
+        REPO_ROOT / 'modules/face-priority/ui/z8_face_lvgl_adapter.c',
+        REPO_ROOT / 'modules/face-priority/ui/z8_face_lvgl_bridge.c',
     ]
     objs: list[Path] = []
     for idx, src in enumerate(z8ui_srcs):
@@ -1792,8 +1822,6 @@ SECTIONS {
     cc_pool.add([live_clang, *ext_flags, '-c', str(fp_ui / 'z8_face_inspector.c'), '-o', str(uxgrid_objs[0])], uxgrid_objs[0])
     p0ux_objs: list[Path] = []
     p0ux_rel = ['p0_face_grid.c', 'p0_strict_enroll.c', 'p0_enroll_plan.c', 'z8_p0_ux_bridge.c']
-    if use_z8ui_lvgl:
-        p0ux_rel.append('z8_face_lvgl_bridge.c')
     for rel in p0ux_rel:
         o = obj / f'v71nf_p0ux_{rel}.o'
         p0ux_objs.append(o)
@@ -1939,7 +1967,10 @@ SECTIONS {
         *(('v71nf_bird',) if bird_objs else ()),
         *(('v71nf_font', 'v71nf_z8ui') if use_z8ui_lvgl else ()),
     )
-    zone_constants = ('.bird_f2',) if bird_objs else ()
+    zone_constants = (
+        *(('.bird_f2',) if bird_objs else ()),
+        *(('.z8ui.face',) if use_z8ui_lvgl else ()),
+    )
     zone_code, zone_state = linker_sections(zone_modules, plan['zone_start'], stateless_prefixes, zone_constants)
     zone_section = f"""
   .boot_zone {BOOT_ZONE[0]:#x} : {{
@@ -2287,8 +2318,7 @@ SECTIONS {{
     *v71nf_aicore_z8_ai_bluebox.c.o(.face_ux_p0)
     *v71nf_fc2z_z8_people_async_coord.c.o(.face_c2_zoom.text.z8_fhb1_people_worker_step .face_c2_zoom.text.fhb_ensure_body_model)
     *v71nf_ext_z8_nf_ptp.c.o(.text* .r463_* .ai_* .face_* .ext_* .rodata*)
-    *(.birdnp_v2.z8ui_face*)
-    *v71nf_p0ux_z8_face_lvgl_bridge.c.o(.text* .rodata*)
+
     . = ALIGN(16);
     *(.rodata.pbf462*)
   }}
@@ -2953,10 +2983,6 @@ SECTIONS {
 
     # RAM init patches: Setup Ext (2) + Native S&Q (8) + Native Photo f2 (3) + optional Photo LUT Row 47 (2)
     gen_ext = load_mod('z8ext_gen_ext', ext_menu_dir / 'gen_ext_menu_tables.py')
-    if plan['font_cjk_enabled']:
-        gen_ext.audit_stage3_cjk_glyphs(stage0_bytes, gen_ext.menu_texts(ext_menu_dir / 'ext_menu_ui.c') + features.label_source(selected)
-                                        + (REPO_ROOT / 'modules/bird-af/bird_menu.c').read_text(encoding='utf-8'),
-                                        s3_fonts / 'cjk_ext_1.hif', s3_fonts / 'cjk_ext_2.hif')
     gen_fpf2 = load_mod('z8ext_gen_fpf2', fp_ui / 'gen_fp_f2_tables.py')
     ram_patches = [
         ('core', gen_ext.build_ram_init_patches(

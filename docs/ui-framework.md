@@ -122,9 +122,11 @@ The framework does not store settings. In `core/runtime/ext_menu/`, using `portr
 
 ## What is not covered
 
+The Bird AF settings page (`VIEW_BIRD`, number 16) stays `Z8UI_LEGACY` on purpose. `bird-af` is an optional module and its text lives in the feature zone. `Z8UI_PAGE` links its source file always, so the page cannot use it yet.
+
 | Surface | Where it lives |
 | :--- | :--- |
-| Extension pages marked `Z8UI_LEGACY` in `pages.def` (C64, diagnostics, S&Q, face priority, AF) | `ext_menu_ui.c`. Fix bugs there; move the page to a table before adding much to it |
+| Extension pages marked `Z8UI_LEGACY` in `pages.def` (C64, diagnostics, S&Q, face priority, AF, Bird AF settings) | `ext_menu_ui.c`. Fix bugs there; move the page to a table before adding much to it |
 | LUT browser (`0x5D6`), S&Q page (`0x551`) and their native rows | the generators of `lut-3d` and `sq-video` |
 | Custom controls `f2` / `g1` / `g2` and the `i` menu | `modules/face-priority/ui`, `modules/sq-video` |
 | Anything drawn over the live view | the module that draws it |

@@ -90,7 +90,7 @@ class UiBackendSwitchTests(unittest.TestCase):
                 'pick_str4(lang, "EN", "简体", "繁體", "日本語");\n',
                 encoding='utf-8',
             )
-            (root / 'core/ui/z8_face_lvgl_adapter.c').write_text(
+            (root / 'modules/face-priority/ui/z8_face_lvgl_adapter.c').write_text(
                 'const char *s = "▶正面";\n',
                 encoding='utf-8',
             )
@@ -169,6 +169,30 @@ class UiBackendSwitchTests(unittest.TestCase):
             self.assertTrue(payload['ok'])
             self.assertEqual(payload['ui_backend'], 'lvgl')
             self.assertTrue(payload['ui_direct_paint'])
+
+    def test_pages_def_conditional_filtering(self):
+        from core.pipeline.builder import parse_pages_def, ui_page_sources
+        from core.runtime.ext_menu.gen_ext_menu_tables import _parse_pages_def
+
+        default_pages = ui_page_sources()
+        self.assertIn('core/ui/root_page.c', default_pages)
+        self.assertNotIn('core/ui/plugin_page.c', default_pages)
+
+        with_plugins = ui_page_sources(frozenset({'Z8_UI_PLUGIN_MANAGER'}))
+        self.assertIn('core/ui/plugin_page.c', with_plugins)
+
+        sample = (
+            'Z8UI_PAGE(A, 0, a, "a.c")\n'
+            '#ifdef FOO\n'
+            'Z8UI_PAGE(B, 1, b, "b.c")\n'
+            '#else\n'
+            'Z8UI_PAGE(C, 2, c, "c.c")\n'
+            '#endif\n'
+        )
+        self.assertEqual(parse_pages_def(sample), ['a.c', 'c.c'])
+        self.assertEqual(parse_pages_def(sample, frozenset({'FOO'})), ['a.c', 'b.c'])
+        self.assertEqual(_parse_pages_def(sample), ['a.c', 'c.c'])
+        self.assertEqual(_parse_pages_def(sample, frozenset({'FOO'})), ['a.c', 'b.c'])
 
 
 if __name__ == '__main__':

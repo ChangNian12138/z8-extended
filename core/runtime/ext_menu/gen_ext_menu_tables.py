@@ -453,11 +453,33 @@ def generate_c(main_bytes: bytes) -> str:
     return "\n".join(L)
 
 
-def menu_text_sources(ui_c: Path = DEFAULT_UI_C) -> str:
+def _parse_pages_def(text: str, defines: frozenset[str] = frozenset()) -> list[str]:
+    active_stack: list[bool] = []
+    sources: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("#ifdef "):
+            active_stack.append(line[7:].strip().split()[0] in defines)
+        elif line.startswith("#ifndef "):
+            active_stack.append(line[8:].strip().split()[0] not in defines)
+        elif line == "#else":
+            if active_stack:
+                active_stack[-1] = not active_stack[-1]
+        elif line == "#endif":
+            if active_stack:
+                active_stack.pop()
+        elif all(active_stack):
+            m = re.match(r'^Z8UI_PAGE\(.*"([^"]+)"\)$', line)
+            if m and m.group(1) not in sources:
+                sources.append(m.group(1))
+    return sources
+
+
+def menu_text_sources(ui_c: Path = DEFAULT_UI_C, defines: frozenset[str] = frozenset()) -> str:
     """All sources with menu text, with help entries rewritten as LABEL4(...)."""
     root = HERE.parents[2]
     pages = (root / "core/ui/pages.def").read_text(encoding="utf-8")
-    listed = dict.fromkeys(re.findall(r'^Z8UI_PAGE\(.*"([^"]+)"\)$', pages, re.M))
+    listed = _parse_pages_def(pages, defines)
     bird_menu = root / "modules/bird-af/bird_menu.c"
     files = [ui_c, root / "core/ui/z8_ui.c", *(root / f for f in listed)]
     if bird_menu.is_file():

@@ -26,7 +26,7 @@ class MenuPageIndexTests(unittest.TestCase):
         self.assertEqual(sorted(int(m[3]) for m in self.entries), list(range(len(ids))))
 
     def test_sources_match_the_files(self):
-        listed = set(ui_page_sources())
+        listed = set(ui_page_sources(frozenset({'Z8_UI_PLUGIN_MANAGER'})))
         found = {p.relative_to(REPO_ROOT).as_posix()
                  for pattern in ('core/ui/*_page.c', 'modules/*/ui/*_page.c') for p in REPO_ROOT.glob(pattern)}
         self.assertEqual(listed, found, 'pages.def and the *_page.c files differ')
