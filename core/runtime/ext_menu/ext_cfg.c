@@ -336,7 +336,14 @@ static void fs_cfg_resolve_snapshot(Z8FilmSimConfig *out,
     }
 }
 
+static void ext_af_cfg_reset_defaults(ExtAfOptCfg *c) {
+    c->c2_hd_mode = Z8_AF_C2_AUTO;
+    c->bird_af    = 0u;
+    memset(&c->bird, 0, sizeof(c->bird));
+}
+
 #ifdef V71R7_HOST_TEST
+void ext_af_cfg_reset_defaults_host(ExtAfOptCfg *c)             { ext_af_cfg_reset_defaults(c); }
 void ext_fs_cfg_finalize_host(Z8FilmSimConfig *c, uint32_t seq) { fs_cfg_finalize(c, seq); }
 int  ext_fs_cfg_valid_host(const Z8FilmSimConfig *c)            { return fs_cfg_valid(c); }
 void ext_fs_cfg_default_host(Z8FilmSimConfig *c)                { fs_cfg_default(c); }
@@ -1864,7 +1871,9 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
         ext_cfg_apply_face_trigger_mode(Z8_ENROLL_TRIG_MANUAL);
         __atomic_store_n(&ctx->af_request, af_pack(0, Z8_AF_PRESET_BIRD, Z8_POL_V2_FEAT_ALL,
                                                    Z8_B1_FEAT_ALL, 1), __ATOMIC_RELEASE);
-        ctx->af_cfg.c2_hd_mode = Z8_AF_C2_AUTO;
+        ext_af_cfg_reset_defaults(&ctx->af_cfg);
+        z8_bird_af_set(1);
+        z8_bird_af_options(&ctx->af_cfg.bird);
         ext_cfg_publish_c2_word(Z8_AF_C2_AUTO);
         ext_cfg_apply_pref_drive(SC_DRIVE_AUTO);
         ext_cfg_apply_c64_limit(64u);
