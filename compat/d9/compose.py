@@ -26,8 +26,6 @@ import argparse
 import binascii
 import hashlib
 import json
-import os
-import shutil
 import struct
 import sys
 from pathlib import Path
@@ -52,17 +50,6 @@ from core.package.z8_package import (  # noqa: E402
 
 def sha256(data: bytes | bytearray) -> str:
     return hashlib.sha256(bytes(data)).hexdigest()
-
-
-def _default_llvm_bin() -> str:
-    env = os.environ.get('Z8_LLVM_BIN', '').strip()
-    if env:
-        return env
-    for name in ('clang-21', 'clang'):
-        found = shutil.which(name)
-        if found:
-            return str(Path(found).resolve().parent)
-    return ''
 
 
 def _stamp_grown(main: bytearray, version: str, tag: str) -> int:

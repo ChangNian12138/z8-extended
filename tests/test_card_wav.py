@@ -138,6 +138,11 @@ class CardWavModuleTests(unittest.TestCase):
         self.assertEqual(by_name['card_wav_rect_h1']['new_hex'], struct.pack('<H', 416).hex())
         self.assertEqual(by_name['card_wav_refresh_fn']['new_hex'], struct.pack('<Q', syms['mark2_sound_refresh']).hex())
 
+    def test_builder_emits_ir_and_audits_card_wav_tables(self):
+        src = (ROOT / 'core/pipeline/builder.py').read_text(encoding='utf-8')
+        self.assertTrue("ir_command(cw_cmd, o_cw.with_suffix('.ll'))" in src, 'missing IR emission for card_wav_tables.c')
+        self.assertTrue('for o in card_wav_tbl_objs:' in src, 'missing fixed-address audit for card_wav_tbl_objs')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -500,7 +500,7 @@ The phase cells tell the distance of what stands out most, and that is not alway
 | :--- | :--- | :--- |
 | `BIRD_SUBJECT` | `5u` | Birds, as the subject setting counts. `bird_is_subject` compares it with the subject in effect, `z8_subject_in_effect`. |
 | `BIRD_NONE_MS` | `500u` | A worker silent for so long has stopped: the stock firmware goes on. |
-| `BIRD_ANCHOR_VA` | `UINT64_C(0x0A1171D380)` | 16 B (0xD380..0xD38F), boot-zeroed DRAM. |
+| `BIRD_ANCHOR_VA` | `UINT64_C(0x0A1171D380)` | 120 B (0xD380..0xD3F7), boot-zeroed DRAM (`BIRD_DYNAMIC_VA` at `+0x10`). |
 | `BIRD_ANCHOR_MAGIC` | `UINT32_C(0x31464142)` | 'BAF1'. |
 
 What the tasks of the camera tell each other about birds, and where the module keeps its memory. Every record has one writer. A reader copies it and looks at the count before and after; nobody waits, nobody locks.

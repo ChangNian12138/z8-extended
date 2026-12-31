@@ -609,6 +609,16 @@ def validate_z8ui_checkout(z8ui_dir: Path | None) -> list[str]:
         if actual != Z8UI_EXPECTED_LVGL_VERSION:
             exp_s = '.'.join(str(x) for x in Z8UI_EXPECTED_LVGL_VERSION)
             errors.append(f'Z8UI LVGL version mismatch: expected {exp_s}, found {actual}')
+    bridge_c = root / 'adapter/z8ui_z8ext_bridge.c'
+    if not bridge_c.is_file():
+        errors.append('Z8UI missing bridge adapter: adapter/z8ui_z8ext_bridge.c')
+    else:
+        bridge_text = bridge_c.read_text(encoding='utf-8', errors='replace')
+        if 'VIEW_BIRD' not in bridge_text:
+            errors.append(
+                'Z8UI checkout is too old (missing VIEW_BIRD support in adapter/z8ui_z8ext_bridge.c; '
+                'requires GoldJohnKing/Z8UI >= e26e6f2)'
+            )
     return errors
 
 
@@ -1719,7 +1729,7 @@ SECTIONS {
         o = obj / f'v71nf_bird_{Path(name).name}.o'
         bird_objs.append(o)
         if name.endswith('.S'):
-            bird_flags = ['--target=aarch64-none-elf', '-mcpu=cortex-a53', *(['-DZ8_SPAF'] if (plan['compat_spaf_enabled'] or bird_spaf_gates) else [])]
+            bird_flags = ['--target=aarch64-none-elf', '-mcpu=cortex-a53', *(['-DZ8_SPAF'] if (plan['compat_spaf_enabled'] or plan.get('bird_spaf_gates') or bird_spaf_gates) else [])]
         elif name in BIRD_AF_SCALAR:
             bird_flags = [*bird_common, '-Oz', '-mgeneral-regs-only']
         elif name in BIRD_AF_LOOPS:
@@ -1747,7 +1757,10 @@ SECTIONS {
         card_wav_tables.write_text(gen_card_wav.generate_tables_c(stage0_bytes), encoding='utf-8')
         o_cw = obj / 'zone_card-wav_gen_tables.c.o'
         card_wav_tbl_objs.append(o_cw)
-        cc_pool.add(compile_command(live_clang, obj, {'include': []}, card_wav_tables.name, inc_dir, o_cw), o_cw)
+        cw_cmd = compile_command(live_clang, obj, {'include': []}, card_wav_tables.name, inc_dir, o_cw)
+        cc_pool.add(cw_cmd, o_cw)
+        o_cw.with_suffix('.ll').unlink(missing_ok=True)
+        cc_pool.add(ir_command(cw_cmd, o_cw.with_suffix('.ll')), o_cw.with_suffix('.ll'))
     # The shared service of these modules and the tables for this selection are in the zone as well.
     feature_sources = [*(REPO_ROOT / 'core/runtime/features' / name for name in FEATURE_UNITS), feature_tables, absent_exports]
     feature_objs = [obj / f'{CORE_PREFIX}_{src.name}.o' for src in feature_sources]
@@ -1918,6 +1931,10 @@ SECTIONS {
             if fixed := protected_addresses(unit_constants(o)):
                 raise ValueError(f'module:{mid}: {unit} uses the fixed addresses {", ".join(map(hex, fixed[:6]))} of the extension. '
                                  'Use a symbol or a static variable')
+    for o in card_wav_tbl_objs:
+        if fixed := protected_addresses(unit_constants(o)):
+            raise ValueError(f'module:card-wav: {o.name} uses the fixed addresses {", ".join(map(hex, fixed[:6]))} of the extension. '
+                             'Use a symbol or a static variable')
     stateless_prefixes = (
         *(('v71nf_bird',) if bird_objs else ()),
         *(('v71nf_font', 'v71nf_z8ui') if use_z8ui_lvgl else ()),
@@ -3194,6 +3211,7 @@ SECTIONS {
         'compat_nfp_applied': bool(nfp_receipt),
         'compat_spaf_applied': bool(spaf_receipt),
         'compat_spaf': spaf_receipt,
+        'bird_spaf_gates': bool(plan.get('bird_spaf_gates') or bird_spaf_gates),
         'xm6_core2': core2_meta,
     }
     (out / 'manifest.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')

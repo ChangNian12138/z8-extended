@@ -107,6 +107,7 @@ def main(argv: list[str] | None = None) -> int:
         disable=args.disable,
         with_nfp=with_nfp,
         with_spaf=bool(args.with_spaf),
+        bird_spaf_gates=args.bird_spaf_gates,
         no_xm6=args.no_xm6,
         skip_fontzh=args.skip_fontzh,
         zone_start=args.zone_start,

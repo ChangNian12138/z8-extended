@@ -14,7 +14,7 @@ from core.pipeline.registry import REPO_ROOT, build_plan
 
 
 def _make_fake_z8ui(root: Path, *, major: int = 9, minor: int = 6, patch: int = 1,
-                    omit: set[str] | None = None) -> Path:
+                    view_bird: bool = True, omit: set[str] | None = None) -> Path:
     omit = omit or set()
     for sub in ('lvgl', 'port', 'draw_openvg', 'adapter', 'tests'):
         if sub not in omit:
@@ -26,6 +26,14 @@ def _make_fake_z8ui(root: Path, *, major: int = 9, minor: int = 6, patch: int = 
             f'#define LVGL_VERSION_MAJOR {major}\n'
             f'#define LVGL_VERSION_MINOR {minor}\n'
             f'#define LVGL_VERSION_PATCH {patch}\n',
+            encoding='utf-8',
+        )
+    if 'adapter' not in omit and 'z8ui_z8ext_bridge.c' not in omit:
+        bridge_c = root / 'adapter/z8ui_z8ext_bridge.c'
+        bridge_c.write_text(
+            'int z8ui_view_is_config(unsigned v) { switch (v) { '
+            + ('case VIEW_BIRD: ' if view_bird else '')
+            + 'default: return 0; } }\n',
             encoding='utf-8',
         )
     return root
@@ -124,6 +132,10 @@ class UiBackendSwitchTests(unittest.TestCase):
             self.assertTrue(any('adapter' in e for e in errs_dir), errs_dir)
             errs_ver = validate_z8ui_checkout(_make_fake_z8ui(base / 'bad_ver', major=9, minor=5, patch=0))
             self.assertTrue(any('9.6.1' in e for e in errs_ver), errs_ver)
+            errs_bridge = validate_z8ui_checkout(_make_fake_z8ui(base / 'no_bridge', omit={'z8ui_z8ext_bridge.c'}))
+            self.assertTrue(any('z8ui_z8ext_bridge.c' in e for e in errs_bridge), errs_bridge)
+            errs_old = validate_z8ui_checkout(_make_fake_z8ui(base / 'old_z8ui', view_bird=False))
+            self.assertTrue(any('VIEW_BIRD' in e and 'e26e6f2' in e for e in errs_old), errs_old)
             self.assertTrue(validate_z8ui_checkout(None))
             self.assertTrue(validate_z8ui_checkout(base / 'missing'))
 

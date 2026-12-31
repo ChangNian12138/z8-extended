@@ -1,17 +1,16 @@
-# `compat/d9` — Z8EX D9 SPAF + card WAV composition
+# `compat/d9` — Z8EX D9 SPAF composition
 
-This directory contains the source of the SPAF + card-WAV port onto the
+This directory contains the source of the SPAF port onto the
 **Z8EX D9 Unified Diag** package (`04.71.d9`).  It applies the external
 `compat/spaf` adapter to the unmodified D9 package and
-re-stamps the result.
+re-stamps the result.  Card WAV shutter sound is now built in via
+`build.py --enable card-wav`.
 
 No upstream data, firmware, models or precomputed byte diffs are checked in.
-Both adapters read their unmodified external checkouts at build time:
+The adapter reads its unmodified external checkout at build time:
 
 - [South-Bridge/z8-single-point-subject-detection](https://github.com/South-Bridge/z8-single-point-subject-detection)
   `v36-lite` (`GPL-3.0`)
-- [PIPA12344/z8-card-wav](https://github.com/PIPA12344/z8-card-wav)
-  (`GPL-3.0-only`)
 
 ## Why SPAF uses a different bank on D9
 
@@ -77,13 +76,11 @@ python3 -B compat/d9/compose.py \
   --base /path/to/Z8_0471_d9_Unified_Diag/Z_8_0471.bin \
   --stock /path/to/Z_8_0311.bin \
   --with-spaf /path/to/z8-single-point \
-  --llvm-bin /usr/lib/llvm-21/bin \
-  --output-dir build/z8-d9-spaf-wav \
-  --patch-json build/z8-d9-spaf-wav/d9_spaf_wav_patch.json
+  --output-dir build/z8-d9-spaf \
+  --patch-json build/z8-d9-spaf/d9_spaf_patch.json
 ```
 
-Defaults: `--version 04.52`, `--tag d9`, both SPAF and WAV enabled.  Use
-`--no-spaf` / `--no-wav` for one feature only.  `--spaf-bank-lo` /
+Defaults: `--version 04.52`, `--tag d9`.  `--spaf-bank-lo` /
 `--spaf-bank-hi` override the relocated bank.  `--patch-json` writes a
 `d6-feature-diff/v1` patch from the original D9 MAIN to the output MAIN for
 packaging tools.
