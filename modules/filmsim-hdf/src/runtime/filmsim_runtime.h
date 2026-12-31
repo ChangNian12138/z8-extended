@@ -29,6 +29,7 @@ void filmsim_runtime_on_card_change(void);
  *   Photo->Movie/Playback layout transitions never see class 0x24 BUSY.
  * - pool_resume(): clears suspend gate so next ui_poll() lazily restores arena. */
 int  filmsim_play_pressed(void);
+void filmsim_play_inject_decode(uint32_t *decoded_words);
 uint32_t filmsim_play_sequence(void);
 void filmsim_runtime_note_photo_activity(void);
 uint32_t filmsim_runtime_pool_suspend(void);

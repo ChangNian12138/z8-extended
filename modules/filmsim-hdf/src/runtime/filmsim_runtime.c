@@ -790,6 +790,135 @@ static int filmsim_stock_playback_view(void)
 #endif
 }
 
+#define FS_PLAY_DEFER_NONE 0u
+#define FS_PLAY_DEFER_WAIT 1u
+#define FS_PLAY_DEFER_DOWN 2u
+#define FS_PLAY_DEFER_UP   3u
+#define FS_PLAY_QUIET_US   UINT32_C(500000)
+#define FS_PLAY_HOLD_US    UINT32_C(150000)
+#define FS_PLAY_RETRY_US   UINT32_C(1000000)
+#define FS_PLAY_DEFER_MAX_US UINT32_C(12000000)
+
+static int fs_play_photo_activity_recent(const struct filmsim_runtime_context *ctx)
+{
+    uint32_t last = __atomic_load_n(&ctx->reserved_lut_pad0, __ATOMIC_ACQUIRE);
+    if (!last) {
+        return 0;
+    }
+    uint32_t now = (uint32_t)z8_fs_plat_time_us();
+    return (uint32_t)(now - last) < FS_PLAY_QUIET_US;
+}
+
+static int fs_play_need_defer(struct filmsim_runtime_context *ctx)
+{
+    return fs_play_photo_busy(ctx) || fs_play_photo_activity_recent(ctx);
+}
+
+static int fs_current_view_is(uint32_t want)
+{
+    uintptr_t p = *(volatile uintptr_t *)(uintptr_t)UINT64_C(0xa032280c8);
+    if ((p & 7u) || p < UINT64_C(0xa00000000) ||
+        p > UINT64_C(0xa40000000) - 0x110u) {
+        return 0;
+    }
+    return (*(volatile uint32_t *)(p + 0x54u) & 0xFFFFu) == want;
+}
+
+static int fs_real_playback_view(void)
+{
+    return fs_current_view_is(2u) &&
+           *(volatile uint8_t *)(uintptr_t)UINT64_C(0xa03f31a6c) != 0u;
+}
+
+static void fs_play_defer_cancel(struct filmsim_runtime_context *ctx)
+{
+    atomic_store_explicit(&ctx->pending_play, 0u, memory_order_release);
+    __atomic_store_n(&ctx->reserved_lut_pad1, FS_PLAY_DEFER_NONE, __ATOMIC_RELEASE);
+}
+
+static void fs_play_keymgr_post(uint32_t bit)
+{
+    uint32_t keys[11];
+    memset(keys, 0, sizeof(keys));
+    FN(0x40d27274u, void (*)(uint32_t *))(keys);
+    if (bit) {
+        keys[1] |= UINT32_C(0x00000002);
+    } else {
+        keys[1] &= ~UINT32_C(0x00000002);
+    }
+    FN(0x40d271e4u, void (*)(const uint32_t *))(keys);
+}
+
+static void filmsim_deferred_play_step(struct filmsim_runtime_context *ctx)
+{
+    uint32_t stage = __atomic_load_n(&ctx->reserved_lut_pad1, __ATOMIC_ACQUIRE);
+    if (stage == FS_PLAY_DEFER_NONE) {
+        return;
+    }
+    uint64_t key = atomic_load_explicit(&ctx->pending_play, memory_order_acquire);
+    uint32_t now = (uint32_t)z8_fs_plat_time_us();
+    uint32_t started = (uint32_t)(key >> 32);
+    if (atomic_load_explicit(&ctx->stopped, memory_order_acquire) != 0u ||
+        atomic_load_explicit(&ctx->pool_suspended, memory_order_acquire) != 0u ||
+        (started && (uint32_t)(now - started) >= FS_PLAY_DEFER_MAX_US)) {
+        fs_play_defer_cancel(ctx);
+        return;
+    }
+    if (fs_real_playback_view()) {
+        uint32_t target = fs_play_target_shot(ctx);
+        if (target) {
+            atomic_store_explicit(&ctx->play_through_seq, target, memory_order_release);
+        }
+        fs_play_defer_cancel(ctx);
+        return;
+    }
+    if (stage == FS_PLAY_DEFER_WAIT) {
+        if (!fs_current_view_is(3u) || fs_play_photo_busy(ctx) ||
+            fs_play_photo_activity_recent(ctx)) {
+            return;
+        }
+        uint32_t target = filmsim_play_target(ctx);
+        uint32_t start = started ? started : (now ? now : 1u);
+        atomic_store_explicit(&ctx->pending_play,
+                              ((uint64_t)start << 32) | target,
+                              memory_order_release);
+        fs_play_keymgr_post(1u);
+        __atomic_store_n(&ctx->pad0, now ? now : 1u, __ATOMIC_RELEASE);
+        __atomic_store_n(&ctx->reserved_lut_pad1, FS_PLAY_DEFER_DOWN, __ATOMIC_RELEASE);
+        return;
+    }
+    uint32_t t0 = __atomic_load_n(&ctx->pad0, __ATOMIC_ACQUIRE);
+    if (stage == FS_PLAY_DEFER_DOWN) {
+        if ((uint32_t)(now - t0) >= FS_PLAY_HOLD_US) {
+            fs_play_keymgr_post(0u);
+            __atomic_store_n(&ctx->pad0, now ? now : 1u, __ATOMIC_RELEASE);
+            __atomic_store_n(&ctx->reserved_lut_pad1, FS_PLAY_DEFER_UP, __ATOMIC_RELEASE);
+        }
+        return;
+    }
+    if (stage == FS_PLAY_DEFER_UP && (uint32_t)(now - t0) >= FS_PLAY_RETRY_US) {
+        if (fs_current_view_is(3u)) {
+            __atomic_store_n(&ctx->reserved_lut_pad1, FS_PLAY_DEFER_WAIT, __ATOMIC_RELEASE);
+        } else if (!fs_real_playback_view()) {
+            fs_play_defer_cancel(ctx);
+        }
+    }
+}
+
+void filmsim_play_inject_decode(uint32_t *decoded_words)
+{
+    if (!decoded_words) {
+        return;
+    }
+    struct filmsim_runtime_context *ctx = filmsim_ctx_get();
+    if (!ctx) {
+        return;
+    }
+    if (__atomic_load_n(&ctx->reserved_lut_pad1, __ATOMIC_ACQUIRE) == FS_PLAY_DEFER_DOWN) {
+        decoded_words[1] |= UINT32_C(0x00000002);
+    }
+}
+
 #if defined(__aarch64__) && defined(__ELF__) && !defined(FILMSIM_HOST_TEST)
 __attribute__((section(".reserve_slot_b.play_key"),noinline,minsize))
 #endif
@@ -804,6 +933,11 @@ int filmsim_play_pressed(void)
         atomic_store_explicit(&ctx->pending_play, 0u, memory_order_release);
         return 1;
     }
+    uint32_t defer_stage = __atomic_load_n(&ctx->reserved_lut_pad1, __ATOMIC_ACQUIRE);
+    if (defer_stage != FS_PLAY_DEFER_NONE) {
+        fs_play_bind_prefirst_pending(ctx);
+        return defer_stage == FS_PLAY_DEFER_DOWN ? 1 : 0;
+    }
 #if FILMSIM_HDA_ENABLED
     Z8HdfAsyncEngine *hda = filmsim_async_get(ctx);
     if (atomic_load_explicit(&ctx->play_through_seq, memory_order_acquire) ||
@@ -817,17 +951,26 @@ int filmsim_play_pressed(void)
         return 1;
     }
     if (fs_play_photo_busy(ctx)) {
-        /* Do not swallow PLAY while a still is being developed. The stock
-         * layout switch waits for the current shot (bounded), while the CPU2
-         * worker retires completed slots before Playback carves its reserve. */
+        /* Swallow PLAY while photo work is active; the CPU2 worker replays
+         * the real key through the stock key manager once processing is quiet. */
         uint64_t key = (z8_fs_plat_time_us() << 32) | filmsim_play_target(ctx);
         atomic_store_explicit(&ctx->pending_play, key, memory_order_release);
+        __atomic_store_n(&ctx->reserved_lut_pad1, FS_PLAY_DEFER_WAIT, __ATOMIC_RELEASE);
         if (hda) {
             z8_hdf_async_set_playback_priority(hda, 1u);
         }
-        return 1;
+        return 0;
     }
     if (hda && z8_hdf_async_is_busy(hda)) {
+        return 0;
+    }
+    if (fs_play_need_defer(ctx)) {
+        uint64_t key = (z8_fs_plat_time_us() << 32) | filmsim_play_target(ctx);
+        atomic_store_explicit(&ctx->pending_play, key, memory_order_release);
+        __atomic_store_n(&ctx->reserved_lut_pad1, FS_PLAY_DEFER_WAIT, __ATOMIC_RELEASE);
+        if (hda) {
+            z8_hdf_async_set_playback_priority(hda, 1u);
+        }
         return 0;
     }
     uint64_t key = (z8_fs_plat_time_us() << 32) | filmsim_play_target(ctx);
@@ -844,7 +987,14 @@ int filmsim_play_pressed(void)
     if (fs_play_photo_busy(ctx)) {
         uint64_t key = (z8_fs_plat_time_us() << 32) | filmsim_play_target(ctx);
         atomic_store_explicit(&ctx->pending_play, key, memory_order_release);
-        return 1;
+        __atomic_store_n(&ctx->reserved_lut_pad1, FS_PLAY_DEFER_WAIT, __ATOMIC_RELEASE);
+        return 0;
+    }
+    if (fs_play_need_defer(ctx)) {
+        uint64_t key = (z8_fs_plat_time_us() << 32) | filmsim_play_target(ctx);
+        atomic_store_explicit(&ctx->pending_play, key, memory_order_release);
+        __atomic_store_n(&ctx->reserved_lut_pad1, FS_PLAY_DEFER_WAIT, __ATOMIC_RELEASE);
+        return 0;
     }
     uint64_t key = (z8_fs_plat_time_us() << 32) | filmsim_play_target(ctx);
     atomic_store_explicit(&ctx->pending_play, key, memory_order_release);
@@ -1827,6 +1977,7 @@ static void filmsim_photo_worker_entry(void *arg)
         int rev_did = 0;
 #endif
         filmsim_photo_worker_step(ctx);
+        filmsim_deferred_play_step(ctx);
 #if FILMSIM_HDA_ENABLED
         if (hda && (filmsim_play_sequence() != 0u ||
                     __atomic_load_n(&hda->playback_priority, __ATOMIC_ACQUIRE) != 0u) &&
@@ -1885,6 +2036,9 @@ static void filmsim_photo_worker_entry(void *arg)
                         (atomic_load_explicit(&ctx->dormant, memory_order_acquire) &&
                          !rt_lut_is_active() && !hda_busy);
             delay_ms = quiet ? 20u : 2u;
+        }
+        if (__atomic_load_n(&ctx->reserved_lut_pad1, __ATOMIC_ACQUIRE) != FS_PLAY_DEFER_NONE) {
+            delay_ms = 5u;
         }
         FS_SLEEP_MS(delay_ms);
     }
@@ -3792,10 +3946,12 @@ void filmsim_runtime_playback_enter(void)
     if (ctx) {
         if (atomic_load_explicit(&ctx->play_through_seq, memory_order_acquire) != 0u) {
             atomic_store_explicit(&ctx->pending_play, 0u, memory_order_release);
+            __atomic_store_n(&ctx->reserved_lut_pad1, FS_PLAY_DEFER_NONE, __ATOMIC_RELEASE);
             return;
         }
         atomic_store_explicit(&ctx->play_through_seq, filmsim_play_target(ctx), memory_order_release);
         atomic_store_explicit(&ctx->pending_play, 0u, memory_order_release);
+        __atomic_store_n(&ctx->reserved_lut_pad1, FS_PLAY_DEFER_NONE, __ATOMIC_RELEASE);
 #if FILMSIM_HDA_ENABLED
         Z8HdfAsyncEngine *hda = filmsim_async_get(ctx);
 #endif
@@ -3820,6 +3976,7 @@ void filmsim_runtime_playback_mark(void)
     }
     if (atomic_load_explicit(&ctx->play_through_seq, memory_order_acquire) != 0u) {
         atomic_store_explicit(&ctx->pending_play, 0u, memory_order_release);
+        __atomic_store_n(&ctx->reserved_lut_pad1, FS_PLAY_DEFER_NONE, __ATOMIC_RELEASE);
         return;
     }
     /* Never mark Playback while an NFSP slot still owns an image/encoder.
@@ -3829,6 +3986,7 @@ void filmsim_runtime_playback_mark(void)
         return;
     }
     atomic_store_explicit(&ctx->pending_play, 0u, memory_order_release);
+    __atomic_store_n(&ctx->reserved_lut_pad1, FS_PLAY_DEFER_NONE, __ATOMIC_RELEASE);
     atomic_store_explicit(&ctx->play_through_seq, filmsim_play_target(ctx), memory_order_release);
 #if FILMSIM_HDA_ENABLED
     Z8HdfAsyncEngine *hda = filmsim_async_get(ctx);
@@ -3850,6 +4008,7 @@ void filmsim_runtime_playback_sync(void)
     }
     if (atomic_load_explicit(&ctx->play_through_seq, memory_order_acquire) != 0u) {
         atomic_store_explicit(&ctx->pending_play, 0u, memory_order_release);
+        __atomic_store_n(&ctx->reserved_lut_pad1, FS_PLAY_DEFER_NONE, __ATOMIC_RELEASE);
         return;
     }
     if (!filmsim_stock_playback_view()) {
@@ -3887,6 +4046,9 @@ void filmsim_runtime_playback_exit(void)
 {
     struct filmsim_runtime_context *ctx = filmsim_ctx_get();
     if (ctx) {
+        if (__atomic_load_n(&ctx->reserved_lut_pad1, __ATOMIC_ACQUIRE) != FS_PLAY_DEFER_NONE) {
+            return;
+        }
 #if FILMSIM_HDA_ENABLED
         Z8HdfAsyncEngine *hda = filmsim_async_get(ctx);
 #endif
@@ -3930,6 +4092,7 @@ uint32_t filmsim_runtime_pool_suspend_mode(int power_off)
         struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_COUNT];
         fs_photo_slots(ctx, slots);
         atomic_store_explicit(&ctx->pending_play, 0u, memory_order_release);
+        __atomic_store_n(&ctx->reserved_lut_pad1, FS_PLAY_DEFER_NONE, __ATOMIC_RELEASE);
         atomic_store_explicit(&ctx->play_through_seq, 0u, memory_order_release);
         atomic_store_explicit(&ctx->pool_suspended, 1u, memory_order_release);
         atomic_store_explicit(&ctx->lv_cancel, 1u, memory_order_release);
