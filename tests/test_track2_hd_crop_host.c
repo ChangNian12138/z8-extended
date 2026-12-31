@@ -507,6 +507,7 @@ static void run_deterministic_retry_tests(void) {
 #define STRESS_L0_W      1024u
 #define STRESS_L0_H      682u
 #define STRESS_ROUNDS    2000u
+#define STRESS_L0_PERIOD_US 13689u
 
 typedef struct stress_l0_ring {
     pthread_mutex_t pool_mutex;
@@ -712,28 +713,38 @@ static void run_2000_round_stress_test(stress_report_t *rep) {
     ops.now_us          = host_now_us;
     ops.yield_retry     = stress_yield_retry;
 
-    /* Calibrate producer flip period to preserve the exact Nikon Z8 73.05 Hz duty cycle
-     * (T_L0 = 13.69 ms vs 576x384 Phase A 2.79..3.17 ms -> ratio ~4.3x..4.9x) regardless of
-     * whether running under ASan+UBSan or heavily instrumented TSan! */
-    {
-        z8_bhc_req_t cal_req;
-        memset(&cal_req, 0, sizeof(cal_req));
-        cal_req.cv_x0 = 0; cal_req.cv_y0 = 0; cal_req.cv_w = 384; cal_req.cv_h = 256;
-        cal_req.dst_w = 576u; cal_req.dst_h = 384u; cal_req.strip_h = 16u; cal_req.max_retries = 3u;
-        z8_bhc_result_t cal_res;
-        uint64_t ct0 = host_now_us(NULL);
-        for (uint32_t k = 0u; k < 4u; ++k) {
-            assert(z8_hd_crop_frame(&ops, &cal_req, ws, Z8_BHC_FULL_WS_MIN_BYTES, bgr, &cal_res) == Z8_BHC_OK);
-        }
-        uint32_t avg_576_us = (uint32_t)((host_now_us(NULL) - ct0) / 4u);
-        uint32_t target_period = avg_576_us * 4u + (avg_576_us >> 1); /* 4.5x = 22.2% duty cycle */
-        if (target_period < 1500u) target_period = 1500u;
-        /* Do not clamp to 13689us under heavily instrumented TSan on slower CI runners,
-         * otherwise producer flips outpace consumer cropping and distort the 4.5x duty cycle. */
-        if (target_period > 200000u) target_period = 200000u;
-        ring.flip_period_us = target_period;
-        ring.odd_hold_us    = 35u;
+#if defined(__SANITIZE_THREAD__)
+#define STRESS_TSAN 1
+#elif defined(__clang__)
+#if __has_feature(thread_sanitizer)
+#define STRESS_TSAN 1
+#endif
+#endif
+
+#if defined(STRESS_TSAN)
+    /* Under TSan, keep host-relative pacing so the slower instrumented crop work does
+     * not create an unrepresentative flip/crop ratio. */
+    z8_bhc_req_t cal_req;
+    memset(&cal_req, 0, sizeof(cal_req));
+    cal_req.cv_x0 = 0; cal_req.cv_y0 = 0; cal_req.cv_w = 384; cal_req.cv_h = 256;
+    cal_req.dst_w = 576u; cal_req.dst_h = 384u; cal_req.strip_h = 16u; cal_req.max_retries = 3u;
+    z8_bhc_result_t cal_res;
+    uint64_t ct0 = host_now_us(NULL);
+    for (uint32_t k = 0u; k < 4u; ++k) {
+        assert(z8_hd_crop_frame(&ops, &cal_req, ws, Z8_BHC_FULL_WS_MIN_BYTES, bgr, &cal_res) == Z8_BHC_OK);
     }
+    uint32_t avg_576_us = (uint32_t)((host_now_us(NULL) - ct0) / 4u);
+    uint32_t target_period = avg_576_us * 4u + (avg_576_us >> 1);
+    if (target_period < 1500u) target_period = 1500u;
+    if (target_period > 200000u) target_period = 200000u;
+    ring.flip_period_us = target_period;
+#else
+    /* ASan/UBSan host instrumentation also changes crop latency.  Keep the simulated
+     * L0 producer at Nikon Z8's fixed 73.05 Hz period instead of rebasing the period
+     * to whichever host happens to execute the four calibration frames. */
+    ring.flip_period_us = STRESS_L0_PERIOD_US;
+#endif
+    ring.odd_hold_us    = 35u;
 
     pthread_t prod;
     assert(pthread_create(&prod, NULL, stress_producer_thread, &ring) == 0);
