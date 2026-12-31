@@ -137,8 +137,12 @@ const ExtZ8UiEntryTable z8ui_entry_table = {
 
 static const unsigned k_langs[4] = { EXT_LANG_EN, EXT_LANG_ZH_CN, EXT_LANG_ZH_TW, EXT_LANG_JA };
 
+#ifndef TEST_Z8UI_EXPECT_MENUS
+#define TEST_Z8UI_EXPECT_MENUS 6u
+#endif
+
 int main(void) {
-    assert(z8_feature_menus == 6u);
+    assert(z8_feature_menus == TEST_Z8UI_EXPECT_MENUS);
     card_format();
     z8_features_load();
     memset(&g_snap, 0, sizeof(g_snap));
@@ -148,14 +152,14 @@ int main(void) {
     memset(&u, 0, sizeof(u));
     memset(&m, 0, sizeof(m));
 
-    /* 1. Root page with 6 manifest modules -> 8 fixed + 6 manifest + 1 diag = 15 rows (> EXT_CHILD_ROWS 14, Back stripped, no truncation!) */
+    /* 1. Root page with manifest modules -> 8 fixed + N manifest + 1 diag (Back stripped, no truncation!) */
     u.view = VIEW_ROOT;
     g_test_lang = EXT_LANG_EN;
     assert(ext_z8ui_build_model(&u, &m) == 0);
     assert(m.page_id == VIEW_ROOT);
     assert(m.title[0] == '\0'); /* root falls back to Z8UI chrome title */
-    assert(m.count == 15u);
-    assert(u.z8ui_shown_count == 15u);
+    assert(m.count == 8u + z8_feature_menus + 1u);
+    assert(u.z8ui_shown_count == 8u + z8_feature_menus + 1u);
 
     /* Row 8: hs-rate (LINK with dynamic value) */
     assert(m.rows[8].kind == Z8UI_KIND_LINK);
@@ -200,11 +204,27 @@ int main(void) {
     assert(strcmp(m.rows[12].label, "DX lens test") == 0);
     assert(strcmp(m.rows[12].value, "Off") == 0);
 
-    /* Row 13: 6th manifest module (index 13) + Row 14: Diagnostics (index 14 >= EXT_CHILD_ROWS, zero truncation!) */
-    assert(m.rows[13].kind == Z8UI_KIND_TOGGLE);
-    assert(strcmp(m.rows[13].label, "Extra Toggle") == 0);
-    assert(m.rows[14].kind == Z8UI_KIND_LINK);
-    assert(strcmp(m.rows[14].label, "Diagnostics & Reset") == 0);
+    /* Trailing rows: optional 6th manifest module + Diagnostics (index >= EXT_CHILD_ROWS, zero truncation!) */
+    if (z8_feature_menus >= 6u) {
+        assert(m.rows[13].kind == Z8UI_KIND_TOGGLE);
+        assert(strcmp(m.rows[13].label, "Extra Toggle") == 0);
+    }
+    assert(m.rows[8u + z8_feature_menus].kind == Z8UI_KIND_LINK);
+    assert(strcmp(m.rows[8u + z8_feature_menus].label, "Diagnostics & Reset") == 0);
+
+    /* Native 0x5D5 fallback (strip_back == 0, safe_bypass == 0): must cap at
+     * EXT_CHILD_ROWS (14) by truncating dynamic items while preserving both
+     * Diagnostics and Back rows intact. */
+    u.z8ui_strip_back = 0u;
+    u.z8ui_active = 0u;
+    uint32_t fb_hash = 0u;
+    uint32_t fb_cnt = ext_layout_and_hash(&u, z8ui_page(VIEW_ROOT), &g_snap, EXT_LANG_EN, 0u, &fb_hash);
+    assert(fb_cnt == EXT_CHILD_ROWS);
+    assert(u.shown_count == EXT_CHILD_ROWS);
+    for (uint32_t r = 0u; r < 8u; ++r) assert((u.shown[r] & 0x80u) == 0u);
+    for (uint32_t r = 8u; r < 12u; ++r) assert(u.shown[r] == (uint8_t)(0x80u | (r - 8u)));
+    assert(z8ui_page(VIEW_ROOT)->rows[u.shown[12]].kind == Z8UI_KIND_LINK);
+    assert(z8ui_page(VIEW_ROOT)->rows[u.shown[13]].kind == Z8UI_KIND_BACK);
 
     /* 2. VIEW_FEATURE for hs-rate (feature 0): unique page_id 0x100, localized title, 3 rows */
     u.view = VIEW_FEATURE;

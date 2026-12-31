@@ -1037,7 +1037,15 @@ static uint32_t ext_layout_table(ExtUiCtx *u, const Z8UiPage *table, const ExtSn
     int splice = (u->view == VIEW_ROOT && !snap->safe_bypass && z8_feature_menus > 0u);
     for (uint32_t k = 0u; k < raw_n; ++k) {
         if (splice && k == EXT_ROOT_FEATURES) {
-            for (uint32_t n = 0u; n < z8_feature_menus && n < 128u && out_n < cap; ++n) {
+            /* Reserve room for trailing static rows (Diagnostics + Back) so
+             * native EXT_CHILD_ROWS fallback truncates dynamic items instead. */
+            uint32_t keep_after = 0u;
+            for (uint32_t j = k; j < raw_n; ++j) {
+                if (strip_back && table->rows[raw[j]].kind == Z8UI_KIND_BACK) continue;
+                keep_after++;
+            }
+            uint32_t avail = (cap > out_n + keep_after) ? (cap - out_n - keep_after) : 0u;
+            for (uint32_t n = 0u; n < z8_feature_menus && n < 128u && n < avail; ++n) {
                 dst[out_n++] = (uint8_t)(0x80u | n);
             }
             splice = 0;
