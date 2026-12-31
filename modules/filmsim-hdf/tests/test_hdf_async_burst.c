@@ -40,6 +40,37 @@
 #include "z8_filmsim_pipeline.h"
 #include "z8_photo_perf_telem.h"
 #include "z8_xgp_probe.h"
+#include "z8_xm6_bridge.h"
+#include "v71r7_lut_abi.h"
+
+static _Atomic int g_hda_test_smp_drained = 1;
+
+int v71r7_neon_sentinel_is_allowed(void)
+{
+    return 1;
+}
+
+int v71r7_lut_is_active_for(uint32_t stage_bit, uint32_t *gen_out)
+{
+    (void)stage_bit;
+    if (gen_out) *gen_out = 0u;
+    return 0;
+}
+
+int v71r7_lut_apply_still_nv16(uint8_t *y, uint8_t *uv, uint32_t width, uint32_t height,
+                               uint32_t y_stride, uint32_t uv_stride,
+                               uint32_t *cache_words_4mib, uint32_t *cache_gen_inout)
+{
+    (void)y; (void)uv; (void)width; (void)height;
+    (void)y_stride; (void)uv_stride;
+    (void)cache_words_4mib; (void)cache_gen_inout;
+    return 0;
+}
+
+int v71r7_smp_quarantine_drained(void)
+{
+    return atomic_load_explicit(&g_hda_test_smp_drained, memory_order_acquire);
+}
 
 /* ---- Synthetic Z8 Memory / Class 0x24 Reserve-Guarded Pool / Mock Hardware ---- */
 
@@ -89,8 +120,15 @@ typedef struct {
     _Atomic uint32_t xm6_started_count;
     _Atomic uint32_t xm6_in_flight;
     _Atomic uint32_t xm6_force_hung_once;
+    _Atomic uint32_t smp_timeout_once;
+    _Atomic uint32_t xm6_dirty_once;
+    _Atomic uint32_t xm6_grain_dirty_once;
+    _Atomic uint32_t xm6_hung_dirty_once;
+    _Atomic uint32_t fake_xm6_hdf_calls;
+    _Atomic uint32_t fake_xm6_grain_calls;
     _Atomic uint32_t rename_fail_once;
     _Atomic uint32_t fail_preview_hw_jpeg;
+    uint32_t         stock_app1_pad;
     _Atomic uint32_t hw_encode_calls;
     _Atomic uint32_t hw_decode_calls;
     _Atomic uint64_t read_bytes;
@@ -119,6 +157,10 @@ typedef struct {
     _Atomic int      pb_on_read_once;
     int              pb_jpg_open_countdown;
     int              pb_exit_at_close;
+
+    struct z8_xm6_bridge fake_xm6;
+    Z8Xm6BridgeOps       fake_xm6_ops;
+    Z8Xm6HwOps           fake_xm6_hw;
 } TestEnv;
 
 static uint64_t host_time_us(void *ctx)
@@ -412,6 +454,9 @@ static void wr32_le(uint8_t *p, uint32_t v) {
 static uint32_t rd32_le(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
+static uint64_t rd64_le(const uint8_t *p) {
+    return (uint64_t)rd32_le(p) | ((uint64_t)rd32_le(p + 4u) << 32);
+}
 
 /* Build a valid mock JPEG payload carrying (shot_id, hdf_tag, y_mean) in DQT/SOS scan data */
 static size_t build_mock_hw_jpeg(uint8_t *out, size_t cap,
@@ -463,9 +508,12 @@ static size_t write_stock_nikon_pair_ex(const TestEnv *e, uint32_t shot_id, uint
     assert(write(nfd, nef_buf, sizeof(nef_buf)) == (ssize_t)sizeof(nef_buf));
     close(nfd);
 
-    /* 2. Build APP1 EXIF with IFD0 -> IFD1 -> 128-byte embedded thumbnail */
-    uint8_t app1[256];
+    /* 2. Build APP1 EXIF with IFD0 -> IFD1 -> 96-byte embedded thumbnail plus
+     * optional zero padding mirroring the stock 65532-byte APP1 Exif segment. */
+    uint8_t app1[8192];
     memset(app1, 0, sizeof(app1));
+    size_t app1_pad = e->stock_app1_pad;
+    assert(app1_pad <= sizeof(app1) - (6u + 64u + 96u));
     memcpy(app1, "Exif\0\0", 6);
     uint8_t *t = app1 + 6;
     t[0] = 'I'; t[1] = 'I'; wr16_le(t + 2, 42u); wr32_le(t + 4, 8u);
@@ -481,7 +529,7 @@ static size_t write_stock_nikon_pair_ex(const TestEnv *e, uint32_t shot_id, uint
     /* Original ungraded thumbnail at t + 64 (96 bytes) */
     size_t orig_thumb_len = build_mock_hw_jpeg(t + 64, 96u, shot_id, 0u, orig_y_mean, 68u);
     assert(orig_thumb_len == 96u);
-    size_t app1_payload_len = 6u + 64u + 96u; /* 166 B */
+    size_t app1_payload_len = 6u + 64u + 96u + app1_pad;
 
     /* 3. Build APP2 MPF with 2 MP entries (entry 0 = main JPEG, entry 1 = trailing MPF preview) */
     uint8_t app2[128];
@@ -522,7 +570,7 @@ static size_t write_stock_nikon_pair_ex(const TestEnv *e, uint32_t shot_id, uint
     wr32_le(mt + 56 + 8, (uint32_t)(main_file_len - mpf_tiff_off));
 
     /* Assemble full file */
-    uint8_t full[2048];
+    uint8_t full[16384];
     size_t pos = 0;
     full[pos++] = 0xFF; full[pos++] = 0xD8;
     full[pos++] = 0xFF; full[pos++] = 0xE1; wr16_be(full + pos, (uint16_t)(app1_payload_len + 2u)); pos += 2;
@@ -561,7 +609,8 @@ typedef struct {
     int      mpf_valid;
 } JpgVerify;
 
-static JpgVerify verify_nikon_pair(const TestEnv *e, uint32_t shot_id)
+static JpgVerify verify_nikon_pair_ex(const TestEnv *e, uint32_t shot_id,
+                                      uint32_t max_thumb_len)
 {
     JpgVerify v;
     memset(&v, 0, sizeof(v));
@@ -585,7 +634,7 @@ static JpgVerify verify_nikon_pair(const TestEnv *e, uint32_t shot_id)
     char jpg_z8[Z8_HDF_PATH_MAX], jpg_host[512];
     snprintf(jpg_z8, sizeof(jpg_z8), "A:\\DCIM\\100NCZ_8\\DSC_%04u.JPG", shot_id);
     map_card_path(e, jpg_z8, jpg_host);
-    uint8_t buf[4096];
+    uint8_t buf[16384];
     int jfd = open(jpg_host, O_RDONLY);
     assert(jfd >= 0);
     ssize_t n = read(jfd, buf, sizeof(buf));
@@ -605,7 +654,7 @@ static JpgVerify verify_nikon_pair(const TestEnv *e, uint32_t shot_id)
             v.exif_shot_id = rd32_le(t + 18);
             uint32_t th_off = rd32_le(t + 36);
             uint32_t th_len = rd32_le(t + 48);
-            assert(th_off == 64u && th_len >= 26u && th_len <= 96u);
+            assert(th_off == 64u && th_len >= 26u && th_len <= max_thumb_len);
             const uint8_t *th = t + th_off;
             assert(th[0] == 0xFF && th[1] == 0xD8);
             assert(th[th_len - 2] == 0xFF && th[th_len - 1] == 0xD9);
@@ -649,6 +698,11 @@ static JpgVerify verify_nikon_pair(const TestEnv *e, uint32_t shot_id)
     v.mpf_valid = 1;
     v.valid = 1;
     return v;
+}
+
+static JpgVerify verify_nikon_pair(const TestEnv *e, uint32_t shot_id)
+{
+    return verify_nikon_pair_ex(e, shot_id, 96u);
 }
 
 /* ---- Mock HW JPEG encoder & Custom XM6/NEON Grader ---- */
@@ -713,6 +767,12 @@ static int host_grade_job(void *ctx, Z8HdfAsyncJob *job,
         atomic_store(&e->xm6_in_flight, 0u);
         return -2;
     }
+    expect = 1u;
+    if (atomic_compare_exchange_strong(&e->smp_timeout_once, &expect, 0u)) {
+        atomic_store(&g_hda_test_smp_drained, 0);
+        atomic_store(&e->xm6_in_flight, 0u);
+        return -2;
+    }
 
     /* Simulate XM6 strip latency while actively writing into the owned pool slot
      * (so ASan + TSan immediately catch ANY premature free or UAF during Playback/Suspend!) */
@@ -772,6 +832,126 @@ static int host_grade_job(void *ctx, Z8HdfAsyncJob *job,
     job->used_xm6 = 1u;
     atomic_store(&e->xm6_in_flight, 0u);
     return (rc == Z8_FS_OK) ? 0 : -1;
+}
+
+static uint8_t *fake_find_slab_cpu(TestEnv *e, uint64_t dma, uint32_t span)
+{
+    uint8_t *cpu = NULL;
+    pthread_mutex_lock(&e->pool_mu);
+    for (unsigned i = 0u; i < MAX_MOCK_SLABS; ++i) {
+        MockSlab *s = &e->slabs[i];
+        if (s->in_use && dma >= s->dma_base && dma - s->dma_base <= (uint64_t)s->size &&
+            span <= s->size - (uint32_t)(dma - s->dma_base)) {
+            cpu = s->cpu + (size_t)(dma - s->dma_base);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&e->pool_mu);
+    return cpu;
+}
+
+static int fake_xm6_ready(const struct z8_xm6_bridge *b, uint8_t xm6_mode)
+{
+    (void)b;
+    (void)xm6_mode;
+    return 1;
+}
+
+static int fake_xm6_iommu(const struct z8_xm6_bridge *b, uint64_t arm_va, uint32_t span_bytes)
+{
+    (void)b;
+    (void)arm_va;
+    (void)span_bytes;
+    return 1;
+}
+
+static uint32_t fake_xm6_fold_seed(uint64_t shot_id)
+{
+    return (uint32_t)(shot_id ^ (shot_id >> 32)) | 1u;
+}
+
+static int fake_xm6_hdf(struct z8_xm6_bridge *b, uint8_t xm6_mode,
+                        uint64_t src_y_dma, uint64_t src_c_dma,
+                        uint64_t dst_y_dma, uint64_t dst_c_dma,
+                        uint32_t width, uint32_t height,
+                        uint32_t y_stride, uint32_t c_stride,
+                        uint32_t y_span, uint32_t c_span,
+                        uint8_t hdf_level, uint32_t fmt_code,
+                        uint32_t *elapsed_us_out)
+{
+    (void)xm6_mode; (void)src_y_dma; (void)src_c_dma; (void)dst_c_dma;
+    (void)width; (void)height; (void)y_stride; (void)c_stride;
+    (void)y_span; (void)c_span; (void)hdf_level; (void)fmt_code;
+    TestEnv *e = (TestEnv *)b->hw->ctx;
+    atomic_fetch_add_explicit(&e->fake_xm6_hdf_calls, 1u, memory_order_relaxed);
+    if (elapsed_us_out) *elapsed_us_out = 10u;
+    uint32_t expect = 1u;
+    if (atomic_compare_exchange_strong(&e->xm6_hung_dirty_once, &expect, 0u)) {
+        __atomic_store_n(&b->still_hung_dma, 1u, __ATOMIC_RELEASE);
+        return Z8_XM6_STILL_FALLBACK_DIRTY;
+    }
+    expect = 1u;
+    if (atomic_compare_exchange_strong(&e->xm6_dirty_once, &expect, 0u)) {
+        uint8_t *dst = fake_find_slab_cpu(e, dst_y_dma, width * height);
+        if (dst) dst[0] ^= 0x5Au;
+        return Z8_XM6_STILL_FALLBACK_DIRTY;
+    }
+    return Z8_XM6_STILL_OK;
+}
+
+static int fake_xm6_grain(struct z8_xm6_bridge *b, uint8_t xm6_mode,
+                          uint64_t src_y_dma, uint64_t dst_y_dma,
+                          uint32_t width, uint32_t height,
+                          uint32_t y_stride, uint32_t y_span,
+                          uint8_t intensity, uint8_t size,
+                          uint8_t blur_mode, uint8_t reduced_res,
+                          uint32_t prng_seed, const void *zf_raw_buf,
+                          uint32_t *elapsed_us_out)
+{
+    (void)xm6_mode; (void)src_y_dma; (void)y_stride; (void)height;
+    (void)y_span; (void)intensity; (void)size; (void)blur_mode;
+    (void)reduced_res; (void)prng_seed; (void)zf_raw_buf;
+    TestEnv *e = (TestEnv *)b->hw->ctx;
+    atomic_fetch_add_explicit(&e->fake_xm6_grain_calls, 1u, memory_order_relaxed);
+    if (elapsed_us_out) *elapsed_us_out = 10u;
+    uint32_t expect = 1u;
+    if (atomic_compare_exchange_strong(&e->xm6_grain_dirty_once, &expect, 0u)) {
+        uint8_t *dst = fake_find_slab_cpu(e, dst_y_dma, width * height);
+        if (dst) dst[0] ^= 0xA5u;
+        return Z8_XM6_STILL_FALLBACK_DIRTY;
+    }
+    return Z8_XM6_STILL_OK;
+}
+
+static int fake_acquire_assets(void *ctx, z8_filmsim_assets *out)
+{
+    TestEnv *e = (TestEnv *)ctx;
+    if (!e || !out) return 0;
+    memset(out, 0, sizeof(*out));
+    out->xm6_bridge = &e->fake_xm6;
+    out->zf_maps = (const void *)&e->fake_xm6;
+    out->xm6_zf_raw_buf = (const void *)&e->fake_xm6;
+    return 1;
+}
+
+static void fake_release_assets(void *ctx)
+{
+    (void)ctx;
+}
+
+static void init_fake_xm6(TestEnv *e)
+{
+    memset(&e->fake_xm6, 0, sizeof(e->fake_xm6));
+    memset(&e->fake_xm6_ops, 0, sizeof(e->fake_xm6_ops));
+    memset(&e->fake_xm6_hw, 0, sizeof(e->fake_xm6_hw));
+    e->fake_xm6_ops.hw_ready = fake_xm6_ready;
+    e->fake_xm6_ops.check_iommu = fake_xm6_iommu;
+    e->fake_xm6_ops.fold_grain_seed = fake_xm6_fold_seed;
+    e->fake_xm6_ops.still_hdf = fake_xm6_hdf;
+    e->fake_xm6_ops.still_grain = fake_xm6_grain;
+    e->fake_xm6_hw.ctx = e;
+    e->fake_xm6.hw = &e->fake_xm6_hw;
+    e->fake_xm6.ops = &e->fake_xm6_ops;
 }
 
 /* ---- Background CPU2 Worker Thread ---- */
@@ -920,8 +1100,9 @@ static void destroy_mock_stock_shot(TestEnv *e, MockStockShot *s)
 
 /* Execute one full non-blocking stock PhotoDevelop shot (resize -> waits -> thumbnail ->
  * Job1/Job2/MPF/Thumb engines -> cleanup -> immediate stock buffer free -> DCF .JPG/.NEF close). */
-static int run_stock_shot(TestEnv *e, uint32_t shot_id, const Z8FilmSimConfig *cfg,
-                          int raw_only, int dual_card_backup, uint64_t *hook_us_out)
+static int run_stock_shot_ex(TestEnv *e, uint32_t shot_id, const Z8FilmSimConfig *cfg,
+                             int want_lut, int want_hdf, int want_grain,
+                             int raw_only, int dual_card_backup, uint64_t *hook_us_out)
 {
     MockStockShot s;
     init_mock_stock_shot(e, &s, shot_id);
@@ -929,7 +1110,7 @@ static int run_stock_shot(TestEnv *e, uint32_t shot_id, const Z8FilmSimConfig *c
     uint64_t outer_va = (uint64_t)(uintptr_t)s.outer_mem;
 
     uint64_t t0 = host_time_us(e);
-    z8_hdf_async_on_resize(e->eng, ctx_va, cfg, shot_id, 0, cfg ? 1 : 0, 0);
+    z8_hdf_async_on_resize(e->eng, ctx_va, cfg, shot_id, want_lut, want_hdf, want_grain);
     z8_hdf_async_on_wait(e->eng, outer_va, 0x80000u, 1u);
     z8_hdf_async_on_wait(e->eng, outer_va, 0x40000u, 1u);
     z8_hdf_async_on_wait(e->eng, outer_va, 0x200000u, 1u);
@@ -1002,9 +1183,17 @@ static int run_stock_shot(TestEnv *e, uint32_t shot_id, const Z8FilmSimConfig *c
     return enq;
 }
 
+static int run_stock_shot(TestEnv *e, uint32_t shot_id, const Z8FilmSimConfig *cfg,
+                          int raw_only, int dual_card_backup, uint64_t *hook_us_out)
+{
+    return run_stock_shot_ex(e, shot_id, cfg, 0, cfg ? 1 : 0, 0,
+                             raw_only, dual_card_backup, hook_us_out);
+}
+
 static void init_env(TestEnv *e, Z8HdfAsyncEngine *eng)
 {
     memset(e, 0, sizeof(*e));
+    atomic_store(&g_hda_test_smp_drained, 1);
     snprintf(e->root_dir, sizeof(e->root_dir), "/tmp/z8_hda_test_%d_%lu",
              (int)getpid(), (unsigned long)host_time_us(NULL));
     assert(mkdir(e->root_dir, 0755) == 0);
@@ -1132,7 +1321,6 @@ static void test_burst10_immediate_playback(void)
     assert(t.committed_total == t.enqueued_total);
     assert(t.commit_errors == 0u && t.dcf_timeouts == 0u);
     assert(t.pool_slots_active == 0u && t.queue_depth == 0u);
-
     /* Verify strict FIFO commit ordering */
     uint32_t n_ord = atomic_load(&e.committed_order_n);
     assert(n_ord == t.committed_total);
@@ -1825,6 +2013,17 @@ static void test_hda_auto_review_priority_and_pin_race(void)
     assert(t.committed_total == 3u && t.review_prio_hits == 1u && t.review_swaps_ok == 2u);
     assert(eng.queue[jidx_m].state == Z8_HDA_JOB_REVIEW_PINNED);
     assert(t.pool_slots_active == 1u && "Pinned review slot MUST stay live until review_end()!");
+    /* Real Playback may borrow the already-graded pinned plane without
+     * committing, waiting, or letting the slot retire. */
+    atomic_store(&e.playback_view, 1);
+    uint8_t local_pb[Z8_NFSP_REVIEW_PARAMS_BYTES];
+    uint32_t jidx_pb = UINT32_C(0xFFFFFFFF);
+    assert(z8_hdf_async_review_begin(&eng, ov3, orig_main, local_pb, &jidx_pb) == 1);
+    assert(jidx_pb == jidx_m);
+    assert(memcmp(local_pb + Z8_NFSP_REVIEW_DESC_OFFSET,
+                  eng.queue[jidx_m].main_plane.descriptor, 40u) == 0);
+    z8_hdf_async_review_end(&eng, jidx_pb);
+    atomic_store(&e.playback_view, 0);
 
     /* Release both review pins -> slot immediately reclaimed cleanly! */
     z8_hdf_async_review_end(&eng, jidx_m);
@@ -2410,6 +2609,15 @@ static void test_private_review_output(void)
     assert(!eng.review_fast.pin && !eng.review_fast.scratch_owned &&
            !eng.review_fast.private_image);
     for (uint32_t j = 0; j < Z8_REVIEW_IMAGE_BYTES; ++j) assert(e.stock_cur_cpu[j] == 0x71u);
+    /* Re-entering Auto Review with the exact same graded pixels must not apply
+     * LUT/HDF/Grain a second time. */
+    z8_fpt_set(&z8_photo_perf_telem()->review_last_flags, 0u);
+    uint32_t once_calls = atomic_load(&e.rev_fast_calls);
+    assert(z8_hdf_async_review_post_grade(&eng, id, &cfg, 1, 1));
+    assert(atomic_load(&e.rev_fast_calls) == once_calls);
+    assert(eng.review_dup_skips == 1u);
+    assert(z8_photo_perf_telem()->review_last_flags & Z8_FPT_RV_FLAG_POST_DUP);
+    for (uint32_t j = 0; j < Z8_REVIEW_IMAGE_BYTES; ++j) assert(e.stock_cur_cpu[j] == 0x71u);
     /* RAW+JPEG may also carry a preview resource; fallback allocation works
      * even when no older photo slot is available to pin. */
     uint8_t preview_dummy[0x80] = {0};
@@ -2424,6 +2632,9 @@ static void test_private_review_output(void)
     for (uint32_t j = 0; j < Z8_REVIEW_IMAGE_BYTES; ++j) assert(e.stock_cur_cpu[j] == 0x71u);
     pthread_t th;
     assert(!pthread_create(&th, NULL, review_fast_worker_thread, &e));
+    /* Change the pixels so the dedup signature no longer matches; this call
+     * must reach the allocator and fail on the playback reserve guard. */
+    memset(e.stock_cur_cpu, 0x15, Z8_REVIEW_IMAGE_BYTES);
     e.c24_total = Z8_HDF_PLAYBACK_RESERVE_BYTES;
     assert(!z8_hdf_async_review_post_grade(&eng, id, &cfg, 1, 1));
     assert(e.c24_reserve_rejects && e.c24_allocs == 2);
@@ -2700,6 +2911,127 @@ static void test_playback_interrupts_stock_checks(void)
     puts("[PASS] PLAY during all three JPEG identity checks, held and released before close");
 }
 
+/* Regression: a LUT / HDF graded 160x120 thumbnail can compress larger
+ * than the stock neutral thumbnail. The stock Z8 APP1 Exif segment is padded
+ * with zeroes after IFD1, so HDA must allow the graded thumbnail to grow into
+ * that padding while keeping every TIFF/MPF offset unchanged. */
+static void test_xm6_dirty_fallback_never_reapplies(void)
+{
+    TestEnv e;
+    Z8HdfAsyncEngine eng;
+    init_env(&e, &eng);
+    init_fake_xm6(&e);
+    eng.ops.grade_job = NULL;
+    eng.ops.acquire_assets = fake_acquire_assets;
+    eng.ops.release_assets = fake_release_assets;
+
+    Z8FilmSimConfig cfg = make_hdf_cfg();
+    atomic_store(&e.xm6_dirty_once, 1u);
+    assert(run_stock_shot(&e, 51u, &cfg, 0, 0, NULL) == 1);
+    assert(z8_hdf_async_worker_step(&eng) == 1);
+    assert(atomic_load(&e.fake_xm6_hdf_calls) == 1u);
+    assert(atomic_load(&e.fake_xm6_grain_calls) == 0u);
+
+    Z8HdfAsyncTelem t;
+    z8_hdf_async_get_telem(&eng, &t);
+    assert(t.xm6_hung_quarantines == 0u);
+    assert(t.slot_states[0] != Z8_HDA_SLOT_QUARANTINED);
+    assert(t.last_error == Z8_HDA_ERR_GRADE_FAIL);
+    JpgVerify v1 = verify_nikon_pair(&e, 51u);
+    assert(v1.valid && !v1.has_hdf && !v1.thumb_has_hdf);
+
+    cfg.zf_intensity = 3u;
+    cfg.zf_size = 2u;
+    cfg.zf_blur_mode = Z8_ZF_BLUR_SHARP;
+    z8_filmsim_cfg_finalize(&cfg, 2u);
+    atomic_store(&e.xm6_grain_dirty_once, 1u);
+    assert(run_stock_shot_ex(&e, 52u, &cfg, 0, 1, 1, 0, 0, NULL) == 1);
+    assert(z8_hdf_async_worker_step(&eng) == 1);
+    z8_hdf_async_get_telem(&eng, &t);
+    assert(atomic_load(&e.fake_xm6_hdf_calls) == 2u);
+    assert(atomic_load(&e.fake_xm6_grain_calls) == 1u);
+    assert(t.xm6_hung_quarantines == 0u);
+    assert(t.commit_errors == 2u && t.last_error == Z8_HDA_ERR_GRADE_FAIL);
+    JpgVerify v2 = verify_nikon_pair(&e, 52u);
+    assert(v2.valid && !v2.has_hdf && !v2.thumb_has_hdf);
+
+    atomic_store(&e.xm6_hung_dirty_once, 1u);
+    assert(run_stock_shot(&e, 53u, &cfg, 0, 0, NULL) == 1);
+    assert(z8_hdf_async_worker_step(&eng) == 1);
+    z8_hdf_async_get_telem(&eng, &t);
+    assert(t.xm6_hung_quarantines == 1u);
+    assert(t.slot_states[0] == Z8_HDA_SLOT_QUARANTINED);
+    JpgVerify v3 = verify_nikon_pair(&e, 53u);
+    assert(v3.valid && !v3.has_hdf && !v3.thumb_has_hdf);
+
+    assert(z8_hdf_async_hard_suspend(&eng, 1000u) == 2u);
+    assert(e.c24_used == TEST_SLOT_SZ);
+    for (unsigned i = 0u; i < MAX_MOCK_SLABS; ++i) {
+        if (e.slabs[i].in_use) {
+            free(e.slabs[i].cpu);
+            e.slabs[i].in_use = 0;
+        }
+    }
+    cleanup_env(&e);
+    puts("[PASS] XM6 dirty results abort without re-applying effects on partial pixels");
+}
+
+static void test_smp_quarantine_holds_hda_work_slab(void)
+{
+    TestEnv e;
+    Z8HdfAsyncEngine eng;
+    init_env(&e, &eng);
+
+    Z8FilmSimConfig cfg = make_hdf_cfg();
+    atomic_store(&e.smp_timeout_once, 1u);
+    assert(run_stock_shot(&e, 61u, &cfg, 0, 0, NULL) == 1);
+    assert(z8_hdf_async_worker_step(&eng) == 1);
+    assert(atomic_load(&g_hda_test_smp_drained) == 0);
+
+    Z8HdfAsyncTelem t;
+    z8_hdf_async_get_telem(&eng, &t);
+    assert(t.xm6_hung_quarantines == 1u);
+    assert(t.slot_states[0] == Z8_HDA_SLOT_QUARANTINED);
+    assert(t.pool_work_allocated == 1u);
+    uint32_t used = e.c24_used;
+    assert(used == TEST_SLOT_SZ + TEST_WORK_SZ);
+    assert(z8_hdf_async_is_busy(&eng) == 1);
+
+    z8_hdf_async_release_idle_slabs(&eng);
+    assert(e.c24_used == used && eng.work_slab_ready == 1u);
+    assert(z8_hdf_async_hard_suspend(&eng, 0u) == 2u);
+    assert(e.c24_used == used && eng.work_slab_ready == 1u);
+
+    z8_hdf_async_hard_resume(&eng);
+    assert(run_stock_shot(&e, 62u, &cfg, 0, 0, NULL) == 1);
+    uint32_t used_after_second = e.c24_used;
+    assert(used_after_second == used + TEST_SLOT_SZ);
+    uint32_t started = atomic_load(&e.xm6_started_count);
+    assert(z8_hdf_async_worker_step(&eng) == 0);
+    assert(atomic_load(&e.xm6_started_count) == started);
+    assert(e.c24_used == used_after_second && eng.work_slab_ready == 1u);
+
+    atomic_store(&g_hda_test_smp_drained, 1);
+    for (unsigned i = 0u; i < 12u && z8_hdf_async_is_busy(&eng); ++i) {
+        (void)z8_hdf_async_worker_step(&eng);
+    }
+    assert(!z8_hdf_async_is_busy(&eng));
+    JpgVerify v62 = verify_nikon_pair(&e, 62u);
+    assert(v62.valid && v62.has_hdf && v62.thumb_has_hdf);
+
+    assert(z8_hdf_async_hard_suspend(&eng, 1000u) == 2u);
+    assert(eng.work_slab_ready == 0u);
+    assert(e.c24_used == TEST_SLOT_SZ);
+    for (unsigned i = 0u; i < MAX_MOCK_SLABS; ++i) {
+        if (e.slabs[i].in_use) {
+            free(e.slabs[i].cpu);
+            e.slabs[i].in_use = 0;
+        }
+    }
+    cleanup_env(&e);
+    puts("[PASS] Undrained SMP quarantine keeps HDA work slab pinned until helpers finish");
+}
+
 int main(void)
 {
     test_playback_interrupts_stock_checks();
@@ -2717,6 +3049,8 @@ int main(void)
     test_review_fast_post_grade_nv16_nv12_hif10_and_cancel();
     test_private_review_output();
     test_p1_spacer_retry_non_straddle_and_pb_abort();
+    test_xm6_dirty_fallback_never_reapplies();
+    test_smp_quarantine_holds_hda_work_slab();
     {
         volatile Z8XgpProbe *xp = z8_xgp_probe_telem();
         assert(xp->magic == Z8_XGP_PROBE_MAGIC);

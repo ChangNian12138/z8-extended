@@ -14,12 +14,20 @@
 #include "cube_frame.h"
 #include "layer0_color.h"
 #include "neon_sentinel.h"
-#include "z8_xm6_bridge.h"
 #include "z8_native_photo_platform.h"
 #include "z8_lut_page_probe.h"
+#include "z8_xgp_probe.h"
+#include "z8_lut_life_probe.h"
 
 #ifdef V71R7_HOST_TEST
 #include <stdlib.h>
+#endif
+
+#if defined(__aarch64__) && defined(__ELF__) && !defined(V71R7_HOST_TEST)
+#define LUT_GRAIN_API_SECTION \
+    __attribute__((section(".filmsim.lut_grain_api"), noinline))
+#else
+#define LUT_GRAIN_API_SECTION __attribute__((noinline))
 #endif
 
 #define LUT_FN(addr, type)   ((type)(uintptr_t)(addr))
@@ -44,7 +52,7 @@ typedef struct V71r7StillTable {
     uint32_t busy;
     union {
         uint32_t retry;   /* No allocation yet, remaining backoff ticks. */
-        uint32_t tagged;  /* After allocation, bytes with validated tags. */
+        uint32_t tagged;  /* After allocation, page-cache build cursor. */
     };
     uint32_t sparse;      /* Unbuilt slices may contain CPU-dirty samples. */
     uint32_t filled;      /* Sentinel-filled prefix of the slab, in bytes. */
@@ -59,14 +67,12 @@ typedef struct {
     uint32_t rw_lock;          /* bit31=writer, bits0..30=readers */
     uint32_t active;
     uint32_t generation;
-    int      is_1d_separable;
-    uint8_t  xm6_mode;
-    uint8_t  pad[3];
+    uint8_t  reserved0[8];     /* Preserve frozen field offsets */
     JpegCube *active_cube;     /* Lazily allocated on heap only while LUT active */
     JpegCube *retired_cubes[LUT_RETIRED_CUBE_CAP]; /* Deferred free while SMP helper quarantined */
-    Z8Xm6RgblutCurves curves;
+    uint8_t  reserved1[1540];  /* Preserve frozen curve-slot offsets */
     char     active_path[FX_Z8_LUT_PATH_BYTES];
-    struct z8_xm6_bridge *xm6_bridge;
+    uint8_t  reserved2[12];    /* Preserve frozen bridge-slot offsets */
     V71r7LutRuntimeStats  stats;
     V71r7SmpPool          smp;
     uint64_t              load;
@@ -201,9 +207,6 @@ static LutCoreCtx *lut_ctx_ensure(void)
         lut_heap_free(fresh);
         return (LutCoreCtx *)expected;
     }
-    /* Pick up XM6 bridge bound earlier while LutCoreCtx was dormant. */
-    fresh->xm6_bridge = (struct z8_xm6_bridge *)__atomic_load_n(&anchor->xm6_bridge, __ATOMIC_ACQUIRE);
-    fresh->xm6_mode   = __atomic_load_n(&anchor->xm6_mode, __ATOMIC_ACQUIRE);
     return fresh;
 }
 
@@ -233,6 +236,7 @@ static void lut_drain_retired_cubes(LutCoreCtx *ctx, int force)
         JpegCube *old = __atomic_exchange_n(&ctx->retired_cubes[i], (JpegCube *)0, __ATOMIC_ACQ_REL);
         if (old) {
             lut_cube_free(old);
+            z8_lut_life_inc(&z8_lut_life_probe_telem()->cube_defer_drain);
         }
     }
 }
@@ -254,6 +258,7 @@ static void lut_retire_cube(LutCoreCtx *ctx, JpegCube *old_cube)
             JpegCube *empty = 0;
             if (__atomic_compare_exchange_n(&ctx->retired_cubes[i], &empty, old_cube,
                                             0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+                z8_lut_life_inc(&z8_lut_life_probe_telem()->cube_defer_enq);
                 return;
             }
         }
@@ -499,25 +504,20 @@ int v71r7_lut_stream_commit(void *stream_handle, const char *path, uint32_t gene
     st->cube = 0;
     lut_heap_free(st);
 
-    Z8Xm6RgblutCurves compiled;
-    memset(&compiled, 0, sizeof(compiled));
-    int is_1d = jpeg_cube_compile_curves(tmp, compiled.values, compiled.source);
-    if (is_1d) {
-        memcpy(tmp->exact_1d.source, compiled.source, sizeof(tmp->exact_1d.source));
-        is_1d = jpeg_cube_compile_exact_1d(tmp, tmp->exact_1d.rgb, tmp->exact_1d.source);
-    }
-
     /* P1 Cache Race Fix: clear Layer 0 cache_ready_gen & drain readers BEFORE advancing
      * LutCoreCtx->generation so ensure_cache_gen() never memsets concurrently with readers! */
     v71r7_layer0_cache_invalidate_before_swap();
+    {
+        volatile Z8XgpProbe *xp = z8_xgp_probe_telem();
+        uint32_t n = __atomic_load_n(&xp->fix_lut_cache, __ATOMIC_RELAXED) + 1u;
+        __atomic_store_n(&xp->fix_lut_cache, n, __ATOMIC_RELEASE);
+    }
 
-    /* Swap new compiled LUT atomically under writer lock */
+    /* Every .cube executes as a 3D LUT, including channel-separable inputs. */
     rw_write_lock(ctx);
     JpegCube *old_cube = ctx->active_cube;
     ctx->active_cube     = tmp;
     ++ctx->load;
-    ctx->curves          = compiled;
-    __atomic_store_n(&ctx->is_1d_separable, is_1d, __ATOMIC_RELEASE);
     uint32_t final_gen = generation ? generation : (ctx->generation + 1u);
     if (!final_gen) {
         final_gen = 1u;
@@ -539,7 +539,6 @@ int v71r7_lut_stream_commit(void *stream_handle, const char *path, uint32_t gene
     rw_write_unlock(ctx);
 
     lut_retire_cube(ctx, old_cube);
-    if (is_1d) (void)v71r7_lut_exact_release();
 
     __atomic_fetch_add(&ctx->stats.prepare_ok_cnt, 1u, __ATOMIC_RELAXED);
     prog_update(prog_out, final_gen, FX_Z8_LUT_READY, 0u, bytes, bytes, bytes);
@@ -582,7 +581,6 @@ void v71r7_lut_clear_active(void)
     rw_write_lock(ctx);
     JpegCube *old_cube = ctx->active_cube;
     ctx->active_cube = 0;
-    __atomic_store_n(&ctx->is_1d_separable, 0, __ATOMIC_RELEASE);
     ctx->active_path[0] = '\0';
     __atomic_store_n(&ctx->active, 0u, __ATOMIC_RELEASE);
     rw_write_unlock(ctx);
@@ -591,14 +589,11 @@ void v71r7_lut_clear_active(void)
     (void)v71r7_lut_exact_release();
 }
 
-int v71r7_lut_is_active(uint32_t *gen_out, int *is_1d_separable_out)
+int v71r7_lut_is_active(uint32_t *gen_out)
 {
     if (!v71r7_lut_is_module_loaded() || !v71r7_lut_effective_master_on()) {
         if (gen_out) {
             *gen_out = 0u;
-        }
-        if (is_1d_separable_out) {
-            *is_1d_separable_out = 0;
         }
         return 0;
     }
@@ -607,59 +602,23 @@ int v71r7_lut_is_active(uint32_t *gen_out, int *is_1d_separable_out)
         if (gen_out) {
             *gen_out = 0u;
         }
-        if (is_1d_separable_out) {
-            *is_1d_separable_out = 0;
-        }
         return 0;
     }
-    int is_1d = __atomic_load_n(&ctx->is_1d_separable, __ATOMIC_ACQUIRE);
     if (gen_out) {
         *gen_out = __atomic_load_n(&ctx->generation, __ATOMIC_ACQUIRE);
-    }
-    if (is_1d_separable_out) {
-        *is_1d_separable_out = is_1d;
     }
     return 1;
 }
 
-int v71r7_lut_is_active_for(uint32_t stage_bit, uint32_t *gen_out, int *is_1d_separable_out)
+int v71r7_lut_is_active_for(uint32_t stage_bit, uint32_t *gen_out)
 {
     if (!v71r7_lut_is_enabled_for(stage_bit)) {
         if (gen_out) {
             *gen_out = 0u;
         }
-        if (is_1d_separable_out) {
-            *is_1d_separable_out = 0;
-        }
         return 0;
     }
-    return v71r7_lut_is_active(gen_out, is_1d_separable_out);
-}
-
-int v71r7_lut_get_active_curves(uint16_t curves_out[3][256], uint8_t source_out[3],
-                                uint32_t *gen_out)
-{
-    if (!v71r7_lut_is_module_loaded() || !v71r7_lut_effective_master_on()) {
-        return 0;
-    }
-    LutCoreCtx *ctx = lut_ctx_get();
-    if (!ctx || !curves_out || !source_out) {
-        return 0;
-    }
-    if (!rw_read_lock(ctx)) {
-        return 0;
-    }
-    int ok = 0;
-    if (ctx->active && ctx->active_cube && ctx->is_1d_separable) {
-        memcpy(curves_out, ctx->curves.values, sizeof(ctx->curves.values));
-        memcpy(source_out, ctx->curves.source, sizeof(ctx->curves.source));
-        if (gen_out) {
-            *gen_out = ctx->generation;
-        }
-        ok = 1;
-    }
-    rw_read_unlock(ctx);
-    return ok;
+    return v71r7_lut_is_active(gen_out);
 }
 
 int v71r7_lut_get_active_path(char path_out[FX_Z8_LUT_PATH_BYTES])
@@ -684,28 +643,6 @@ int v71r7_lut_get_active_path(char path_out[FX_Z8_LUT_PATH_BYTES])
     }
     rw_read_unlock(ctx);
     return ok;
-}
-
-void v71r7_lut_bind_xm6(struct z8_xm6_bridge *bridge, uint8_t xm6_mode)
-{
-    /* Strict 0 B dormant invariant: NEVER call lut_ctx_ensure() here!
-     * Store xm6_bridge/xm6_mode in DRAM Anchor; mirror to LutCoreCtx only if already allocated. */
-    V71r7DramAnchor *anchor = v71r7_anchor();
-    if (__atomic_load_n(&anchor->magic, __ATOMIC_ACQUIRE) != V71R7_ANCHOR_MAGIC) {
-        memset(anchor, 0, sizeof(*anchor));
-        __atomic_store_n(&anchor->magic, V71R7_ANCHOR_MAGIC, __ATOMIC_RELEASE);
-    }
-    __atomic_store_n(&anchor->xm6_bridge, (void *)bridge, __ATOMIC_RELEASE);
-    __atomic_store_n(&anchor->xm6_mode, xm6_mode, __ATOMIC_RELEASE);
-
-    LutCoreCtx *ctx = lut_ctx_get();
-    if (!ctx) {
-        return;
-    }
-    rw_write_lock(ctx);
-    ctx->xm6_bridge = bridge;
-    ctx->xm6_mode   = xm6_mode;
-    rw_write_unlock(ctx);
 }
 
 /* ---- Cache Coherence Helper (Acquire/Release) ---- */
@@ -750,7 +687,6 @@ enum {
     EXACT_RESERVE_BYTES = 1024u * 1024u * 1024u,
     EXACT_SLICE_BYTES = 64u * 1024u,
     EXACT_FILL_STEP = 8u * 1024u * 1024u,
-    PAIR_SLICE_BYTES = 128u * 1024u,
     EXACT_RETRY_TICKS = 256u
 };
 
@@ -780,6 +716,7 @@ static EXACT_TEXT void exact_discard(ExactTable *table)
 #endif
         z8_fs_plat_release_class24(&table->slab);
 #endif
+        z8_lut_life_inc(&z8_lut_life_probe_telem()->exact_release_ok);
         memset(&table->slab, 0, sizeof(table->slab));
     }
     table->load = 0;
@@ -793,7 +730,10 @@ EXACT_TEXT int v71r7_lut_exact_release(void)
     LutCoreCtx *ctx = lut_ctx_get();
     if (!ctx) return 1;
     ExactTable *table = &ctx->exact;
-    if (!exact_claim(table)) return 0;
+    if (!exact_claim(table)) {
+        z8_lut_life_inc(&z8_lut_life_probe_telem()->exact_release_deferred);
+        return 0;
+    }
     exact_discard(table);
     __atomic_store_n(&table->busy, 0, __ATOMIC_RELEASE);
     return 1;
@@ -801,10 +741,20 @@ EXACT_TEXT int v71r7_lut_exact_release(void)
 
 /* If shutdown raced a slice or dispatch, retry after unpinning. The
  * release path rechecks quarantine before returning any pool memory. */
+static int still_stage_configured(void)
+{
+    return v71r7_lut_is_module_loaded() &&
+           v71r7_lut_effective_master_on() != 0u &&
+           ((v71r7_lut_effective_stage_mask() & V71R7_LUT_STAGE_STILL) != 0u);
+}
+
 static EXACT_TEXT void exact_drop(ExactTable *table)
 {
     __atomic_store_n(&table->busy, 0, __ATOMIC_RELEASE);
-    if (!fx_z8_lut_io_epoch(v71r7_io_gate()) || v71r7_smp_is_pool_suspended())
+    LutCoreCtx *ctx = (LutCoreCtx *)((uint8_t *)table - offsetof(LutCoreCtx, exact));
+    if (!fx_z8_lut_io_epoch(v71r7_io_gate()) || v71r7_smp_is_pool_suspended() ||
+        !still_stage_configured() ||
+        !__atomic_load_n(&ctx->active, __ATOMIC_ACQUIRE))
         (void)v71r7_lut_exact_release();
 }
 
@@ -857,13 +807,13 @@ EXACT_TEXT int v71r7_lut_exact_step(void)
     LutCoreCtx *ctx = lut_ctx_get();
     if (!ctx) return 0;
     if (v71r7_smp_is_pool_suspended() || !fx_z8_lut_io_epoch(v71r7_io_gate()) ||
-        !v71r7_lut_is_enabled_for(V71R7_LUT_STAGE_STILL)) {
+        !still_stage_configured()) {
         (void)v71r7_lut_exact_release();
         return 0;
     }
     if (fx_z8_lut_frame_count(v71r7_io_gate()) || !rw_read_lock(ctx)) return 0;
 #if V71R7_LUT_PAGE_MIB > 0
-    if (!ctx->active_cube || !ctx->active || ctx->is_1d_separable) {
+    if (!ctx->active_cube || !ctx->active) {
 #else
     if (!ctx->active_cube || !ctx->active) {
 #endif
@@ -880,6 +830,9 @@ EXACT_TEXT int v71r7_lut_exact_step(void)
 #if V71R7_LUT_PAGE_MIB > 0
     int fresh = 0;
     if (table->load != ctx->load) {
+        if (!table->sparse && slab->handle) {
+            z8_lut_life_inc(&z8_lut_life_probe_telem()->exact_reuse);
+        }
         if (table->sparse) exact_discard(table);
         table->load = ctx->load;
         table->retry = 0;
@@ -958,6 +911,9 @@ EXACT_TEXT int v71r7_lut_exact_step(void)
     ready = 0;
 #else
     if (table->load != ctx->load) {
+        if (!table->sparse && slab->handle) {
+            z8_lut_life_inc(&z8_lut_life_probe_telem()->exact_reuse);
+        }
         if (table->sparse) exact_discard(table);
         table->load = ctx->load;
         table->retry = 0;
@@ -1021,33 +977,8 @@ EXACT_TEXT int v71r7_lut_exact_step(void)
 #endif
         used += EXACT_SLICE_BYTES;
         slab->used = used | Z8_NFSP_USED_CLEANED_BIT;
-        /* All lazily written lines have now been overwritten and cleaned.
-         * Only after this point may the idle worker start adding tags. */
+        /* All lazily written lines have now been overwritten and cleaned. */
         if (used == CUBE_EXACT_BYTES) table->sparse = 0;
-#if CUBE_USE_PAIR
-    } else if (table->tagged < CUBE_EXACT_BYTES && v71r7_neon_sentinel_is_allowed()) {
-        /* A ready exact table remains usable between idle steps. Never
-         * let stripes observe a partial set of tags. One claim protects
-         * every writer and every complete exposure, including quarantine. */
-        uint8_t *dst = slab->cpu + table->tagged;
-        unsigned bytes = 0;
-        while (bytes < PAIR_SLICE_BYTES && table->tagged + bytes < CUBE_EXACT_BYTES) {
-            if (fx_z8_lut_frame_count(v71r7_io_gate())) break;
-            unsigned cr = (table->tagged + bytes) / (256u * 256u * sizeof(uint32_t));
-            jpeg_cube_pair_tag_lines_neon((uint32_t *)(void *)(dst+bytes), cr);
-            bytes += 256u * 4u;
-        }
-#ifndef V71R7_HOST_TEST
-        if (bytes && !z8_fs_plat_clean_dcache(dst, bytes)) {
-            slab->used = CUBE_EXACT_BYTES;
-            exact_discard(table);
-            table->load = ctx->load;
-            table->retry = EXACT_RETRY_TICKS;
-            goto leave;
-        }
-#endif
-        table->tagged += bytes;
-#endif
     }
     ready = used == CUBE_EXACT_BYTES;
 #endif
@@ -1102,10 +1033,11 @@ EXACT_TEXT const struct V71r7StillTable *v71r7_lut_still_acquire(uint32_t genera
     LutCoreCtx *ctx = lut_ctx_get();
     if (!ctx || !v71r7_lut_is_enabled_for(V71R7_LUT_STAGE_STILL) || !rw_read_lock(ctx))
         return 0;
-    /* 1D stays on its compact curve kernel until the full exact table is
-     * ready; then it uses the same exact-row path as 3D for ~2x burst speed. */
+    /* Channel-separable and general .cube files share this exact 3D table
+     * path. Incomplete tables are demand-filled at 0-LSB and converge to the
+     * complete table in the background. */
     const ExactTable *t = ctx->active && ctx->generation == generation &&
-                          exact_pin(ctx, ctx->is_1d_separable ? 0 : 1) ? &ctx->exact : 0;
+                          exact_pin(ctx, 1) ? &ctx->exact : 0;
     if (!t || !t->sparse) rw_read_unlock(ctx);
     return t;
 }
@@ -1212,15 +1144,12 @@ LUT_PAGE_TEXT uint32_t v71r7_lut_page_publish(uint32_t shot_seq)
 /* ---- NV16 (Still) Stripe Worker Callback ---- */
 
 enum {
-    NV16_SCALAR, NV16_NEON, NV16_NEON_PAIR, NV16_NEON_SPARSE, NV16_SCALAR_SPARSE,
-    NV16_NEON_CURVE, NV16_SCALAR_CURVE, NV16_NEON_PAGE, NV16_SCALAR_PAGE
+    NV16_SCALAR, NV16_NEON, NV16_NEON_SPARSE, NV16_SCALAR_SPARSE,
+    NV16_NEON_PAGE, NV16_SCALAR_PAGE
 };
 
 typedef struct {
-    union {
-        const JpegCube *cube;
-        const JpegExact1D *curve;
-    };
+    const JpegCube *cube;
     uint32_t       *cache;
     const uint8_t  *src_y;
     const uint8_t  *src_uv;
@@ -1236,37 +1165,8 @@ typedef struct {
 _Static_assert(sizeof(Nv16StripeJob) <= V71R7_SMP_INLINE_CTX_BYTES,
                "Nv16StripeJob must fit in persistent heap V71r7SmpJob.ctx_storage");
 
-#if defined(__aarch64__) && defined(__ELF__) && !defined(V71R7_HOST_TEST)
-#define CURVE_ROWS_TEXT __attribute__((section(".ext_menu.lut_curve"), noinline))
-#else
-#define CURVE_ROWS_TEXT
-#endif
-
-static CURVE_ROWS_TEXT int nv16_curve_rows(const Nv16StripeJob *j,
-                                           uint32_t row_begin, uint32_t row_end)
-{
-    for (uint32_t r = row_begin; r < row_end; ++r) {
-        if ((r & 3u) == 0u && v71r7_smp_is_pool_suspended()) {
-            return 0;
-        }
-        const uint8_t *sy = j->src_y  + (size_t)r * j->y_stride;
-        const uint8_t *sc = j->src_uv + (size_t)r * j->uv_stride;
-        uint8_t       *dy = j->dst_y  + (size_t)r * j->y_stride;
-        uint8_t       *dc = j->dst_uv + (size_t)r * j->uv_stride;
-        if (j->use_neon == NV16_NEON_CURVE) {
-            jpeg_cube_curve_row_neon(j->curve->rgb, j->curve->source, sy, sc, dy, dc, j->width);
-        } else {
-            jpeg_cube_curve_row(j->curve->rgb, j->curve->source, sy, sc, dy, dc, j->width);
-        }
-    }
-    return 1;
-}
-
 static LUT_ROWS_TEXT int nv16_rows(const Nv16StripeJob *j, uint32_t row_begin, uint32_t row_end)
 {
-    if (j->use_neon == NV16_NEON_CURVE || j->use_neon == NV16_SCALAR_CURVE) {
-        return nv16_curve_rows(j, row_begin, row_end);
-    }
     if (row_begin >= row_end) {
         return 1;
     }
@@ -1303,10 +1203,6 @@ static LUT_ROWS_TEXT int nv16_rows(const Nv16StripeJob *j, uint32_t row_begin, u
                 } else
 #endif
                 if (!j->cube) {
-#if CUBE_USE_PAIR
-                    if (j->use_neon == NV16_NEON_PAIR) jpeg_cube_pair_row_neon(j->cache, sy, sc, dy, dc, w);
-                    else
-#endif
                     if (j->use_neon) jpeg_cube_exact_row_neon(j->cache, sy, sc, dy, dc, w);
                     else jpeg_cube_exact_row(j->cache, sy, sc, dy, dc, w);
                 } else if (j->use_neon == NV16_NEON_SPARSE) {
@@ -1370,15 +1266,7 @@ LUT_NATIVE_TEXT int v71r7_lut_review_nv16(uint32_t gen, uint8_t *y, uint8_t *uv,
     int ok = 0;
     if (ctx->active && ctx->active_cube && ctx->generation == gen) {
         int neon = v71r7_neon_sentinel_is_allowed();
-        if (ctx->is_1d_separable) {
-            const Nv16StripeJob stripe = {
-                .curve = &ctx->active_cube->exact_1d,
-                .src_y = y, .src_uv = uv, .dst_y = y, .dst_uv = uv,
-                .width = width, .y_stride = pitch, .uv_stride = pitch,
-                .use_neon = neon ? NV16_NEON_CURVE : NV16_SCALAR_CURVE
-            };
-            ok = nv16_rows(&stripe, 0, height) && !v71r7_smp_is_pool_suspended();
-        } else if (neon) {
+        if (neon) {
             uint32_t *full = exact_pin(ctx, 0);
             if (full) {
                 const Nv16StripeJob stripe = {
@@ -1422,8 +1310,7 @@ LUT_REVIEW_CACHED_TEXT int v71r7_lut_review_nv16_cached(uint32_t gen, uint8_t *y
         return 0;
     }
     int ok = 0;
-    if (ctx->active && ctx->active_cube && !ctx->is_1d_separable &&
-        ctx->generation == gen) {
+    if (ctx->active && ctx->active_cube && ctx->generation == gen) {
         if (__atomic_load_n(cache_gen, __ATOMIC_ACQUIRE) != gen) {
             if (neon) {
                 jpeg_cube_fill_lines_neon(cache, CUBE_FRAME_CACHE_BYTES, 0u);
@@ -1556,55 +1443,40 @@ LUT_NATIVE_CORE_TEXT int v71r7_lut_grade_native_nv16(const V71r7Nv16Reader *read
     int rc = 0;
     if (table || (ctx->active && ctx->active_cube &&
         generation == __atomic_load_n(&ctx->generation, __ATOMIC_ACQUIRE) &&
-        (ctx->is_1d_separable || (cache && cache_gen)))) {
+        cache && cache_gen)) {
         rc = -1;
         if (!v71r7_smp_is_pool_suspended()) {
             __atomic_store_n(reader->completed, 0u, __ATOMIC_RELEASE);
-            int exact_1d = !table && ctx->is_1d_separable;
             int sparse = table && table->sparse;
             int neon = v71r7_neon_sentinel_is_allowed();
 #if V71R7_LUT_PAGE_MIB > 0
-            int page_mode = table && !exact_1d;
+            int page_mode = table != 0;
 #else
             int page_mode = 0;
 #endif
             int mode;
-            if (exact_1d) {
-                mode = neon ? NV16_NEON_CURVE : NV16_SCALAR_CURVE;
-            } else if (page_mode) {
+            if (page_mode) {
                 mode = neon ? NV16_NEON_PAGE : NV16_SCALAR_PAGE;
             } else {
                 mode = neon;
                 if (sparse) mode = neon ? NV16_NEON_SPARSE : NV16_SCALAR_SPARSE;
                 if (!table) ensure_cache_gen(ctx, cache, cache_gen, generation, 0);
             }
-#if CUBE_USE_PAIR
-            /* HDF and grain consume exact per-pixel values, even after
-             * all bounded-pair tags for LUT-only shots have been baked. */
-            if (!exact_1d && !page_mode && neon && table && !sparse && reader->publish == 1u &&
-                !reader->auxiliary &&
-                table->tagged == CUBE_EXACT_BYTES)
-                mode = NV16_NEON_PAIR;
-#endif
             NativeNv16Job job = {
                 .stripe = { .dst_y = y, .dst_uv = uv,
                             .width = width, .y_stride = reader->stride, .uv_stride = reader->stride,
                             .use_neon = mode },
                 .reader = *reader
             };
-            if (exact_1d) {
-                job.stripe.curve = &ctx->active_cube->exact_1d;
-                job.stripe.cache = 0;
-            }
 #if V71R7_LUT_PAGE_MIB > 0
-            else if (page_mode) {
+            if (page_mode) {
                 ExactTable *page_table = (ExactTable *)(void *)table;
                 exact_page_cache(page_table);
                 job.stripe.cube = ctx->active_cube;
                 job.stripe.cache = (uint32_t *)(void *)&page_table->page;
             }
 #endif
-            else {
+            if (!page_mode) {
                 job.stripe.cache = table ? (uint32_t *)(void *)table->slab.cpu : cache;
                 job.stripe.cube = table && !sparse ? 0 : ctx->active_cube;
             }
@@ -1619,8 +1491,7 @@ LUT_NATIVE_CORE_TEXT int v71r7_lut_grade_native_nv16(const V71r7Nv16Reader *read
                        !__atomic_load_n(reader->cancel, __ATOMIC_ACQUIRE)) {
                 __atomic_fetch_add(neon ? &ctx->stats.nv16_neon_calls :
                                          &ctx->stats.nv16_scalar_calls, 1u, __ATOMIC_RELAXED);
-                rc = page_mode ? 3 : sparse ? 5 :
-                     mode == NV16_NEON_PAIR ? 4 : (table || exact_1d) ? 3 : 1;
+                rc = page_mode ? 3 : sparse ? 5 : table ? 3 : 1;
             }
         }
     }
@@ -1662,41 +1533,6 @@ int v71r7_lut_apply_still_nv16_oop(const uint8_t *src_y, const uint8_t *src_uv,
     }
     if (v71r7_smp_is_pool_suspended()) {
         rc = -1;
-        goto out_unlock;
-    }
-
-    /* Strict 1D: 256-entry exact LUT + exact integer matrices on ARM SMP.
-     * Never use the approximate 129-knot XM6 Opcode 12 path for stills. */
-    if (ctx->is_1d_separable) {
-        int use_neon = v71r7_neon_sentinel_is_allowed();
-        Nv16StripeJob job = {
-            .curve     = &ctx->active_cube->exact_1d,
-            .src_y     = src_y,
-            .src_uv    = src_uv,
-            .dst_y     = dst_y,
-            .dst_uv    = dst_uv,
-            .width     = width,
-            .y_stride  = y_stride,
-            .uv_stride = uv_stride,
-            .use_neon  = use_neon ? NV16_NEON_CURVE : NV16_SCALAR_CURVE
-        };
-
-        int undrained = 0;
-        uint32_t stripe = height >= 256u ? 32u : (height >= 32u ? 16u : height);
-        if (height >= 32u) {
-            (void)v71r7_smp_ensure_started();
-            undrained = v71r7_smp_run_stripes_copy(FX_Z8_LUT_HELPER_JPEG, height, stripe,
-                                                   nv16_stripe_cb, &job, sizeof(job),
-                                                   FX_Z8_HB_JPEG_LANE0);
-        } else {
-            nv16_stripe_cb(&job, 0u, height, 0u);
-        }
-        if (use_neon) {
-            __atomic_fetch_add(&ctx->stats.nv16_neon_calls, 1u, __ATOMIC_RELAXED);
-        } else {
-            __atomic_fetch_add(&ctx->stats.nv16_scalar_calls, 1u, __ATOMIC_RELAXED);
-        }
-        rc = undrained ? -2 : (v71r7_smp_is_pool_suspended() ? -1 : 1);
         goto out_unlock;
     }
 
@@ -1742,7 +1578,7 @@ int v71r7_lut_apply_still_nv16_oop(const uint8_t *src_y, const uint8_t *src_uv,
     }
 #endif
 
-    uint32_t *full = !ctx->is_1d_separable && cache_words_4mib && cache_gen_inout
+    uint32_t *full = cache_words_4mib && cache_gen_inout
                          ? exact_pin(ctx, 0) : 0;
     if (!full) ensure_cache_gen(ctx, cache_words_4mib, cache_gen_inout,
                                 __atomic_load_n(&ctx->generation, __ATOMIC_ACQUIRE), 0);
@@ -1934,6 +1770,139 @@ int v71r7_lut_apply_nv12_rows(uint8_t *y, uint8_t *uv,
     } else {
         nv12_stripe_cb(&job, 0u, span, 0u);
     }
+
+    if (first_row == 0u) {
+        if (use_neon) {
+            __atomic_fetch_add(&ctx->stats.nv12_neon_calls, 1u, __ATOMIC_RELAXED);
+        } else {
+            __atomic_fetch_add(&ctx->stats.nv12_scalar_calls, 1u, __ATOMIC_RELAXED);
+        }
+    }
+
+    rw_read_unlock(ctx);
+    return undrained_quar ? -2 : 1;
+}
+
+typedef struct {
+    const JpegCube *cube;
+    uint32_t       *cache;
+    Layer0Frame     frame;
+    uint32_t        row_offset;
+    int             use_neon;
+    int             check_suspend;
+    const int8_t   *grain_tile512x256;
+} Nv12GrainStripeJob;
+
+_Static_assert(sizeof(Nv12GrainStripeJob) <= V71R7_SMP_INLINE_CTX_BYTES,
+               "Nv12GrainStripeJob must fit in persistent heap V71r7SmpJob.ctx_storage");
+
+LUT_GRAIN_API_SECTION
+static void nv12_grain_stripe_cb(void *arg, uint32_t row_begin, uint32_t row_end,
+                                 unsigned worker_idx)
+{
+    (void)worker_idx;
+    const Nv12GrainStripeJob *j = (const Nv12GrainStripeJob *)arg;
+    if (j->check_suspend && v71r7_smp_is_pool_suspended()) {
+        return;
+    }
+    uint32_t r0 = j->row_offset + row_begin;
+    uint32_t r1 = j->row_offset + row_end;
+    if (j->use_neon) {
+        layer0_grade_nv12_planes_neon_grain(j->cube, j->cache, &j->frame,
+                                            r0, r1, j->grain_tile512x256);
+    } else {
+        layer0_grade_nv12_planes_grain(j->cube, j->cache, &j->frame,
+                                       r0, r1, j->grain_tile512x256);
+    }
+}
+
+LUT_GRAIN_API_SECTION
+int v71r7_lut_apply_nv12_rows_grain(uint8_t *y, uint8_t *uv,
+                                    uint32_t width, uint32_t height,
+                                    uint32_t y_stride, uint32_t uv_stride,
+                                    uint32_t *cache_4mib, uint32_t *cache_gen_inout,
+                                    uint32_t first_row, uint32_t end_row,
+                                    int use_smp,
+                                    const int8_t *grain_tile512x256)
+{
+    if (!grain_tile512x256) {
+        return v71r7_lut_apply_nv12_rows(y, uv, width, height,
+                                         y_stride, uv_stride,
+                                         cache_4mib, cache_gen_inout,
+                                         first_row, end_row, use_smp);
+    }
+    if (!v71r7_lut_is_enabled_for(V71R7_LUT_STAGE_PREVIEW | V71R7_LUT_STAGE_LIVE)) {
+        return 0;
+    }
+    if (!y || !uv || !cache_4mib || !cache_gen_inout ||
+        width < 2u || height < 2u ||
+        ((width | height) & 1u) != 0u ||
+        y_stride < width || uv_stride < width) {
+        return 0;
+    }
+    LutCoreCtx *ctx = lut_ctx_get();
+    if (!ctx || !rw_read_lock(ctx)) {
+        return 0;
+    }
+    if (!ctx->active || !ctx->active_cube) {
+        rw_read_unlock(ctx);
+        return 0;
+    }
+
+    first_row &= ~1u;
+    if (end_row > height) {
+        end_row = height;
+    }
+    end_row &= ~1u;
+    if (first_row >= end_row) {
+        rw_read_unlock(ctx);
+        return 1;
+    }
+
+    ensure_cache_gen(ctx, cache_4mib, cache_gen_inout,
+                     __atomic_load_n(&ctx->generation, __ATOMIC_ACQUIRE), 1);
+    int use_neon = v71r7_neon_sentinel_is_allowed();
+    uint32_t span = end_row - first_row;
+
+    Nv12GrainStripeJob job = {
+        .cube      = ctx->active_cube,
+        .cache     = cache_4mib,
+        .frame     = {
+            .src_y = y, .src_uv = uv,
+            .dst_y = y, .dst_uv = uv,
+            .width = width, .height = height,
+            .src_y_stride = y_stride, .src_uv_stride = uv_stride,
+            .dst_y_stride = y_stride, .dst_uv_stride = uv_stride
+        },
+        .row_offset = first_row,
+        .use_neon = use_neon,
+        .check_suspend = use_smp ? 1 : 0,
+        .grain_tile512x256 = grain_tile512x256
+    };
+
+    uint32_t stripe = span >= 64u ? 16u : (span >= 16u ? 8u : span);
+    stripe &= ~1u;
+    if (stripe < 2u) {
+        stripe = 2u;
+    }
+
+    int undrained_quar = 0;
+    if (use_smp && span > stripe) {
+        (void)v71r7_smp_ensure_started();
+        unsigned hb_slot = (use_smp == 2) ? FX_Z8_HB_COUNT : FX_Z8_HB_REAR_STEP;
+        undrained_quar = v71r7_smp_run_stripes_copy(FX_Z8_LUT_HELPER_REAR, span, stripe,
+                                                    nv12_grain_stripe_cb, &job, sizeof(job),
+                                                    hb_slot);
+    } else {
+        nv12_grain_stripe_cb(&job, 0u, span, 0u);
+    }
+
+#if defined(__aarch64__) && !defined(V71R7_HOST_TEST)
+    /* Complete caller-core Y dc cvac before returning. SMP helpers execute
+     * their own DSB before publishing PARKED, so both cores' Y rows are clean
+     * to PoC even when this API is called outside Layer 0. */
+    __asm__ volatile("dsb sy" ::: "memory");
+#endif
 
     if (first_row == 0u) {
         if (use_neon) {
@@ -2261,6 +2230,12 @@ void v71r7_lut_runtime_get_stats(V71r7LutRuntimeStats *out)
 }
 
 #ifdef V71R7_HOST_TEST
+int v71r7_lut_host_exact_slab_live(void)
+{
+    LutCoreCtx *ctx = lut_ctx_get();
+    return ctx && ctx->exact.slab.cpu != 0;
+}
+
 void v71r7_lut_runtime_shutdown_for_test(void)
 {
     v71r7_smp_stop();

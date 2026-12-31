@@ -28,8 +28,7 @@
 #define Z8_FPT_FLAG_MAIN_COPY_RETRY (1u << 4)
 #define Z8_FPT_FLAG_SLOT_Y_STRADDLE (1u << 5)
 #define Z8_FPT_FLAG_MAIN_LUT_DIRECT (1u << 6) /* native NV16 -> graded shadow, no copy_rows */
-#define Z8_FPT_FLAG_MAIN_LUT_EXACT  (1u << 7) /* exact 1D curves or complete 24-bit table used */
-#define Z8_FPT_FLAG_MAIN_LUT_PAIR   (1u << 8) /* checked dual-pixel mode with exact fallback */
+#define Z8_FPT_FLAG_MAIN_LUT_EXACT  (1u << 7) /* complete 24-bit 3D table used */
 #define Z8_FPT_FLAG_MAIN_LUT_SPARSE (1u << 9) /* demand-filled 24-bit table during a burst */
 #define Z8_FPT_FLAG_MAIN_PIPE       (1u << 10) /* banded LUT overlapped with XM6 grain */
 #define Z8_FPT_FLAG_MAIN_LUT_PAGE          (1u << 11) /* exact page-directory cache used */
@@ -50,6 +49,7 @@
 #define Z8_FPT_RV_FLAG_POST_GEN   (1u << 9) /* review generation resolved to active LUT */
 #define Z8_FPT_RV_FLAG_POST_SCR   (1u << 10) /* private B3 review scratch acquired */
 #define Z8_FPT_RV_FLAG_POST_OWN   (1u << 11) /* private B3 owner/descriptor verified */
+#define Z8_FPT_RV_FLAG_POST_DUP   (1u << 12) /* same already-graded review image skipped */
 
 #define Z8_FPT_LOG_PENDING        (1u << 0) /* deferred card log arm flag */
 

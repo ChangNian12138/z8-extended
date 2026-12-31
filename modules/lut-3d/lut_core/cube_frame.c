@@ -6,12 +6,6 @@
 #include <stddef.h>
 #include "cube_frame.h"
 
-#if defined(__ELF__) && !defined(V71R7_HOST_TEST)
-#define CURVE_SCALAR_TEXT __attribute__((section(".v71r7_lut_menu.cold"), noinline))
-#else
-#define CURVE_SCALAR_TEXT
-#endif
-
 /* 20-bit cache index = ((cr & 63) << 14) | ((cb & 63) << 8) | y.
  * 4-bit nonzero tag (1..16) in bits 24..31 distinguishes the 16 chroma quadrants. */
 static inline uint32_t tag_for(unsigned cb, unsigned cr)
@@ -151,50 +145,10 @@ void jpeg_cube_exact_row(const uint32_t *table, const uint8_t *sy, const uint8_t
     }
 }
 
-static inline int curve_clamp_u8(int value)
-{
-    return value < 0 ? 0 : (value > 255 ? 255 : value);
-}
-
-/* Exact reference for the 1D channel-separable fast path.  Every step mirrors
- * jpeg_cube_chroma(), jpeg_cube_rgb() and jpeg_cube_sample() byte-for-byte. */
-CURVE_SCALAR_TEXT void jpeg_cube_curve_row(const uint8_t exact[3][256], const uint8_t source[3],
-                                           const uint8_t *sy, const uint8_t *sc,
-                                           uint8_t *dy, uint8_t *dc, uint32_t width)
-{
-    for (uint32_t x = 0u; x + 1u < width; x += 2u) {
-        int u = (int)sc[x] - 128;
-        int v = (int)sc[x + 1u] - 128;
-        int roff = (91881 * v + 32768) >> 16;
-        int goff = (-22554 * u - 46802 * v + 32768) >> 16;
-        int boff = (116130 * u + 32768) >> 16;
-        int sum_cb = 0, sum_cr = 0;
-#pragma clang loop unroll(disable)
-        for (unsigned j = 0u; j < 2u; ++j) {
-            int yv = (int)sy[x + j];
-            int r = curve_clamp_u8(yv + roff);
-            int g = curve_clamp_u8(yv + goff);
-            int b = curve_clamp_u8(yv + boff);
-            int in[3] = { r, g, b };
-            int rr = exact[source[0]][in[source[0]]];
-            int gg = exact[source[1]][in[source[1]]];
-            int bb = exact[source[2]][in[source[2]]];
-            dy[x + j] = (uint8_t)curve_clamp_u8(
-                (19595 * rr + 38470 * gg + 7471 * bb + 32768) >> 16);
-            sum_cb += curve_clamp_u8(
-                128 + ((-11059 * rr - 21709 * gg + 32768 * bb + 32768) >> 16));
-            sum_cr += curve_clamp_u8(
-                128 + ((32768 * rr - 27439 * gg - 5329 * bb + 32768) >> 16));
-        }
-        dc[x] = (uint8_t)((sum_cb + 1) >> 1);
-        dc[x + 1u] = (uint8_t)((sum_cr + 1) >> 1);
-    }
-}
-
 /* A pinned partial table is shared across workers. Equal keys always
  * resolve to the same 24-bit result, even when two cores miss at once. */
 #if defined(__ELF__) && !defined(V71R7_HOST_TEST)
-__attribute__((section(".reserve_slot_b.lut_sparse_scalar"),noinline,minsize))
+__attribute__((section(".v71r7_lut_menu.lut_sparse_scalar"),noinline,minsize))
 #endif
 uint32_t jpeg_cube_sparse_row_scalar(const JpegCube *cube, uint32_t *table,
                                      const uint8_t *sy, const uint8_t *sc,

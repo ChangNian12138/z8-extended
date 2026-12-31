@@ -27,6 +27,12 @@
 #define Z8_XGP_XM6_HUNG     (1u << 6)
 #define Z8_XGP_XM6_OK       (1u << 7)
 
+#define Z8_XGP_EVT_NONE          0u
+#define Z8_XGP_EVT_PLAY_ENTER    1u
+#define Z8_XGP_EVT_PLAY_EXIT     2u
+#define Z8_XGP_EVT_POWER_SUSPEND 3u
+#define Z8_XGP_EVT_CLEANUP_WAIT  4u
+
 typedef struct {
     uint32_t magic;                 /* +0x00: 'XGP1' */
     uint32_t version;               /* +0x04: 1 */
@@ -76,7 +82,25 @@ typedef struct {
     uint32_t hda_review_prio;       /* +0xA8: HDA1 review_prio_hits */
     uint32_t hda_review_swaps;      /* +0xAC: HDA1 review_swaps_ok */
     uint32_t hda_committed_seq;     /* +0xB0: HDA1 last_committed_seq */
-    uint32_t reserved[19];          /* +0xB4..+0xFF */
+    uint32_t hda_stages;            /* +0xB4: last HDA1 stages_applied (Z8_FS_STAGE_*) */
+    uint32_t hda_lut_mode;          /* +0xB8: 0=off,3=3D exact table/cache */
+    uint32_t fix_cleanup;           /* +0xBC: cleanup bypassed thumbnail wait (would hang) */
+    uint32_t fix_cleanup_cancel;    /* +0xC0: cleanup 5 s watchdog cancellations */
+    uint32_t fix_claim_abort;       /* +0xC4: invalidated CLAIM registrations */
+    uint32_t fix_route_cancel;      /* +0xC8: dormant config cancelled NFSP claim */
+    uint32_t fix_dirty;             /* +0xCC: DSP DIRTY fallbacks stopped without re-grade */
+    uint32_t fix_smpq;              /* +0xD0: HDA observed undrained SMP quarantine */
+    uint32_t fix_dcf_requeue;       /* +0xD4: requeue released consumed DCF event */
+    uint32_t fix_lut_cache;         /* +0xD8: LUT swaps invalidated Layer0 cache */
+    uint32_t evt_info;              /* +0xDC: event seq[23:0] | kind<<24 */
+    uint32_t play_wait_us;          /* +0xE0: last Playback enter drain wait */
+    uint32_t play_wait_flags;       /* +0xE4: p0..p3 phases + state/timeout/defer + tries */
+    uint32_t play_counts;           /* +0xE8: enter_count | exit_defer_count<<16 */
+    uint32_t power_total_us;        /* +0xEC: last pool/power suspend total */
+    uint32_t power_hda_us;          /* +0xF0: last HDA hard-suspend wait */
+    uint32_t power_drain_us;        /* +0xF4: last NFSP/arena drain wait */
+    uint32_t power_info;            /* +0xF8: rc/b0/b1/b2/b3/arena/extws/hda/power/tries */
+    uint32_t cleanup_wait_us;       /* +0xFC: last stock cleanup hook wait */
 } Z8XgpProbe;
 
 _Static_assert(sizeof(Z8XgpProbe) == 256u, "Z8XgpProbe must be 256 B");
@@ -98,5 +122,33 @@ static inline volatile Z8XgpProbe *z8_xgp_probe_telem(void)
     return (volatile Z8XgpProbe *)(uintptr_t)Z8_XGP_PROBE_VA;
 }
 #endif
+
+static inline void z8_xgp_event(volatile Z8XgpProbe *p, uint32_t kind)
+{
+    if (!p) {
+        return;
+    }
+    uint32_t old = __atomic_load_n(&p->evt_info, __ATOMIC_RELAXED);
+    uint32_t seq = (old + 1u) & 0x00FFFFFFu;
+    __atomic_store_n(&p->evt_info, seq | ((kind & 0xFFu) << 24), __ATOMIC_RELEASE);
+}
+
+static inline void z8_xgp_count_play(volatile Z8XgpProbe *p, int deferred_exit)
+{
+    if (!p) {
+        return;
+    }
+    uint32_t old = __atomic_load_n(&p->play_counts, __ATOMIC_RELAXED);
+    uint32_t enter = old & 0xFFFFu;
+    uint32_t defer = old >> 16;
+    if (deferred_exit) {
+        if (defer < 0xFFFFu) {
+            ++defer;
+        }
+    } else if (enter < 0xFFFFu) {
+        ++enter;
+    }
+    __atomic_store_n(&p->play_counts, enter | (defer << 16), __ATOMIC_RELEASE);
+}
 
 #endif /* Z8_XGP_PROBE_H */

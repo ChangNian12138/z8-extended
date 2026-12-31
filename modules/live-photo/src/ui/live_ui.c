@@ -168,6 +168,7 @@ extern void v71r7_photo_menu_boot_once(void);
 extern void v71r7_photo_menu_on_card_change(void);
 extern int  v71r7_photo_menu_lookup_text(int32_t language, uint32_t text_id,
                                          const uint16_t **text_out, uint32_t *bytes_out);
+extern void photo_ui_sync_parent_gate(void);
 extern void photo_worker_shutdown(void);
 
 void live_ui_menu_text(int32_t language,int32_t id,const uint16_t **text,uint32_t *bytes) {
@@ -841,6 +842,7 @@ void live_ui_poll(void) {
     UiState *u=ui();if(!u)return;
     if(atomic_load(&u->shutdown)){z8_nf_ptp_quiesce();hide(u);filmsim_runtime_on_stop();return;}
     if(atomic_load(&u->standby_pause)){hide(u);return;}
+    photo_ui_sync_parent_gate();
     z8_nf_ptp_poll();
     /* FilmSim MUST ALWAYS be polled unconditionally, independent of livephoto.wlm! */
     filmsim_runtime_ui_poll();

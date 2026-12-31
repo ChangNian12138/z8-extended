@@ -9,6 +9,7 @@
 #include "z8_xgp_probe.h"
 #include "z8_native_photo_platform.h"
 #include "z8_filmsim_stages.h"
+#include "../../xm6_src/zf_grain_xm6_ref.h"
 #include <string.h>
 
 #define XM6_FN(a, t) ((t)(uintptr_t)(a))
@@ -32,7 +33,6 @@
 #define Z8_ADDR_IOMMU_ARM2DSP     UINT64_C(0x40cb6b50)
 #define Z8_ADDR_DCACHE_CIVAC      UINT64_C(0x40d2b9c8)
 #define Z8_ADDR_DSP_SUBMIT_ASYNC  UINT64_C(0x40c909a8)
-#define Z8_ADDR_DSP_SUBMIT_SYNC   UINT64_C(0x40c90aec)
 #define Z8_ADDR_DSP_CANCEL_ASYNC  UINT64_C(0x40c90bec)
 #define Z8_ADDR_RTOS_DLY_TSK      UINT64_C(0x40187b00)
 
@@ -345,32 +345,6 @@ static int hw_alloc_class24_xm6(const struct z8_xm6_bridge *b, uint32_t requeste
 #endif
 }
 
-static uint32_t hw_sync_submit(const struct z8_xm6_bridge *b,
-                               Z8Xm6RgblutJob *job_cpu,
-                               uint64_t job_dma,
-                               uint32_t lock_arg)
-{
-    if (b && b->hw && b->hw->sync_submit) {
-        return b->hw->sync_submit(b->hw->ctx, job_cpu, job_dma, lock_arg);
-    }
-#ifdef FILMSIM_HOST_TEST
-    (void)job_dma;
-    (void)lock_arg;
-    if (job_cpu) {
-        job_cpu->status = Z8_XM6_DSP_ERR_ABORT;
-    }
-    return 0U;
-#else
-    (void)job_cpu;
-    __asm__ volatile("dsb sy" ::: "memory");
-    uint32_t accepted = XM6_FN(Z8_ADDR_DSP_SUBMIT_SYNC,
-                               uint32_t (*)(Z8Xm6RgblutJob *, uint32_t))(
-        (Z8Xm6RgblutJob *)(uintptr_t)job_dma, lock_arg);
-    __asm__ volatile("dsb sy" ::: "memory");
-    return accepted;
-#endif
-}
-
 /* ---- Core Defense Helpers ---- */
 
 int z8_xm6_core0_mailbox_idle(const struct z8_xm6_bridge *b)
@@ -535,6 +509,355 @@ void z8_xm6_dcache_civac(const struct z8_xm6_bridge *b, void *addr, uint32_t byt
         cur += n;
         span -= n;
     }
+}
+
+/* ---- Resident/staged grain preparation cache (Slot 39 + fused Slot 41) ---- */
+
+_Static_assert(Z8_XM6_GRAIN_PREP_CACHE_BYTES == XM6_ZF_PREP_CACHE_BYTES,
+               "bridge and XM6 grain cache size mismatch");
+_Static_assert((Z8_XM6_GRAIN_PREP_RESIDENT_OFFSET & 63U) == 0U,
+               "resident grain cache must be 64B aligned");
+_Static_assert((Z8_XM6_GRAIN_PREP_CACHE_OFFSET & 63U) == 0U,
+               "ext_ws grain cache must be 64B aligned");
+
+static inline uint32_t xm6_xorshift32_step(uint32_t s)
+{
+    s ^= s << 13;
+    s ^= s >> 17;
+    s ^= s << 5;
+    return s;
+}
+
+static inline int32_t xm6_asr_s32(int32_t v, unsigned shift)
+{
+    uint32_t u = (uint32_t)v;
+    uint32_t sign = (v < 0) ? (~0U << (32U - shift)) : 0U;
+    return (int32_t)((u >> shift) | sign);
+}
+
+static uint32_t xm6_gf2_mat_vec(const uint32_t mat[32], uint32_t v)
+{
+    uint32_t out = 0U;
+    for (uint32_t b = 0U; b < 32U; ++b) {
+        if ((v >> b) & 1U) {
+            out ^= mat[b];
+        }
+    }
+    return out;
+}
+
+static void xm6_gf2_mat_mul(const uint32_t a[32], const uint32_t b[32], uint32_t out[32])
+{
+    for (uint32_t j = 0U; j < 32U; ++j) {
+        out[j] = xm6_gf2_mat_vec(a, b[j]);
+    }
+}
+
+static void xm6_build_jump_matrix(uint32_t steps, uint32_t out_mat[32],
+                                  uint32_t base[32], uint32_t tmp[32])
+{
+    for (uint32_t i = 0U; i < 32U; ++i) {
+        out_mat[i] = UINT32_C(1) << i;
+        base[i] = xm6_xorshift32_step(UINT32_C(1) << i);
+    }
+    uint32_t e = steps;
+    while (e > 0U) {
+        if ((e & 1U) != 0U) {
+            xm6_gf2_mat_mul(base, out_mat, tmp);
+            for (uint32_t i = 0U; i < 32U; ++i) {
+                out_mat[i] = tmp[i];
+            }
+        }
+        e >>= 1;
+        if (e > 0U) {
+            xm6_gf2_mat_mul(base, base, tmp);
+            for (uint32_t i = 0U; i < 32U; ++i) {
+                base[i] = tmp[i];
+            }
+        }
+    }
+}
+
+static uint32_t xm6_zf_raw_maps_crc(const void *zf_raw_buf)
+{
+    uint32_t crc = 0U;
+    if (zf_raw_buf) {
+        memcpy(&crc, (const uint8_t *)zf_raw_buf + 16U, sizeof(crc));
+    }
+    return crc;
+}
+
+static int xm6_cache_preset_from_cfg(Z8Xm6GrainIn *gin,
+                                     uint8_t intensity, uint8_t size,
+                                     uint8_t reduced_res)
+{
+    if (!gin) {
+        return 0;
+    }
+    memset(gin, 0, sizeof(*gin));
+    z8_xm6_fill_grain_preset(gin, intensity, size, (uint8_t)(reduced_res & 1U),
+                             0U, Z8_XM6_ZF_DEFAULT_SEED, 0U, 1U);
+    return (gin->bypass_flag == 0) ? 1 : 0;
+}
+
+static int xm6_build_grain_prep_cache_blob(Xm6GrainPrepCache *c,
+                                           const void *zf_raw_buf,
+                                           uint32_t map_sel,
+                                           uint32_t blend,
+                                           uint32_t M, uint32_t P, uint32_t S,
+                                           uint32_t k_lo, uint32_t k_hi,
+                                           int is_10bit, uint32_t b32,
+                                           uint32_t raw_crc)
+{
+    if (!c || !zf_raw_buf || map_sel > 1U || M == 0U ||
+        M > XM6_ZF_STD_MAP_DIM || P == 0U || b32 == 0U) {
+        return 0;
+    }
+    const uint8_t *raw = (const uint8_t *)zf_raw_buf;
+    const int16_t *src_map = (const int16_t *)(const void *)
+        (raw + Z8_XM6_ZFG1_HEADER_BYTES +
+         (map_sel != 0U ? Z8_XM6_ZFG1_MAP_BYTES : 0U));
+    uint32_t elems = M * M;
+    uint32_t sh = is_10bit ? 2U : 4U;
+    int32_t max_abs = 0;
+    Xm6GrainPrepCacheHeader *h = &c->hdr;
+
+    h->magic = 0U;
+    h->version = XM6_ZF_PREP_CACHE_VERSION;
+    h->mapA_addr = 0ULL;
+    h->mapB_addr = 0ULL;
+    h->map_dim = M;
+    h->mapA_dim = M;
+    h->mapB_dim = M;
+    h->tile_period = P;
+    h->tile_step = S;
+    h->tone_knee_lo = k_lo;
+    h->tone_knee_hi = k_hi;
+    h->map_blend_weight = blend;
+    h->is_10bit = (uint32_t)(is_10bit != 0);
+    h->b32 = b32;
+    h->map_sel = map_sel;
+    h->map_crc = raw_crc;
+    for (uint32_t i = 0U; i < (uint32_t)(sizeof(h->pad) / sizeof(h->pad[0])); ++i) {
+        h->pad[i] = 0U;
+    }
+
+    for (uint32_t i = 0U; i < elems; ++i) {
+        int32_t s = xm6_asr_s32((int32_t)blend * (int32_t)src_map[i], sh);
+        c->grain_map[i] = (int16_t)s;
+        int32_t ab = (s < 0) ? -s : s;
+        if (ab > max_abs) {
+            max_abs = ab;
+        }
+    }
+    for (uint32_t i = elems; i < XM6_ZF_PREP_CACHE_MAP_ELEMS; ++i) {
+        c->grain_map[i] = 0;
+    }
+    h->gm_small_127 = (max_abs <= 127) ? 1 : 0;
+    h->gm_small_511 = (max_abs <= 511) ? 1 : 0;
+    h->gm_small_16383 = (max_abs <= 16383) ? 1 : 0;
+    h->std_tone_32_223 = (k_lo == XM6_ZF_STD_KNEE_LO &&
+                          k_hi == XM6_ZF_STD_KNEE_HI) ? 1 : 0;
+
+    uint32_t period = M * P;
+    uint32_t fill_n = (period <= 1472U) ? period : 1472U;
+    uint32_t s_mod = S % M;
+    uint32_t base = 0U, pcnt = 0U;
+    for (uint32_t k = 0U; k < fill_n; ++k) {
+        uint32_t v = base + pcnt;
+        while (v >= M) {
+            v -= M;
+        }
+        c->idx_lut[k] = (uint8_t)v;
+        if (++pcnt == P) {
+            pcnt = 0U;
+            base += s_mod;
+            if (base >= M) {
+                base -= M;
+            }
+        }
+    }
+    if (period <= 1472U) {
+        for (uint32_t k = period; k < 1472U; ++k) {
+            c->idx_lut[k] = c->idx_lut[k - period];
+        }
+    }
+    for (uint32_t k = 1472U; k < XM6_ZF_PREP_CACHE_IDX_BYTES; ++k) {
+        c->idx_lut[k] = 0U;
+    }
+
+    for (uint32_t yv = 0U; yv < 256U; ++yv) {
+        uint32_t t = 64U;
+        if (k_lo > 0U && yv < k_lo) {
+            t = (yv << 6) / k_lo;
+        }
+        if (k_hi < 255U && yv > k_hi) {
+            t = ((255U - yv) << 6) / (255U - k_hi);
+        }
+        c->tone_lut[yv] = (uint8_t)t;
+    }
+
+    uint32_t jbase[32], jtmp[32];
+    xm6_build_jump_matrix(b32, c->jump_pow[0], jbase, jtmp);
+    for (uint32_t k = 1U; k < XM6_ZF_PREP_CACHE_POWERS; ++k) {
+        xm6_gf2_mat_mul(c->jump_pow[k - 1U], c->jump_pow[k - 1U], c->jump_pow[k]);
+    }
+    h->magic = XM6_ZF_PREP_CACHE_MAGIC;
+    return 1;
+}
+
+static int xm6_resident_cache_matches_fields(const Xm6GrainPrepCacheHeader *h,
+                                             const Z8Xm6GrainIn *gin,
+                                             uint32_t b32, int is_10bit,
+                                             uint32_t raw_crc, uint32_t map_sel)
+{
+    return h->magic == XM6_ZF_PREP_CACHE_MAGIC &&
+           h->version == XM6_ZF_PREP_CACHE_VERSION &&
+           h->mapA_addr == 0ULL && h->mapB_addr == 0ULL &&
+           h->map_crc == raw_crc &&
+           h->map_sel == map_sel &&
+           xm6_zf_prep_cache_hdr_matches_scalars(
+               h, h->mapA_addr, h->mapB_addr,
+               gin->map_dim, gin->mapA_dim, gin->mapB_dim,
+               gin->tile_period, gin->tile_step,
+               gin->tone_knee_lo, gin->tone_knee_hi,
+               gin->map_blend_weight, (uint32_t)(is_10bit != 0), b32);
+}
+
+static int xm6_grain_prep_cache_matches(const Xm6GrainPrepCacheHeader *h,
+                                        const Z8Xm6GrainIn *gin,
+                                        uint32_t b32, int is_10bit)
+{
+    return xm6_zf_prep_cache_hdr_matches_scalars(
+        h, gin->mapA_addr, gin->mapB_addr,
+        gin->map_dim, gin->mapA_dim, gin->mapB_dim,
+        gin->tile_period, gin->tile_step,
+        gin->tone_knee_lo, gin->tone_knee_hi,
+        gin->map_blend_weight, (uint32_t)(is_10bit != 0), b32);
+}
+
+int z8_xm6_grain_prep_cache_is_ready(const void *zf_grain_buf,
+                                     uint8_t intensity, uint8_t size,
+                                     uint8_t reduced_res, uint32_t width,
+                                     int is_10bit)
+{
+    if (!zf_grain_buf || width == 0U || width > Z8_XM6_GRAIN_PREP_FULL_WIDTH) {
+        return 0;
+    }
+    Z8Xm6GrainIn gin;
+    if (!xm6_cache_preset_from_cfg(&gin, intensity, size, reduced_res)) {
+        return 0;
+    }
+    const Xm6GrainPrepCache *c = (const Xm6GrainPrepCache *)(const void *)
+        ((const uint8_t *)zf_grain_buf + Z8_XM6_GRAIN_PREP_RESIDENT_OFFSET);
+    uint32_t map_sel = (gin.mapA_addr != 0ULL) ? 1U : 0U;
+    return xm6_resident_cache_matches_fields(
+        &c->hdr, &gin, (width + 31U) >> 5, is_10bit,
+        xm6_zf_raw_maps_crc(zf_grain_buf), map_sel);
+}
+
+int z8_xm6_prebuild_grain_prep_cache(void *zf_grain_buf,
+                                     uint8_t intensity, uint8_t size,
+                                     uint8_t reduced_res, uint32_t width,
+                                     int is_10bit)
+{
+    if (!zf_grain_buf || width == 0U || width > Z8_XM6_GRAIN_PREP_FULL_WIDTH) {
+        return 0;
+    }
+    Z8Xm6GrainIn gin;
+    if (!xm6_cache_preset_from_cfg(&gin, intensity, size, reduced_res)) {
+        return 0;
+    }
+    uint32_t b32 = (width + 31U) >> 5;
+    uint32_t raw_crc = xm6_zf_raw_maps_crc(zf_grain_buf);
+    Xm6GrainPrepCache *c = (Xm6GrainPrepCache *)(void *)
+        ((uint8_t *)zf_grain_buf + Z8_XM6_GRAIN_PREP_RESIDENT_OFFSET);
+    uint32_t map_sel = (gin.mapA_addr != 0ULL) ? 1U : 0U;
+    if (xm6_resident_cache_matches_fields(&c->hdr, &gin, b32, is_10bit,
+                                          raw_crc, map_sel)) {
+        return 1;
+    }
+    return xm6_build_grain_prep_cache_blob(
+        c, zf_grain_buf, map_sel, gin.map_blend_weight,
+        gin.map_dim, gin.tile_period, gin.tile_step,
+        gin.tone_knee_lo, gin.tone_knee_hi,
+        is_10bit, b32, raw_crc);
+}
+
+static void xm6_grain_prep_cache_invalidate(struct z8_xm6_bridge *b)
+{
+    if (!b || !b->ext_ws_aligned_ptr || b->ext_ws_dsp_va == 0U) {
+        return;
+    }
+    uint8_t *p = b->ext_ws_aligned_ptr + Z8_XM6_GRAIN_PREP_CACHE_OFFSET;
+    memset(p, 0, 64U);
+    z8_xm6_dcache_civac(b, p, 64U);
+}
+
+static void xm6_ensure_grain_prep_cache_locked(struct z8_xm6_bridge *b,
+                                               const void *zf_raw_buf,
+                                               const Z8Xm6GrainIn *gin,
+                                               uint32_t width, uint32_t height,
+                                               int is_10bit,
+                                               uint32_t map0_dsp, uint32_t map1_dsp)
+{
+    if (!b || !b->ext_ws_aligned_ptr || b->ext_ws_dsp_va == 0U ||
+        !zf_raw_buf || (((uintptr_t)zf_raw_buf) & 1U) != 0U || !gin ||
+        width == 0U || width > Z8_XM6_GRAIN_PREP_FULL_WIDTH) {
+        return;
+    }
+    if ((uint64_t)width * (uint64_t)height <= UINT64_C(1500000)) {
+        return;
+    }
+    if (gin->map_dim != XM6_ZF_STD_MAP_DIM ||
+        gin->mapA_dim != XM6_ZF_STD_MAP_DIM ||
+        gin->mapB_dim != XM6_ZF_STD_MAP_DIM ||
+        gin->mapB_addr != 0U || map0_dsp == 0U) {
+        return;
+    }
+    uint32_t map_sel = 0U;
+    if (gin->mapA_addr == (uint64_t)map1_dsp && map1_dsp != 0U) {
+        map_sel = 1U;
+    } else if (gin->mapA_addr != (uint64_t)map0_dsp) {
+        return;
+    }
+    uint32_t b32 = (width + 31U) >> 5;
+    uint32_t raw_crc = xm6_zf_raw_maps_crc(zf_raw_buf);
+    Xm6GrainPrepCache *dst = (Xm6GrainPrepCache *)(void *)
+        (b->ext_ws_aligned_ptr + Z8_XM6_GRAIN_PREP_CACHE_OFFSET);
+    if (xm6_grain_prep_cache_matches(&dst->hdr, gin, b32, is_10bit) &&
+        dst->hdr.map_sel == map_sel && dst->hdr.map_crc == raw_crc) {
+        return;
+    }
+
+    const Xm6GrainPrepCache *src = (const Xm6GrainPrepCache *)(const void *)
+        ((const uint8_t *)zf_raw_buf + Z8_XM6_GRAIN_PREP_RESIDENT_OFFSET);
+    if (xm6_resident_cache_matches_fields(&src->hdr, gin, b32, is_10bit,
+                                          raw_crc, map_sel)) {
+        memcpy(dst, src, sizeof(*dst));
+        dst->hdr.mapA_addr = gin->mapA_addr;
+        dst->hdr.mapB_addr = gin->mapB_addr;
+        dst->hdr.mapA_dim = gin->mapA_dim;
+        dst->hdr.mapB_dim = gin->mapB_dim;
+        dst->hdr.magic = XM6_ZF_PREP_CACHE_MAGIC;
+        z8_xm6_dcache_civac(b, dst, (uint32_t)sizeof(*dst));
+        return;
+    }
+
+    dst->hdr.magic = 0U;
+    if (!xm6_build_grain_prep_cache_blob(
+            dst, zf_raw_buf, map_sel, gin->map_blend_weight,
+            gin->map_dim, gin->tile_period, gin->tile_step,
+            gin->tone_knee_lo, gin->tone_knee_hi,
+            is_10bit, b32, raw_crc)) {
+        return;
+    }
+    dst->hdr.mapA_addr = gin->mapA_addr;
+    dst->hdr.mapB_addr = gin->mapB_addr;
+    dst->hdr.mapA_dim = gin->mapA_dim;
+    dst->hdr.mapB_dim = gin->mapB_dim;
+    dst->hdr.magic = XM6_ZF_PREP_CACHE_MAGIC;
+    z8_xm6_dcache_civac(b, dst, (uint32_t)sizeof(*dst));
 }
 
 void z8_xm6_dcache_ivac(const struct z8_xm6_bridge *b, void *addr, uint32_t bytes)
@@ -804,7 +1127,8 @@ static int xm6_wait_mailbox_idle_bounded(const struct z8_xm6_bridge *b, uint32_t
 
 /* Lazily allocate a dedicated 64B-aligned 1,056 KiB Class 0x24 unified XM6 arena:
  *   +0x000000 .. +0x080000 (512 KiB): Live / Layer 0 Slot 41 ext_ws (ext_ws_dsp_va)
- *   +0x080000 .. +0x100000 (512 KiB): Still PRIVATE Slot 41 ext_ws + Slot 39 66 KiB halo
+ *   +0x080000 .. +0x100000 (512 KiB): Still PRIVATE Slot 41 ext_ws + Slot 39 halo +
+ *                                     prepared grain cache tail
  *   +0x100000 .. +0x108000 ( 32 KiB): IOMMU-safe 64B-aligned ZF_GRAIN.BIN map0/map1 mirror
  * Caller MUST already hold xm6_busy!
  * NEVER falls back to ext_work_addr = 0 (which clobbers Nikon FreeRTOS tsk0esc/tsk1esc!). */
@@ -860,6 +1184,8 @@ static uint16_t xm6_ensure_ext_ws_locked(struct z8_xm6_bridge *b, uint32_t *dsp_
     b->ext_ws_dsp_va      = dsp_va;
     z8_xm6_dma_slots(b)->zf_mirror_src   = 0;
     z8_xm6_dma_slots(b)->zf_mirror_ready = 0U;
+    z8_xm6_dma_slots(b)->zf_mirror_crc   = 0U;
+    xm6_grain_prep_cache_invalidate(b);
     *dsp_va_out           = dsp_va;
     return Z8_XM6_ERR_OK;
 }
@@ -905,7 +1231,9 @@ static uint16_t xm6_prepare_zf_maps_locked(struct z8_xm6_bridge *b,
         return ws_err;
     }
     Z8Xm6DmaSlots *slots = z8_xm6_dma_slots(b);
-    if (slots->zf_mirror_ready == 0U || slots->zf_mirror_src != zf_raw_buf) {
+    uint32_t raw_crc = xm6_zf_raw_maps_crc(zf_raw_buf);
+    if (slots->zf_mirror_ready == 0U || slots->zf_mirror_src != zf_raw_buf ||
+        slots->zf_mirror_crc != raw_crc) {
         const uint8_t *raw = (const uint8_t *)zf_raw_buf;
         uint8_t *dst_m0 = b->ext_ws_aligned_ptr + Z8_XM6_ZF_MAPS_MIRROR_OFFSET;
         uint8_t *dst_m1 = dst_m0 + Z8_XM6_ZF_MAPS_MIRROR_MAP1_OFF;
@@ -917,6 +1245,8 @@ static uint16_t xm6_prepare_zf_maps_locked(struct z8_xm6_bridge *b,
         z8_xm6_dcache_civac(b, dst_m0, Z8_XM6_ZF_MAPS_MIRROR_BYTES);
         slots->zf_mirror_src   = zf_raw_buf;
         slots->zf_mirror_ready = 1U;
+        slots->zf_mirror_crc   = raw_crc;
+        xm6_grain_prep_cache_invalidate(b);
     }
     *map0_dsp_out = ext_base + Z8_XM6_ZF_MAPS_MIRROR_OFFSET;
     *map1_dsp_out = *map0_dsp_out + Z8_XM6_ZF_MAPS_MIRROR_MAP1_OFF;
@@ -949,6 +1279,7 @@ int xm6_release_ext_ws_wait(struct z8_xm6_bridge *b, uint32_t wait_ms)
         b->ext_ws_aligned_ptr = 0;
         z8_xm6_dma_slots(b)->zf_mirror_src = 0;
         z8_xm6_dma_slots(b)->zf_mirror_ready = 0U;
+        z8_xm6_dma_slots(b)->zf_mirror_crc = 0U;
         if (b->ext_ws_blk.handle || b->ext_ws_blk.cpu) {
             b->ext_ws_blk.used |= Z8_NFSP_USED_CLEANED_BIT;
             hw_release_class24(b, &b->ext_ws_blk);
@@ -1410,6 +1741,19 @@ static XM6_PIPE_SECT uint16_t xm6_start_grain_dsp_locked(struct z8_xm6_bridge *b
 
     z8_xm6_fill_grain_preset(&slots->grain_in, intensity, size, (uint8_t)(reduced_res & 1U),
                              blur_mode, prng_seed, map0_dsp, map1_dsp);
+    if (b->ext_ws_dsp_va != 0U && b->ext_ws_aligned_ptr != 0 &&
+        (uint64_t)width * (uint64_t)height > UINT64_C(1500000)) {
+        const Xm6GrainPrepCache *c = (const Xm6GrainPrepCache *)(const void *)
+            (b->ext_ws_aligned_ptr + Z8_XM6_GRAIN_PREP_CACHE_OFFSET);
+        uint32_t b32 = (width + 31U) >> 5;
+        int is_10bit = ((reduced_res & Z8_XM6_ZF_GRAIN_REDUCED_HIF10) != 0U) ? 1 : 0;
+        if (xm6_grain_prep_cache_matches(&c->hdr, &slots->grain_in, b32, is_10bit)) {
+            uint64_t cache_va = (uint64_t)b->ext_ws_dsp_va + Z8_XM6_GRAIN_PREP_CACHE_OFFSET;
+            slots->grain_in.reserved_5c = XM6_ZF_PREP_CACHE_MAGIC;
+            slots->grain_in.reserved_6c = (uint32_t)(cache_va & UINT64_C(0xffffffff));
+            slots->grain_in.reserved_7c = (uint32_t)(cache_va >> 32);
+        }
+    }
 
     memset(&slots->out_param, 0, sizeof(slots->out_param));
     slots->out_param.plane_addr[0] = (uint64_t)dst_y_dsp;
@@ -1567,6 +1911,25 @@ static uint32_t xm6_calc_still_strip_rows(uint32_t width, uint32_t height, int i
     }
     if (is_nv12 && (sr & 1U) != 0U) {
         sr &= ~1U;
+    }
+    if (sr > height) {
+        sr = height;
+    }
+    return sr;
+}
+
+/* Large still frames pay per-strip DSP submit/poll overhead. Coalesce grain
+ * strips above 4 MP (all 45MP/DX/1:1 photo planes) while keeping smaller
+ * planes and their preview interleaving cadence unchanged. */
+static uint32_t xm6_calc_grain_strip_rows(uint32_t width, uint32_t height)
+{
+    if ((uint64_t)width * (uint64_t)height <= UINT64_C(4000000)) {
+        return xm6_calc_still_strip_rows(width, height, 0);
+    }
+    uint32_t sr = 2560000U / width;
+    sr &= ~15U;
+    if (sr < 32U) {
+        sr = 32U;
     }
     if (sr > height) {
         sr = height;
@@ -1889,6 +2252,30 @@ static void xm6_fill_still_sub_grain(Z8Xm6StillSubParam *sub,
     sub->mapB_addr        = gpreset->mapB_addr;
 }
 
+static void xm6_fill_still_sub_cache(struct z8_xm6_bridge *b,
+                                     Z8Xm6StillSubParam *sub,
+                                     const Z8Xm6GrainIn *gpreset,
+                                     const void *zf_raw_buf,
+                                     uint32_t width, int is_10bit)
+{
+    if (!b || !sub || !gpreset || !zf_raw_buf || width == 0U ||
+        b->ext_ws_dsp_va == 0U || !b->ext_ws_aligned_ptr) {
+        return;
+    }
+    const Xm6GrainPrepCache *c = (const Xm6GrainPrepCache *)(const void *)
+        (b->ext_ws_aligned_ptr + Z8_XM6_GRAIN_PREP_CACHE_OFFSET);
+    uint32_t b32 = (width + 31U) >> 5;
+    if (!xm6_grain_prep_cache_matches(&c->hdr, gpreset, b32, is_10bit) ||
+        c->hdr.map_crc != xm6_zf_raw_maps_crc(zf_raw_buf)) {
+        return;
+    }
+    uint64_t cache_va = (uint64_t)b->ext_ws_dsp_va + Z8_XM6_GRAIN_PREP_CACHE_OFFSET;
+    sub->reserved_30[0] = XM6_ZF_PREP_CACHE_MAGIC;
+    sub->reserved_30[1] = (uint32_t)(cache_va & UINT64_C(0xffffffff));
+    sub->reserved_30[2] = (uint32_t)(cache_va >> 32);
+    sub->reserved_30[3] = 0U;
+}
+
 static int xm6_map_still_step_err(struct z8_xm6_bridge *b,
                                   uint16_t err, uint32_t dsp_st,
                                   int hung_dma, int any_dst_written)
@@ -2062,6 +2449,7 @@ static int xm6_still_hdf_exec(struct z8_xm6_bridge *b, uint8_t xm6_mode,
             sub.row_start   = 0U;
             sub.row_count   = (uint16_t)height;
             xm6_fill_still_sub_grain(&sub, &gpreset);
+            xm6_fill_still_sub_cache(b, &sub, &gpreset, zf_raw_buf, width, is_10bit);
             err = xm6_dispatch_still_sub_locked(b, full_sy_dsp, full_sc_dsp,
                                                 full_dy_dsp, full_dc_dsp,
                                                 width, height, y_stride, c_stride,
@@ -2171,6 +2559,9 @@ static int xm6_still_hdf_exec(struct z8_xm6_bridge *b, uint8_t xm6_mode,
             if (fused_grain) {
                 z8_xm6_fill_grain_preset(&gpreset, intensity, size, reduced_res,
                                          blur_mode, prng_seed, map0_dsp, map1_dsp);
+                xm6_ensure_grain_prep_cache_locked(b, zf_raw_buf, &gpreset,
+                                                   width, height, is_10bit,
+                                                   map0_dsp, map1_dsp);
             }
         } else if (b->ext_ws_dsp_va != saved_ext_base_dsp) {
             xm6_release_core0(b);
@@ -2283,6 +2674,7 @@ static int xm6_still_hdf_exec(struct z8_xm6_bridge *b, uint8_t xm6_mode,
         sub.dst_row_origin = (uint16_t)r0;
         if (fused_grain) {
             xm6_fill_still_sub_grain(&sub, &gpreset);
+            xm6_fill_still_sub_cache(b, &sub, &gpreset, zf_raw_buf, width, is_10bit);
         }
 
         uint32_t still_ext_ws_dsp = saved_ext_base_dsp + Z8_XM6_STILL_EXT_WS_OFFSET;
@@ -2418,7 +2810,7 @@ static XM6_PIPE_SECT int xm6_still_grain_exec(struct z8_xm6_bridge *b, uint8_t x
     int full_ok = z8_xm6_core0_arm_to_dsp32(b, src_y_dma, y_span, &full_sy_dsp) &&
                   z8_xm6_core0_arm_to_dsp32(b, dst_y_dma, y_span, &full_dy_dsp);
 
-    uint32_t strip_target = xm6_calc_still_strip_rows(width, height, 0);
+    uint32_t strip_target = xm6_calc_grain_strip_rows(width, height);
     if (!full_ok) {
         uint32_t r0 = 0U;
         while (r0 < height) {
@@ -2550,6 +2942,12 @@ static XM6_PIPE_SECT int xm6_still_grain_exec(struct z8_xm6_bridge *b, uint8_t x
                 return Z8_XM6_STILL_FALLBACK_CLEAN;
             }
             saved_ext_base_dsp = b->ext_ws_dsp_va;
+            z8_xm6_fill_grain_preset(&gtmp, intensity, size,
+                                     (uint8_t)(reduced_res & 1U), blur_mode,
+                                     prng_seed, map0_dsp, map1_dsp);
+            xm6_ensure_grain_prep_cache_locked(b, zf_raw_buf, &gtmp,
+                                               width, height, is_10bit,
+                                               map0_dsp, map1_dsp);
         } else if (b->ext_ws_dsp_va != saved_ext_base_dsp) {
             xm6_release_core0(b);
             __atomic_fetch_sub(&b->still_in_flight, 1U, __ATOMIC_RELEASE);
@@ -2622,6 +3020,9 @@ static XM6_PIPE_SECT int xm6_still_grain_exec(struct z8_xm6_bridge *b, uint8_t x
 
         any_dst_written = 1;
         if (prep_failed) {
+            if (core0_held) {
+                xm6_release_core0(b);
+            }
             __atomic_fetch_sub(&b->still_in_flight, 1U, __ATOMIC_RELEASE);
             if (elapsed_us_out) {
                 *elapsed_us_out = (total_dt_us > UINT32_MAX) ? UINT32_MAX : (uint32_t)total_dt_us;
@@ -3003,258 +3404,6 @@ int z8_xm6_preview_hdf_nv12_finish(struct z8_xm6_bridge *b,
                                    Z8Xm6AsyncPreviewToken *tok)
 {
     return xm6_live_or_preview_hdf_finish_internal(b, tok, 1);
-}
-
-/* ---- Stock Core 0 Opcode 12 (RGBLUT) 1D Separable .cube Dispatcher ---- */
-
-static inline int xm6_spans_overlap(uint64_t a, uint64_t a_bytes,
-                                    uint64_t b, uint64_t b_bytes)
-{
-    return a < b + b_bytes && b < a + a_bytes;
-}
-
-uint32_t z8_xm6_rgblut_arena_bytes(uint32_t pitch)
-{
-    if (pitch == 0U || pitch > Z8_XM6_RGBLUT_MAX_PITCH) {
-        return 0U;
-    }
-    uint32_t work = Z8_XM6_RGBLUT_WORK_BASE + Z8_XM6_RGBLUT_WORK_PER_PITCH * pitch;
-    return (Z8_XM6_RGBLUT_CONTROL_BYTES + work + 63U) & ~63U;
-}
-
-int z8_xm6_rgblut_nv16(struct z8_xm6_bridge *b, uint8_t xm6_mode,
-                       const Z8Xm6RgblutCurves *curves,
-                       const uint8_t *src_y_cpu, const uint8_t *src_c_cpu,
-                       uint64_t src_y_dma, uint64_t src_c_dma,
-                       uint8_t *dst_y_cpu, uint8_t *dst_c_cpu,
-                       uint64_t dst_y_dma, uint64_t dst_c_dma,
-                       uint32_t width, uint32_t height,
-                       uint32_t pitch,
-                       uint32_t *elapsed_us_out)
-{
-    static const int16_t k_front[12] = {
-        1024, 0, 1436, 1024, -352, -731, 1024, 1815, 0, 0, 0, 0
-    };
-    static const int16_t k_back[12] = {
-        306, 601, 117, -173, -339, 512, 512, -429, -83, 0, 0, 0
-    };
-
-    if (elapsed_us_out) {
-        *elapsed_us_out = 0U;
-    }
-    if (!b || xm6_mode != Z8_XM6_MODE_AUTO || !curves) {
-        return Z8_XM6_STILL_FALLBACK_CLEAN;
-    }
-    if (!z8_xm6_core0_hw_ready(b, xm6_mode)) {
-        z8_xm6_record_fallback(b, Z8_XM6_ERR_NOT_READY);
-        return Z8_XM6_STILL_FALLBACK_CLEAN;
-    }
-    if (curves->source[0] > 2U || curves->source[1] > 2U || curves->source[2] > 2U) {
-        return Z8_XM6_STILL_FALLBACK_CLEAN;
-    }
-    if (width < 2U || (width & 1U) != 0U || width > Z8_XM6_RGBLUT_MAX_PITCH ||
-        height < 8U || (height & 7U) != 0U || height > Z8_XM6_RGBLUT_MAX_HEIGHT ||
-        pitch < width || pitch > Z8_XM6_RGBLUT_MAX_PITCH || (pitch & 63U) != 0U) {
-        return Z8_XM6_STILL_FALLBACK_CLEAN;
-    }
-
-    uint64_t plane_bytes64 = (uint64_t)pitch * (uint64_t)height;
-    if (plane_bytes64 == 0U || plane_bytes64 > UINT32_MAX) {
-        return Z8_XM6_STILL_FALLBACK_CLEAN;
-    }
-    uint32_t plane_bytes = (uint32_t)plane_bytes64;
-
-    uint64_t sy = xm6_strip_cpu_alias(src_y_dma ? src_y_dma : (uint64_t)(uintptr_t)src_y_cpu);
-    uint64_t sc = xm6_strip_cpu_alias(src_c_dma ? src_c_dma : (uint64_t)(uintptr_t)src_c_cpu);
-    uint64_t dy = xm6_strip_cpu_alias(dst_y_dma ? dst_y_dma : (uint64_t)(uintptr_t)dst_y_cpu);
-    uint64_t dc = xm6_strip_cpu_alias(dst_c_dma ? dst_c_dma : (uint64_t)(uintptr_t)dst_c_cpu);
-    const uint64_t planes[4] = { sy, sc, dy, dc };
-
-    /* Validate 64B align, single 512 MiB window, Core 0 IOMMU containment & disjointness */
-    for (unsigned i = 0U; i < 4U; ++i) {
-        uint32_t tmp_dsp = 0U;
-        if (!planes[i] || (planes[i] & 63U) != 0U ||
-            z8_fs_plat_span_straddles_512m(planes[i], plane_bytes) ||
-            !z8_xm6_core0_arm_to_dsp32(b, planes[i], plane_bytes, &tmp_dsp)) {
-            z8_xm6_record_fallback(b, Z8_XM6_ERR_IOMMU_OOB);
-            return Z8_XM6_STILL_FALLBACK_CLEAN;
-        }
-        for (unsigned j = 0U; j < i; ++j) {
-            if (xm6_spans_overlap(planes[i], plane_bytes, planes[j], plane_bytes)) {
-                return Z8_XM6_STILL_FALLBACK_CLEAN;
-            }
-        }
-    }
-
-    uint32_t work_bytes = Z8_XM6_RGBLUT_WORK_BASE + Z8_XM6_RGBLUT_WORK_PER_PITCH * pitch;
-    uint32_t arena_bytes = z8_xm6_rgblut_arena_bytes(pitch);
-    if (!arena_bytes) {
-        return Z8_XM6_STILL_FALLBACK_CLEAN;
-    }
-
-    struct z8_nfsp_allocation arena_blk;
-    memset(&arena_blk, 0, sizeof(arena_blk));
-    if (!hw_alloc_class24_xm6(b, arena_bytes, &arena_blk) ||
-        !arena_blk.cpu || !arena_blk.dma || arena_blk.actual < arena_bytes) {
-        if (arena_blk.handle || arena_blk.cpu) {
-            hw_release_class24(b, &arena_blk);
-        }
-        z8_xm6_record_fallback(b, Z8_XM6_ERR_ALLOC_FAIL);
-        return Z8_XM6_STILL_FALLBACK_CLEAN;
-    }
-
-    uint64_t arena_dma = xm6_strip_cpu_alias(arena_blk.dma);
-    uint32_t tmp_arena_dsp = 0U;
-    if ((arena_dma & 63U) != 0U ||
-        z8_fs_plat_span_straddles_512m(arena_dma, arena_bytes) ||
-        !z8_xm6_core0_arm_to_dsp32(b, arena_dma, arena_bytes, &tmp_arena_dsp)) {
-        hw_release_class24(b, &arena_blk);
-        z8_xm6_record_fallback(b, Z8_XM6_ERR_IOMMU_OOB);
-        return Z8_XM6_STILL_FALLBACK_CLEAN;
-    }
-    for (unsigned i = 0U; i < 4U; ++i) {
-        if (xm6_spans_overlap(planes[i], plane_bytes, arena_dma, arena_bytes)) {
-            hw_release_class24(b, &arena_blk);
-            z8_xm6_record_fallback(b, Z8_XM6_ERR_IOMMU_OOB);
-            return Z8_XM6_STILL_FALLBACK_CLEAN;
-        }
-    }
-
-    if (!xm6_still_acquire_core0(b, xm6_mode)) {
-        hw_release_class24(b, &arena_blk);
-        return Z8_XM6_STILL_FALLBACK_CLEAN;
-    }
-
-    uint8_t *arena_cpu = arena_blk.cpu;
-    memset(arena_cpu, 0, Z8_XM6_RGBLUT_CONTROL_BYTES);
-
-    Z8Xm6RgblutJob   *job = (Z8Xm6RgblutJob *)(void *)arena_cpu;
-    Z8Xm6RgblutParam *in  = (Z8Xm6RgblutParam *)(void *)(arena_cpu + 0x200U);
-    Z8Xm6ImageParam  *out = (Z8Xm6ImageParam *)(void *)(arena_cpu + 0xa00U);
-
-    uint64_t expected_in_dma   = arena_dma + 0x200U;
-    uint64_t expected_out_dma  = arena_dma + 0xa00U;
-    uint64_t expected_work_dma = arena_dma + Z8_XM6_RGBLUT_CONTROL_BYTES;
-
-    Z8Xm6ImageParam expected_src;
-    memset(&expected_src, 0, sizeof(expected_src));
-    expected_src.plane_addr[0] = sy;
-    expected_src.plane_addr[1] = sc;
-    expected_src.width         = (int32_t)width;
-    expected_src.height        = (int32_t)height;
-    expected_src.stride[0]     = (int32_t)pitch;
-    expected_src.stride[1]     = (int32_t)pitch;
-    expected_src.format        = Z8_XM6_FMT_NV16;
-
-    Z8Xm6ImageParam expected_dst = expected_src;
-    expected_dst.plane_addr[0]   = dy;
-    expected_dst.plane_addr[1]   = dc;
-
-    in->image      = expected_src;
-    in->mode       = 0x40U;
-    in->work       = expected_work_dma;
-    in->work_bytes = work_bytes;
-    for (unsigned c = 0U; c < 3U; ++c) {
-        memcpy(in->front + c * 3U, k_front + (unsigned)curves->source[c] * 3U,
-               3U * sizeof(int16_t));
-    }
-    in->front[9] = 0;
-    in->front[10] = 0;
-    in->front[11] = 0;
-    memcpy(in->back, k_back, sizeof(k_back));
-    memcpy(in->curve, curves->values, sizeof(in->curve));
-
-    *out = expected_dst;
-
-    memset(job, 0, sizeof(*job));
-    job->opcode  = Z8_XM6_SLOT_RGBLUT;
-    job->in_ptr  = expected_in_dma;
-    job->out_ptr = expected_out_dma;
-    job->lane    = 1U;
-    job->status  = Z8_XM6_RGBLUT_STATUS_INIT;
-
-    /* Pre-submit D-cache maintenance on control block & planes */
-    z8_xm6_dcache_civac(b, arena_cpu, Z8_XM6_RGBLUT_CONTROL_BYTES);
-    if (src_y_cpu) {
-        z8_xm6_dcache_civac(b, (void *)(uintptr_t)src_y_cpu, plane_bytes);
-    }
-    if (src_c_cpu) {
-        z8_xm6_dcache_civac(b, (void *)(uintptr_t)src_c_cpu, plane_bytes);
-    }
-    if (dst_y_cpu) {
-        z8_xm6_dcache_civac(b, dst_y_cpu, plane_bytes);
-    }
-    if (dst_c_cpu) {
-        z8_xm6_dcache_civac(b, dst_c_cpu, plane_bytes);
-    }
-
-    xm6_flight_log(Z8_XM6_FLIGHT_SUBMIT, Z8_XM6_SLOT_RGBLUT,
-                   (uint32_t)(arena_dma >> 12), width, height);
-    uint64_t t0 = hw_time_us(b);
-    uint32_t accepted = hw_sync_submit(b, job, arena_dma, Z8_XM6_RGBLUT_LOCK_MS);
-    uint64_t t1 = hw_time_us(b);
-    uint32_t dt = (t1 >= t0) ? (uint32_t)((t1 - t0) > UINT32_MAX ? UINT32_MAX : (t1 - t0)) : 0U;
-    if (elapsed_us_out) {
-        *elapsed_us_out = dt;
-    }
-
-    /* Post-submit D-cache invalidate on control block & destination planes */
-    z8_xm6_dcache_civac(b, arena_cpu, Z8_XM6_RGBLUT_CONTROL_BYTES);
-    if (dst_y_cpu) {
-        z8_xm6_dcache_civac(b, dst_y_cpu, plane_bytes);
-    }
-    if (dst_c_cpu) {
-        z8_xm6_dcache_civac(b, dst_c_cpu, plane_bytes);
-    }
-
-    uint32_t result = job->status;
-    __atomic_store_n(&b->last_dsp_status, result, __ATOMIC_RELEASE);
-
-    /* Wait bounded <= 2 ms for DspFramework post-callback mailbox cleanup (0x40c90fcc) */
-    int mbox_idle = xm6_wait_mailbox_idle_bounded(b, 2000U);
-    int uncertain = !(accepted & 1U) ||
-                    result == Z8_XM6_RGBLUT_STATUS_INIT ||
-                    !mbox_idle ||
-                    job->opcode != Z8_XM6_SLOT_RGBLUT ||
-                    job->in_ptr != expected_in_dma ||
-                    job->out_ptr != expected_out_dma ||
-                    job->lane != 1U ||
-                    in->mode != 0x40U ||
-                    in->work != expected_work_dma ||
-                    in->work_bytes != work_bytes ||
-                    memcmp(&in->image, &expected_src, sizeof(expected_src)) != 0 ||
-                    memcmp(out, &expected_dst, sizeof(expected_dst)) != 0;
-
-    xm6_still_release_core0(b);
-
-    if (uncertain) {
-        __atomic_store_n(&b->breaker_tripped, 1U, __ATOMIC_RELEASE);
-        if (!mbox_idle) {
-            __atomic_store_n(&b->still_hung_dma, 1U, __ATOMIC_RELEASE);
-        }
-        uint16_t err = (result == Z8_XM6_RGBLUT_STATUS_INIT || !mbox_idle)
-                           ? Z8_XM6_ERR_TIMEOUT
-                           : Z8_XM6_ERR_DSP_ERR;
-        xm6_set_last_err(b, err);
-        __atomic_fetch_add(&b->fallback_cnt, 1U, __ATOMIC_RELAXED);
-        xm6_flight_log(Z8_XM6_FLIGHT_TIMEOUT, Z8_XM6_SLOT_RGBLUT, accepted, result, (uint32_t)mbox_idle);
-#ifdef FILMSIM_HOST_TEST
-        hw_release_class24(b, &arena_blk);
-#else
-        /* On bare metal, only free arena if DSP mailbox is proven idle. */
-        if (mbox_idle) {
-            hw_release_class24(b, &arena_blk);
-        }
-#endif
-        return Z8_XM6_STILL_FALLBACK_DIRTY;
-    }
-
-    hw_release_class24(b, &arena_blk);
-    if (result == Z8_XM6_DSP_OK) {
-        return Z8_XM6_STILL_OK;
-    }
-    z8_xm6_record_fallback(b, Z8_XM6_ERR_ENQUEUE_FAIL);
-    return Z8_XM6_STILL_FALLBACK_CLEAN;
 }
 
 /* ---- Telemetry & Control ---- */
@@ -3814,7 +3963,6 @@ static const Z8Xm6BridgeOps k_z8_xm6_ops = {
     .record_still_ok = z8_xm6_record_still_ok,
     .record_fallback = z8_xm6_record_fallback,
     .fold_grain_seed = z8_xm6_fold_grain_seed,
-    .still_rgblut    = z8_xm6_rgblut_nv16,
     .still_hdf_fused = z8_xm6_still_hdf_fused,
     .still_grain_pipe = z8_xm6_still_grain_pipe
 };

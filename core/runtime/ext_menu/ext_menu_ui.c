@@ -433,6 +433,27 @@ int v71nf_ext_menu_lookup_text(int32_t language, uint32_t text_id,
 
 #ifndef V71R7_HOST_TEST
 
+__attribute__((always_inline)) static inline int ext_cont_speed_allowed(void) {
+    return v71r7_lut_cont_speed_allowed();
+}
+
+__attribute__((always_inline)) static inline int ext_speed_disabled_row(uint32_t view, uint32_t row,
+                                                                       int safe_bypass) {
+    if (ext_cont_speed_allowed()) {
+        return 0;
+    }
+    if (view == VIEW_ROOT) {
+        return !safe_bypass && row == 2u;
+    }
+    if (view == VIEW_FILMSIM) {
+        return row >= 1u && row <= 4u;
+    }
+    if (view == VIEW_LUT) {
+        return row >= 1u && row <= 6u;
+    }
+    return 0;
+}
+
 /* ============================================================================
  * 3. Heap-Backed UI State (ZERO static .data/.bss!)
  * ============================================================================ */
@@ -816,7 +837,8 @@ static void apply_layout(ExtUiCtx *u, uint8_t *page, uint32_t count, int restore
     ext_menu_relayout_end_bar(page);
 }
 
-static void format_row(const ExtUiCtx *u, const ExtSnapshot *s, uint32_t row, uint32_t lang, WBuf *b) {
+static void format_row(const ExtUiCtx *u, const ExtSnapshot *s, uint32_t row, uint32_t lang,
+                       uint32_t speed_ok, WBuf *b) {
     wb_init(b);
     if (s->safe_bypass && u->view == VIEW_ROOT) {
         if (row == 0u) wb_cat_w(b, pick4(&k_bp_dormant, lang));
@@ -830,10 +852,14 @@ static void format_row(const ExtUiCtx *u, const ExtSnapshot *s, uint32_t row, ui
     case VIEW_ROOT:
         if (row == 0u) wb_kv_lbl(b, &k_r_live, s->live_req ? &k_on : &k_off, lang);
         else if (row == 1u) {
-            int fs_on = (s->fs_cfg.film_style == Z8_STYLE_NIKON_ZF && s->fs_cfg.zf_intensity > 0u) ||
-                        (s->fs_cfg.hdf_level > 0u);
+            int grain_on = (s->fs_cfg.film_style == Z8_STYLE_NIKON_ZF &&
+                            s->fs_cfg.zf_intensity > 0u);
+            int fs_on = (s->fs_cfg.hdf_level > 0u) || (speed_ok && grain_on);
             wb_kv_lbl(b, &k_r_filmsim, fs_on ? &k_on : &k_off, lang);
-        } else if (row == 2u) wb_kv_lbl(b, &k_r_lut, s->lut_state.master_on ? &k_on : &k_off, lang);
+        } else if (row == 2u) {
+            int lut_on = speed_ok && s->lut_state.master_on;
+            wb_kv_lbl(b, &k_r_lut, lut_on ? &k_on : &k_off, lang);
+        }
         else if (row == 3u) {
             wb_cat_w(b, pick4(&k_r_c64, lang));
             wb_cat_a(b, ": ");
@@ -895,7 +921,10 @@ static void format_row(const ExtUiCtx *u, const ExtSnapshot *s, uint32_t row, ui
 
     case VIEW_FILMSIM:
         if (row == 0u) wb_cat_w(b, pick4(&k_back_up, lang));
-        else if (row == 1u) wb_kv_lbl(b, &k_fs_style, (s->fs_cfg.film_style == Z8_STYLE_NIKON_ZF) ? &k_zf_grain : &k_off, lang);
+        else if (row == 1u) {
+            int grain_on = speed_ok && (s->fs_cfg.film_style == Z8_STYLE_NIKON_ZF);
+            wb_kv_lbl(b, &k_fs_style, grain_on ? &k_zf_grain : &k_off, lang);
+        }
         else if (row == 2u) {
             wb_cat_w(b, pick4(&k_fs_int, lang));
             wb_cat_a(b, ": ");
@@ -932,14 +961,23 @@ static void format_row(const ExtUiCtx *u, const ExtSnapshot *s, uint32_t row, ui
 
     case VIEW_LUT:
         if (row == 0u) wb_cat_w(b, pick4(&k_back_up, lang));
-        else if (row == 1u) wb_kv_lbl(b, &k_lt_master, s->lut_state.master_on ? &k_on : &k_off, lang);
-        else if (row == 2u) wb_kv_lbl(b, &k_lt_prev, s->lut_state.preview_on ? &k_on : &k_off, lang);
-        else if (row == 3u) wb_kv_lbl(b, &k_lt_still, s->lut_state.still_on ? &k_on : &k_off, lang);
-        else if (row == 4u) wb_kv_lbl(b, &k_lt_live, s->lut_state.live_on ? &k_on : &k_off, lang);
-        else if (row == 5u) wb_cat_w(b, pick4(&k_lt_clear, lang));
+        else if (row == 1u) {
+            int lut_on = speed_ok && s->lut_state.master_on;
+            wb_kv_lbl(b, &k_lt_master, lut_on ? &k_on : &k_off, lang);
+        } else if (row == 2u) {
+            int lut_on = speed_ok && s->lut_state.preview_on;
+            wb_kv_lbl(b, &k_lt_prev, lut_on ? &k_on : &k_off, lang);
+        } else if (row == 3u) {
+            int lut_on = speed_ok && s->lut_state.still_on;
+            wb_kv_lbl(b, &k_lt_still, lut_on ? &k_on : &k_off, lang);
+        } else if (row == 4u) {
+            int lut_on = speed_ok && s->lut_state.live_on;
+            wb_kv_lbl(b, &k_lt_live, lut_on ? &k_on : &k_off, lang);
+        } else if (row == 5u) wb_cat_w(b, pick4(&k_lt_clear, lang));
         else if (row == 6u) wb_cat_w(b, pick4(&k_lt_reset, lang));
         else {
-            if (s->lut_state.active_path[0]) wb_kv_a(b, &k_lt_cur, s->lut_state.active_path, lang);
+            if (!speed_ok) wb_kv_lbl(b, &k_lt_cur, &k_none, lang);
+            else if (s->lut_state.active_path[0]) wb_kv_a(b, &k_lt_cur, s->lut_state.active_path, lang);
             else wb_kv_lbl(b, &k_lt_cur, &k_none, lang);
         }
         break;
@@ -1251,13 +1289,15 @@ static void render_view(ExtUiCtx *u, uint8_t *page, int relayout, int restore_ro
     u->help_safe = !snap.safe_bypass ? 0u : (snap.bypass_reason == Z8_NF_BYPASS_SAFE_FLAG ? 2u : 1u);
     u->help_empty = !snap.fp_person_count;
     uint32_t cnt = view_row_count(u->view, &snap);
+    uint32_t speed_ok = (uint32_t)ext_cont_speed_allowed();
 
     /* Do not dirty the native touch-scroll backing surface on unrelated AF counters.
      * Hash the actual localized rows and header, never struct padding. */
-    uint32_t h = snap.safe_bypass ^ (snap.bypass_reason << 4) ^ (snap.active_drive << 12);
+    uint32_t h = snap.safe_bypass ^ (snap.bypass_reason << 4) ^
+                 (snap.active_drive << 12) ^ (speed_ok << 28u);
     for (uint32_t i=0; i<cnt; ++i) {
         WBuf row;
-        format_row(u,&snap,i,lang,&row);
+        format_row(u, &snap, i, lang, speed_ok, &row);
         h = (h * 16777619u) ^ ext_crc32_ieee((const uint8_t *)row.buf, (row.len+1u)*2u);
     }
     h ^= (u->view << 24u) ^ (lang << 16u) ^ (u->reset_armed << 8u) ^
@@ -1276,11 +1316,17 @@ static void render_view(ExtUiCtx *u, uint8_t *page, int relayout, int restore_ro
         }
         for (uint32_t i = 0u; i < cnt; ++i) {
             WBuf wb;
-            format_row(u, &snap, i, lang, &wb);
+            format_row(u, &snap, i, lang, speed_ok, &wb);
             void *node = ROM_FIND_WIDGET(EXT_ROW_BASE_ITEM + i, page + 0x18u);
             bind_wide_slot(node, i, lang, wb.buf);
-            ROM_ITEM_GRAY(page, EXT_ROW_BASE_ITEM + i,
-                          u->view == VIEW_AF_OPT && af_row(u->view, i) == 2u && snap.af_follow_subject);
+            int gray = (u->view == VIEW_AF_OPT && af_row(u->view, i) == 2u &&
+                        snap.af_follow_subject) ||
+                       ext_speed_disabled_row(u->view, i, snap.safe_bypass ? 1 : 0);
+            if (!gray && !snap.safe_bypass && u->view == VIEW_ROOT && i == 1u && !speed_ok &&
+                snap.fs_cfg.hdf_level == 0u) {
+                gray = 1;
+            }
+            ROM_ITEM_GRAY(page, EXT_ROW_BASE_ITEM + i, gray);
         }
         /* Focus after binding the actual text, including the native row cursor. */
         if ((u->view == VIEW_FACE_LIST || u->view == VIEW_PHOTO_SOURCE) && relayout && cnt > 1u) {
@@ -1501,6 +1547,10 @@ int ext_menu_activate(void *action_arg) {
         } else if (row == 3u) {
             a->target = EXT_PARENT_PAGE;
         }
+        return 0;
+    }
+
+    if (ext_speed_disabled_row(u->view, row, s.safe_bypass ? 1 : 0)) {
         return 0;
     }
 

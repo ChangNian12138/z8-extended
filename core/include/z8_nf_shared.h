@@ -30,6 +30,8 @@
  *   0xA1171D380..0xA1171D3FF : Z8CoprocProbe (128 B, 'CPR1' SMP + XM6 Core0/1/2 utilization probe)
  *   0xA1171D400..0xA1171D47F : Z8LutPageProbe (128 B, 'LPP1' exact page-cache counters)
  *   0xA1171D480..0xA1171D57F : Z8XgpProbe (256 B, 'XGP1' NFSP/HDA1 HDF+grain breakdown)
+ *   0xA1171D580..0xA1171D5FF : Z8LutLifeProbe (128 B, 'LKP1')
+ *   0xA1171D600..0xA1171D7FF : Z8PlayDiag (512 B, 'PDG1' PLAY/photo timeline)
  *   0xA1171D800..0xA1171DBFF : Z8CvThreshState (1,024 B, 'CVT1' ARM CV threshold & admission hook)
  *   0xA1171DC00..0xA1171E3FF : C2T timing (2,048 B)
  *   0xA1171E400..0xA1171E7FF : M1 ARM (1,024 B)

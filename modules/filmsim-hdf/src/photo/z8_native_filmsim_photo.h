@@ -20,6 +20,7 @@
 #define Z8_NFSP_WAIT_ALL                   15u
 #define Z8_NFSP_USED_CLEANED_BIT           UINT32_C(0x80000000)
 #define Z8_NFSP_QUARANTINE_THRESHOLD       3u
+#define Z8_NFSP_SLOT_COUNT                 4u
 #define Z8_NFSP_REVIEW_PARAMS_BYTES        0x290u
 #define Z8_NFSP_REVIEW_STRIPE_COUNT_OFFSET 0x10u
 #define Z8_NFSP_REVIEW_DESC_OFFSET         0x18u
@@ -179,11 +180,13 @@ struct z8_xm6_bridge;
  * private block. For a hardware job the caller must supply its live bridge
  * after checking the mailbox is idle. Release once with z8_nfsp_review_end(). */
 struct z8_native_filmsim_photo *z8_nfsp_review_scratch(
-    struct z8_native_filmsim_photo *a, struct z8_native_filmsim_photo *b,
+    struct z8_native_filmsim_photo *const *slots, unsigned count,
     const struct z8_xm6_bridge *idle, struct z8_nfsp_allocation *out);
 
-/* Only when a newer RAW+JPEG resize is blocked on both slots. */
+/* Only when a newer RAW+JPEG resize is blocked on all slots. */
 int      z8_nfsp_retire_encoded(struct z8_native_filmsim_photo *p, uint32_t next_seq);
+int      z8_nfsp_retire_encoded_ex(struct z8_native_filmsim_photo *p, uint32_t next_seq,
+                                   const struct z8_xm6_bridge *idle);
 void     z8_nfsp_worker(struct z8_native_filmsim_photo *p);
 /* Optional peer is the other persistent NFSP slot of the same CPU2 worker. */
 void     z8_nfsp_worker_pair(struct z8_native_filmsim_photo *p,
@@ -201,6 +204,11 @@ enum z8_nfsp_playback_state {
     Z8_NFSP_PB_IN_FLIGHT = 8
 };
 unsigned z8_nfsp_playback_state(struct z8_native_filmsim_photo *p);
+unsigned z8_nfsp_playback_state_ex(struct z8_native_filmsim_photo *p,
+                                   const struct z8_xm6_bridge *idle);
+int      z8_nfsp_retire_playback(struct z8_native_filmsim_photo *p);
+int      z8_nfsp_retire_playback_ex(struct z8_native_filmsim_photo *p,
+                                    const struct z8_xm6_bridge *idle);
 void     z8_nfsp_playback_reap_handoff(struct z8_native_filmsim_photo *p);
 void     z8_nfsp_cancel_generation(struct z8_native_filmsim_photo *p, uint64_t g);
 void     z8_nfsp_timeout_generation(struct z8_native_filmsim_photo *p, uint64_t g);

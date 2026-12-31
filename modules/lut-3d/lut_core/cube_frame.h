@@ -7,25 +7,6 @@
 
 #include "cube.h"
 
-/* Optional bounded approximation for the full-width 3D still image.
- * Only the NEON backend implements the bound. Other paths stay exact.
- * Strict 0 LSB output keeps this disabled; set -DV71R7_LUT_PAIR=1 to
- * opt into the bounded +/-2 LSB predictor for LUT-only shots. */
-#ifndef V71R7_LUT_PAIR
-#define V71R7_LUT_PAIR 0
-#endif
-#if V71R7_LUT_PAIR && defined(__aarch64__)
-#define CUBE_USE_PAIR 1
-enum { CUBE_PAIR_TOL = 2 };
-/* The tag builder operates in ascending luma order. */
-void jpeg_cube_pair_bake_neon(uint32_t *page);
-void jpeg_cube_pair_tag_lines_neon(uint32_t *page, unsigned cr);
-void jpeg_cube_pair_row_neon(const uint32_t *table, const uint8_t *sy, const uint8_t *sc,
-                             uint8_t *dy, uint8_t *dc, uint32_t width);
-#else
-#define CUBE_USE_PAIR 0
-#endif
-
 enum {
     CUBE_FRAME_CACHE_WORDS = 1u << 20, /* 1,048,576 words = 4 MiB */
     CUBE_FRAME_CACHE_BYTES = CUBE_FRAME_CACHE_WORDS * 4u,
@@ -67,19 +48,10 @@ void jpeg_cube_exact_row(const uint32_t *table, const uint8_t *sy, const uint8_t
 void jpeg_cube_exact_row_neon(const uint32_t *table, const uint8_t *sy, const uint8_t *sc,
                               uint8_t *dy, uint8_t *dc, uint32_t width);
 
-/* Strict 1D channel-separable row kernels:
- * exact[source[c]][in[source[c]]] -> RGB -> NV16, followed by rounded pair chroma. */
-void jpeg_cube_curve_row(const uint8_t exact[3][256], const uint8_t source[3],
-                         const uint8_t *sy, const uint8_t *sc,
-                         uint8_t *dy, uint8_t *dc, uint32_t width);
-void jpeg_cube_curve_row_neon(const uint8_t exact[3][256], const uint8_t source[3],
-                              const uint8_t *sy, const uint8_t *sc,
-                              uint8_t *dy, uint8_t *dc, uint32_t width);
-
 /* A partial 24-bit table holds exact pixels (high byte zero) or
- * UINT32_MAX. No pair tags are allowed until the table is complete.
- * Stripes may simultaneously discover the same pixel of the pinned LUT.
- * Reset whole 64-byte lines. Grade any even width, including in place. */
+ * UINT32_MAX. Stripes may simultaneously discover the same pixel of the
+ * pinned LUT. Reset whole 64-byte lines. Grade any even width, including
+ * in place. */
 void jpeg_cube_fill_lines_neon(uint32_t *first, uint32_t bytes, uint32_t value);
 uint32_t jpeg_cube_sparse_row_scalar(const JpegCube *cube, uint32_t *table,
                                      const uint8_t *sy, const uint8_t *sc,
@@ -163,7 +135,7 @@ int jpeg_cube_page_lookup(const JpegCube *cube, JpegPageCache *cache,
 
 /* Grade an NV16 row through the page cache. Missing entries are built on
  * demand; a full directory or a concurrent build falls back to exact scalar
- * sample+pair rounding. Outputs are bit-exact with jpeg_cube_exact_row(). */
+ * sample and chroma rounding. Outputs are bit-exact with jpeg_cube_exact_row(). */
 uint32_t jpeg_cube_page_row_scalar(const JpegCube *cube, JpegPageCache *cache,
                                    const uint8_t *sy, const uint8_t *sc,
                                    uint8_t *dy, uint8_t *dc, uint32_t width);

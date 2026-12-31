@@ -117,25 +117,15 @@ void v71r7_lut_clear_active(void)
 {
 }
 
-int v71r7_lut_is_active(uint32_t *gen_out, int *is_1d_separable_out)
+int v71r7_lut_is_active(uint32_t *gen_out)
 {
     if (gen_out) *gen_out = 0u;
-    if (is_1d_separable_out) *is_1d_separable_out = 0;
     return 0;
 }
 
-int v71r7_lut_is_active_for(uint32_t stage_bit, uint32_t *gen_out, int *is_1d_separable_out)
+int v71r7_lut_is_active_for(uint32_t stage_bit, uint32_t *gen_out)
 {
     (void)stage_bit;
-    if (gen_out) *gen_out = 0u;
-    if (is_1d_separable_out) *is_1d_separable_out = 0;
-    return 0;
-}
-
-int v71r7_lut_get_active_curves(uint16_t curves_out[3][256], uint8_t source_out[3],
-                                uint32_t *gen_out)
-{
-    (void)curves_out; (void)source_out;
     if (gen_out) *gen_out = 0u;
     return 0;
 }
@@ -144,11 +134,6 @@ int v71r7_lut_get_active_path(char path_out[FX_Z8_LUT_PATH_BYTES])
 {
     if (path_out) path_out[0] = '\0';
     return 0;
-}
-
-void v71r7_lut_bind_xm6(struct z8_xm6_bridge *bridge, uint8_t xm6_mode)
-{
-    (void)bridge; (void)xm6_mode;
 }
 
 int v71r7_lut_exact_step(void) { return 0; }
@@ -243,6 +228,20 @@ int v71r7_lut_apply_nv12_rows(uint8_t *y, uint8_t *uv,
 {
     (void)y; (void)uv; (void)width; (void)height; (void)y_stride; (void)uv_stride;
     (void)cache_4mib; (void)cache_gen_inout; (void)first_row; (void)end_row; (void)use_smp;
+    return 0;
+}
+
+int v71r7_lut_apply_nv12_rows_grain(uint8_t *y, uint8_t *uv,
+                                    uint32_t width, uint32_t height,
+                                    uint32_t y_stride, uint32_t uv_stride,
+                                    uint32_t *cache_4mib, uint32_t *cache_gen_inout,
+                                    uint32_t first_row, uint32_t end_row,
+                                    int use_smp,
+                                    const int8_t *grain_tile512x256)
+{
+    (void)y; (void)uv; (void)width; (void)height; (void)y_stride; (void)uv_stride;
+    (void)cache_4mib; (void)cache_gen_inout; (void)first_row; (void)end_row;
+    (void)use_smp; (void)grain_tile512x256;
     return 0;
 }
 
@@ -364,6 +363,10 @@ int v71r7_photo_menu_lookup_text(int32_t language, uint32_t text_id,
     if (text_out) *text_out = NULL;
     if (bytes_out) *bytes_out = 0u;
     return 0;
+}
+
+void photo_ui_sync_parent_gate(void)
+{
 }
 
 void v71r7_photo_menu_on_card_change(void)

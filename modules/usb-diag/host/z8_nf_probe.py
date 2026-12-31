@@ -69,7 +69,7 @@ MAGIC_PB      = 0x50425549  # "PBUI"
 
 SIZE_LAYER0   = 11512
 SIZE_LUTCORE  = 2816
-SIZE_FILMSIM  = 9544
+SIZE_FILMSIM  = 16680
 SIZE_LIVERT   = 23904
 SIZE_PB       = 9672
 
@@ -369,7 +369,7 @@ def decode_layer0(rm: ReadOnlyReader, ptr: int) -> dict:
 
 def decode_lut_core(rm: ReadOnlyReader, ptr: int) -> dict:
     p0 = rm.read(ptr, 32)
-    magic, rw_lock, active, gen, is_1d, xm6_mode = struct.unpack_from("<IIIIiB", p0, 0)
+    magic, rw_lock, active, gen, _reserved0, _reserved1 = struct.unpack_from("<IIIIiB", p0, 0)
     if magic != MAGIC_LUTCORE:
         return {"magic": hex(magic), "magic_ok": False}
     mid = rm.read(ptr + 1636, 212)
@@ -379,7 +379,6 @@ def decode_lut_core(rm: ReadOnlyReader, ptr: int) -> dict:
         "magic_ok": True,
         "active": active,
         "generation": gen,
-        "xm6_mode": xm6_mode,
         "active_path": path,
         "stats": {
             "prepare_ok": st[0],

@@ -6,6 +6,14 @@
 #include "z8_filmsim_pipeline.h"
 #include "z8_filmsim_stages.h"
 
+#if !defined(FILMSIM_HOST_TEST) && !defined(V71R7_HOST_TEST) && \
+    __has_include("v71r7_lut_abi.h")
+#include "v71r7_lut_abi.h"
+#define FS_GRAIN_SPEED_GATE 1
+#else
+#define FS_GRAIN_SPEED_GATE 0
+#endif
+
 static void fs_zero(void *dst, size_t n)
 {
     uint8_t *p = (uint8_t *)dst;
@@ -161,6 +169,11 @@ int z8_filmsim_cfg_needs_grain(const Z8FilmSimConfig *cfg)
     if (!cfg) {
         return 0;
     }
+#if FS_GRAIN_SPEED_GATE
+    if (!v71r7_lut_cont_speed_allowed()) {
+        return 0;
+    }
+#endif
     /* Legacy style=3 (FUJI_ZF) maps cleanly to Nikon Zf grain; style=2 (FUJI) maps to OFF. */
     if ((cfg->film_style == Z8_STYLE_NIKON_ZF ||
          cfg->film_style == Z8_STYLE_FUJI_ZF) &&
