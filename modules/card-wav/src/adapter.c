@@ -11,6 +11,7 @@
  */
 #include <stdint.h>
 #include <stddef.h>
+#include "z8_features.h"
 #define FN(a,t) ((t)(uintptr_t)(a))
 #define BYTES 288000u
 #define SLOTS 64u
@@ -88,6 +89,7 @@ void m2_live_done_check(uint32_t code,const void *data){
  * While a card-WAV Live ticket is pending, swap only the descriptor's PCM
  * pointer and length to the active custom WAV. */
 uint32_t card_wav_live_buffer_hook(void *p){
+ if(z8_system_state()!=Z8_SYSTEM_READY)return 0u;
  struct state *s=P;
  if(p&&s->live_pending){
   uint32_t bytes=s->live_saved_bytes?s->live_saved_bytes:s->pcm_bytes;
@@ -138,6 +140,7 @@ void m2_notice_retired(void){
   __atomic_store_n(&p->slots[i].completed,2,__ATOMIC_RELEASE);
 }
 uint32_t m2_api(uint64_t *args) {
+ if(z8_system_state()!=Z8_SYSTEM_READY)return 0u;
  struct state *p=P;uint64_t caller=args[8];
  if(args[3]==0x40f9d194u && !p->selected)m2_restore_for_audio();
  if(p->selected && !p->used && !p->cxx_enabled && ((caller==0x40e314a8u && CXX_REPEAT(args[0]))||(caller==0x40e31514u && args[0]==0)))p->cxx_pending=1;
@@ -206,6 +209,7 @@ void m2_api_result(uint64_t *args) {
  }
 }
 void m2_pcm(uint64_t *args) {
+ if(z8_system_state()!=Z8_SYSTEM_READY)return;
  struct state *p=P;
  if(p->active && p->route==2 && (p->armed==3 || p->armed==4)) {
   if(args[1] && args[2] && args[1]<=9600 && args[2]<=9600/args[1]) {
@@ -218,6 +222,7 @@ void m2_pcm(uint64_t *args) {
  p->armed=2;args[0]=(uintptr_t)(p->pcm+(p->cxx_tail_active?p->cxx_loop_bytes:0));args[2]=bytes/4u>65535u?2u:1u;args[1]=bytes/args[2];p->pcm_hooks++;
 }
 uint32_t m2_flags(uint32_t flags) {
+ if(z8_system_state()!=Z8_SYSTEM_READY)return 0u;
  struct state *p=P;p->last_flags=flags;
  if(flags&~7u)return 0;
  if(flags&1u)p->stops++;
@@ -235,14 +240,17 @@ uint32_t m2_flags(uint32_t flags) {
  return 0;
 }
 uint32_t m2_terminal(uintptr_t caller){
+ if(z8_system_state()!=Z8_SYSTEM_READY)return 0u;
  if(caller==0x40f80eb0u){m2_composite();return 0;}
  if(P->route){P->tail++;return 1;}return 0;
 }
 uint32_t m2_fast_timer(uintptr_t timer) {
+ if(z8_system_state()!=Z8_SYSTEM_READY)return 0u;
  if(timer==0xa03bc6fc0ULL && P->route && P->kind==0 && P->active){P->result++;return 1;}
  return 0;
 }
 void m2_composite(void) {
+ if(z8_system_state()!=Z8_SYSTEM_READY)return;
  struct state *p=P;
  p->route=0;p->cxx_pending=p->selected;p->cxx_enabled=0;p->cxx_epoch++;
  p->last_metadata=0;p->last_sequence=0;
@@ -279,4 +287,7 @@ int m2_native_selection(void){
  struct state *p=P;if(p->active || p->armed || p->cxx_enabled || p->cxx_tail_pending)return 1;
  p->selected=0;p->route=0;p->cxx_pending=0;return 0;
 }
-uint32_t m2_custom_selected(void){return __atomic_load_n(&P->selected,__ATOMIC_ACQUIRE);}
+uint32_t m2_custom_selected(void){
+ if(z8_system_state()!=Z8_SYSTEM_READY)return 0u;
+ return __atomic_load_n(&P->selected,__ATOMIC_ACQUIRE);
+}

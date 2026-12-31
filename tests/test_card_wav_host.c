@@ -13,10 +13,14 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "z8_features.h"
 #include "mark2_import.h"
 #include "profile.h"
 
 /* Host stubs required by adapter.c (under CARD_WAV_HOST_TEST) and picker.c */
+static uint32_t g_system_state = Z8_SYSTEM_READY;
+uint32_t z8_system_state(void) { return g_system_state; }
+
 static uint8_t g_native_u8_7009;
 static uint32_t g_native_u32_7010;
 static uint32_t g_native_u32_feb74;
@@ -89,12 +93,16 @@ extern int m2_native_selection(void);
 extern uint32_t m2_custom_selected(void);
 extern uint32_t m2_api(uint64_t *args);
 extern void m2_pcm(uint64_t *args);
+extern uint32_t m2_flags(uint32_t flags);
+extern uint32_t m2_terminal(uintptr_t caller);
+extern uint32_t m2_fast_timer(uintptr_t timer);
 extern void m2_notice_slot(uint32_t slot, uint32_t code, const void *data);
 extern void m2_notice_retired(void);
 extern void m2_composite(void);
 extern void m2_seq_end(void);
 extern void m2_live_done_check(uint32_t code, const void *data);
 extern uint32_t card_wav_live_buffer_hook(void *p);
+extern void m2_restore_for_audio(void);
 extern void card_wav_text(uint32_t language, uint32_t id, const uint16_t **text, uint32_t *bytes);
 
 /* Stubs only referenced by unreachable picker.c import paths during text tests */
@@ -337,8 +345,58 @@ static void test_wav_import_and_profile(void) {
     assert(m2_profile_decode(prof_buf, sizeof prof_buf, &dec) != 0);
 }
 
+static void test_safe_bypass_gates_runtime(void) {
+    static uint8_t pcm_buf[19200];
+    memset(pcm_buf, 0x33, sizeof pcm_buf);
+    g_system_state = Z8_SYSTEM_READY;
+    assert(m2_bind_file(pcm_buf, (uint32_t)sizeof pcm_buf, 0u) == 0);
+    assert(m2_custom_selected() == 1u);
+
+    /* Both Z8_SYSTEM_STARTING and Z8_SYSTEM_STOCK (no card / no FWEXT / SAFE.FLAG) must bypass. */
+    const uint32_t bypass_states[2] = { Z8_SYSTEM_STARTING, Z8_SYSTEM_STOCK };
+    for (unsigned s = 0; s < 2u; s++) {
+        g_system_state = bypass_states[s];
+        assert(m2_custom_selected() == 0u);
+
+        /* Single-shot audio entry must pass through to stock without substituting callback */
+        uint64_t args[11] = {0};
+        args[0] = 1u;
+        args[1] = 1u;
+        args[3] = 0x40f9d194u;
+        args[8] = 0x40e31308u;
+        assert(m2_api(args) == 0u);
+        assert(args[3] == 0x40f9d194u);
+
+        /* Burst entry must also leave stock path untouched */
+        m2_composite();
+        memset(args, 0, sizeof args);
+        args[0] = 6u;
+        args[1] = 0u;
+        args[3] = 0x40f9d194u;
+        args[8] = 0x40e314a8u;
+        assert(m2_api(args) == 0u);
+        assert(args[3] == 0x40f9d194u);
+
+        /* Live buffer hook, flags, terminal, fast_timer must return 0 (stock) */
+        struct { uintptr_t ptr; uint32_t len; uint32_t pad; } desc = { 0x1234u, 9600u, 0u };
+        assert(card_wav_live_buffer_hook(&desc) == 0u);
+        assert(desc.ptr == 0x1234u && desc.len == 9600u);
+        assert(m2_flags(4u) == 0u);
+        assert(m2_terminal(0u) == 0u);
+        assert(m2_fast_timer(0xa03bc6fc0ULL) == 0u);
+
+        /* Audio auto-restore must return immediately without touching ROM/card I/O */
+        m2_restore_for_audio();
+    }
+
+    /* Leaving Safe Bypass restores custom WAV selection cleanly */
+    g_system_state = Z8_SYSTEM_READY;
+    assert(m2_custom_selected() == 1u);
+}
+
 int main(void) {
     test_single_shot_and_live_photo();
+    test_safe_bypass_gates_runtime();
     test_continuous_burst_types_a_to_e_and_seq_end();
     test_picker_relocated_string_ids();
     test_wav_import_and_profile();

@@ -12,6 +12,7 @@
  */
 #include <stdint.h>
 #include <stddef.h>
+#include "z8_features.h"
 #include "mark2_import.h"
 #include "profile.h"
 #define FN(a,t) ((t)(uintptr_t)(a))
@@ -337,6 +338,7 @@ static int import_confirmed(const char *path,struct m2_pcm_info *info,uint8_t **
 #define import_confirmed import_cached
 #endif
 void m2_restore_for_audio(void){
+ if(z8_system_state()!=Z8_SYSTEM_READY)return;
  struct picker *p=K;if(p->restore_attempted || p->active)return;p->restore_attempted=1;
  /* Only the original Type A mapping may own the persisted custom route. */
  if(FN(0x403ec398,uint32_t(*)(uint32_t))(0x2006101)!=0){p->restore_status=1;return;}
@@ -372,6 +374,10 @@ void mark2_discovery_submit(void **outer){
  uint32_t index=*(const uint16_t *)(ctx+0x32)+*(const uint16_t *)(ctx+0x58);
  if(holder!=HOLDER || index>=*(const uint16_t *)(holder+0x20))return;
  const uint8_t *rows=*(const uint8_t *const *)(holder+0x10);uint32_t id=*(const uint32_t *)(rows+index*44+24);
+ if(z8_system_state()!=Z8_SYSTEM_READY){
+  if(id<0x7e20 || id>=0x7e21+FILE_LIMIT)FN(0x405a5878,void(*)(void **))(outer);
+  return;
+ }
  struct picker *p=K;if((p->magic && p->magic!=0x4d325049u)||p->active)return;
  p->magic=0x4d325049u;p->calls++;
  if(id<0x7e20 || id>=0x7e21+FILE_LIMIT){
