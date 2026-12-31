@@ -322,9 +322,11 @@ void live_native_file_ops(live_file_ops *ops, live_native_file_context *ctx)
     ops->close = host_file_close;
 }
 
+static int g_host_pool_valid = 1;
+
 int z8_fs_plat_pool_valid(void)
 {
-    return 1;
+    return g_host_pool_valid;
 }
 
 int z8_fs_plat_alloc_class24(uint32_t requested, struct z8_nfsp_allocation *out)
@@ -3891,8 +3893,8 @@ static void test_group_k_v71r9_still_wait_and_fresh_lbuf(const uint8_t *zf_raw,
     mock_env_bind_host_win(&env, 0x28U, rt, (uint32_t)sizeof(*rt), 0x41000000U);
     mock_env_bind_host_win(&env, 0x29U, (void *)zf_raw, FS_ZF_BUF_BYTES, 0x42000000U);
 
-    /* (k0) ABI layout invariants: exact 16680 B size & unchanged telemetry offsets */
-    assert(sizeof(struct filmsim_runtime_context) == 16680U);
+    /* (k0) ABI layout invariants: exact 31096 B size & unchanged telemetry offsets */
+    assert(sizeof(struct filmsim_runtime_context) == 31096U);
     assert(offsetof(struct filmsim_runtime_context, l0_feed_last_consume_us_lo) == 9444U);
     assert(offsetof(struct filmsim_runtime_context, lcd_shared) == 9448U);
     assert(offsetof(struct filmsim_runtime_context, l0_feed_last_push_us) == 9528U);
@@ -4127,7 +4129,7 @@ static void test_group_k_v71r9_still_wait_and_fresh_lbuf(const uint8_t *zf_raw,
 static void test_group_l_v71r10_evf_post_grain_tee_and_grace(const uint8_t *zf_raw,
                                                              const z8_zf_grain_maps *zf_maps)
 {
-    printf("[Test (l)] V71.7-r10: ABI 16680B, clean vs post-grain tee 0-diff, EVF 1280x852 0-double-grain, LCD/grain-off clean tee, 220ms grace...\n");
+    printf("[Test (l)] V71.7-r10: ABI 31096B, clean vs post-grain tee 0-diff, EVF 1280x852 0-double-grain, LCD/grain-off clean tee, 220ms grace...\n");
     MockXm6Env env;
     mock_env_init(&env);
     Z8Xm6HwOps hw = mock_hw_ops(&env);
@@ -4141,7 +4143,7 @@ static void test_group_l_v71r10_evf_post_grain_tee_and_grace(const uint8_t *zf_r
     mock_env_bind_host_win(&env, 0x29U, (void *)zf_raw, FS_ZF_BUF_BYTES, 0x42000000U);
 
     /* (l0) Frozen legacy offsets with third burst slot appended */
-    assert(sizeof(struct filmsim_runtime_context) == 16680U);
+    assert(sizeof(struct filmsim_runtime_context) == 31096U);
     assert(offsetof(struct filmsim_runtime_context, pool_suspended) == 0x1000U);
     assert(offsetof(struct filmsim_runtime_context, lv_slot_grained_mask) == 0x1008U);
     assert(offsetof(struct filmsim_runtime_context, l0_feed_last_consume_us_lo) == 9444U);
@@ -4467,7 +4469,7 @@ static void test_group_m_v71r12_fused_grain_tee_and_30fps_throttle(const uint8_t
     assert(offsetof(Z8Xm6AsyncPreviewToken, live_slot) == 0x2eU);
     assert(offsetof(Z8Xm6AsyncPreviewToken, tee_y_cpu) == 0x30U);
     assert(offsetof(Z8Xm6AsyncPreviewToken, tee_c_cpu) == 0x38U);
-    assert(sizeof(struct filmsim_runtime_context) == 16680U);
+    assert(sizeof(struct filmsim_runtime_context) == 31096U);
 
     MockXm6Env env;
     mock_env_init(&env);
@@ -4880,7 +4882,7 @@ static void test_group_n_v71r13_perf_and_cadence_fixes(const uint8_t *zf_raw,
     mock_env_bind_host_win(&env, 0x28U, rt, (uint32_t)sizeof(*rt), 0x41000000U);
 
     /* (n0) Frozen ABI sizes & offsets */
-    assert(sizeof(struct filmsim_runtime_context) == 16680U);
+    assert(sizeof(struct filmsim_runtime_context) == 31096U);
     assert(offsetof(struct filmsim_runtime_context, lv_slot_grained_mask) == 0x1008U);
     assert(offsetof(struct filmsim_runtime_context, lv_lbuf_tee_clean_mask) == 0x10CU);
     assert(offsetof(struct filmsim_runtime_context, l0_feed_last_push_us) == 9528U);
@@ -8050,6 +8052,21 @@ int main(void)
         assert(z8_nfsp_yield_pending_hdf(p, 34, 0, 1));
         assert(p->reason == Z8_NFSP_TIMEOUT && p->photos_bypassed == 2);
         puts("PASS HDF PROCESS + PENDING, playback, blocked deadline, stale generation and pins");
+    }
+    {
+        struct filmsim_runtime_context t;
+        memset(&t, 0, sizeof(t));
+        struct z8_native_filmsim_photo *p = &t.photo_slot1;
+        t.photo.phase = Z8_NFSP_IDLE;
+        p->phase = Z8_NFSP_PENDING;
+        p->shot_seq = 9U;
+        p->generation = 35U;
+        g_host_pool_valid = 0;
+        for (int i = 0; i < 40; i++) filmsim_photo_worker_step(&t);
+        assert(p->phase == Z8_NFSP_PENDING);
+        assert(p->photos_bypassed == 0U && p->photos_failed == 0U && p->reason == 0U);
+        g_host_pool_valid = 1;
+        puts("PASS layout-switch pool invalid keeps PENDING instead of POOL bypass");
     }
     assert(posix_memalign((void **)&g_host_dram, 512U, HOST_DRAM_SIZE) == 0);
     memset(g_host_dram, 0, HOST_DRAM_SIZE);

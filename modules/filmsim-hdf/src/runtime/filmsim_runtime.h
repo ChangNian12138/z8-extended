@@ -35,6 +35,9 @@ void filmsim_runtime_note_photo_activity(void);
 uint32_t filmsim_runtime_pool_suspend(void);
 uint32_t filmsim_runtime_power_off_suspend(void);
 void     filmsim_runtime_pool_resume(void);
+/* Return idle fixed NFSP arenas to Class 0x24 before a stock layout switch
+ * (notably Menu -> Playback) may need the contiguous playback carve. */
+void     filmsim_runtime_release_idle_arenas(void);
 
 /* Playback and background photo coordination:
  * - playback_enter(): wait boundedly for the last NFSP/active HDA shot to
@@ -69,7 +72,7 @@ int filmsim_runtime_photo_config(Z8FilmSimConfig *out, uint32_t *shot_seq_out);
 int filmsim_runtime_query_grain_exif(uint8_t *intensity_out, uint8_t *size_out);
 
 /* Return photo controller handle only when photo worker is active & ready; else NULL.
- * filmsim_runtime_photo_slot(0) == filmsim_runtime_photo(); slots 1/2/3 are burst slots. */
+ * filmsim_runtime_photo_slot(0) == filmsim_runtime_photo(); slots 1..7 are burst slots. */
 struct z8_native_filmsim_photo *filmsim_runtime_photo(void);
 struct z8_native_filmsim_photo *filmsim_runtime_photo_slot(unsigned slot_idx);
 

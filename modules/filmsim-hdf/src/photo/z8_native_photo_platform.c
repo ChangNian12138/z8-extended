@@ -6,6 +6,7 @@
  */
 #include "z8_native_photo_platform.h"
 #include "z8_hdf_async.h"
+#include "z8_nfsp_probe.h"
 #include <string.h>
 
 #define FN(a, t) ((t)(uintptr_t)UINT64_C(a))
@@ -15,6 +16,7 @@
 
 #define CONFIG_MUTEX            UINT64_C(0xa03f31648)
 #define CLASS24_STATE           (UINT64_C(0xa02f3e2c0) + 0x24u * UINT64_C(0x5ec8))
+#define CLASS24_GRANULE_BYTES   UINT32_C(0x00AEC000)
 #define Z8_FLIGHT_XM6_SPACER_ID 20u /* Matches FX_Z8_FLIGHT_XM6_SPACER in v71r7_lut_abi.h */
 
 #if defined(V71R7_HOST_TEST) || !defined(FILMSIM_HOST_TEST)
@@ -136,6 +138,40 @@ static int clean_cb(void *o, uint8_t *p, uint32_t bytes)
     return z8_fs_plat_clean_dcache(p, bytes);
 }
 
+static uint16_t class24_max_free_granules(uint32_t capacity)
+{
+    uint32_t lo = 0u;
+    uint32_t hi = capacity / CLASS24_GRANULE_BYTES;
+    if (hi > 0xffffu) {
+        hi = 0xffffu;
+    }
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo + 1u) / 2u;
+        uint32_t chunks = FN(0x40cdad30, uint32_t (*)(uint32_t, uint32_t))(
+            0x24u, mid * CLASS24_GRANULE_BYTES);
+        if (chunks >= 1u) {
+            lo = mid;
+        } else {
+            hi = mid - 1u;
+        }
+    }
+    return (uint16_t)lo;
+}
+
+static void class24_probe_alloc_fail(uint32_t requested, uint64_t need_contig,
+                                     uint32_t capacity, uint8_t reason)
+{
+    uint32_t req_g = (uint32_t)(((uint64_t)requested + CLASS24_GRANULE_BYTES - 1u) /
+                                CLASS24_GRANULE_BYTES);
+    uint32_t need_g = (uint32_t)((need_contig + CLASS24_GRANULE_BYTES - 1u) /
+                                 CLASS24_GRANULE_BYTES);
+    uint16_t max_free = capacity ? class24_max_free_granules(capacity) : 0u;
+    z8_np_probe_event(Z8_NP_EV_ALLOC_FAIL, 0xffu, 0u, reason,
+                      (uint16_t)(req_g > 0xffffu ? 0xffffu : req_g),
+                      (uint16_t)(need_g > 0xffffu ? 0xffffu : need_g), max_free,
+                      (uint32_t)z8_fs_plat_time_us());
+}
+
 void z8_fs_plat_release_class24(struct z8_nfsp_allocation *b)
 {
     if (!b) {
@@ -163,19 +199,24 @@ int z8_fs_plat_alloc_class24_reserved(uint32_t requested, uint32_t min_reserve_b
                                       struct z8_nfsp_allocation *out)
 {
     uint64_t resource = 0u, dma = 0u, owner, policy;
-    uint32_t actual = 0u, cls = 0u, capacity;
+    uint64_t need_contig = 0u;
+    uint32_t actual = 0u, cls = 0u, capacity = 0u;
     uint8_t flags[4];
     int valid = 0;
+    int probed = 0;
+    uint8_t fail_reason = 0u;
 
     if (!out) {
         return 0;
     }
     memset(out, 0, sizeof(*out));
     if (!requested || !z8_fs_plat_pool_valid()) {
+        class24_probe_alloc_fail(requested, need_contig, capacity, 4u);
         return 0;
     }
-    uint64_t need_contig = (uint64_t)requested + (uint64_t)min_reserve_bytes;
+    need_contig = (uint64_t)requested + (uint64_t)min_reserve_bytes;
     if (need_contig > UINT32_MAX) {
+        class24_probe_alloc_fail(requested, need_contig, capacity, 4u);
         return 0;
     }
     if (!FN(0x40d2c674, int (*)(void *))((void *)(uintptr_t)CONFIG_MUTEX)) {
@@ -208,12 +249,25 @@ int z8_fs_plat_alloc_class24_reserved(uint32_t requested, uint32_t min_reserve_b
                         dma >= owner && dma - owner <= capacity &&
                         actual <= (uint64_t)capacity - (dma - owner);
             }
+            if (!valid) {
+                fail_reason = avail >= 1u ? 2u : 1u;
+            }
+        } else {
+            fail_reason = 3u;
+        }
+        if (!valid && fail_reason) {
+            class24_probe_alloc_fail(requested, need_contig, capacity, fail_reason);
+            probed = 1;
         }
     }
     FN(0x40d2c660, int (*)(void *))((void *)(uintptr_t)CONFIG_MUTEX);
 
     if (!valid || !z8_fs_plat_pool_valid() ||
         !(out->cpu = cpu_alias(dma, actual)) || ((uintptr_t)out->cpu & 511u) != 0u) {
+        if (!fail_reason || !probed) {
+            fail_reason = 5u;
+            class24_probe_alloc_fail(requested, need_contig, 0u, fail_reason);
+        }
         z8_fs_plat_release_class24(out);
         return 0;
     }

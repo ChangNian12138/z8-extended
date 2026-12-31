@@ -51,7 +51,8 @@ int z8_fs_plat_alloc_class24_xm6(uint32_t requested, struct z8_nfsp_allocation *
 /* Reserve-guarded Class 0x24 allocator for NFSP, Async HDF, Live and XM6 slabs:
  * Atomically checks inside CONFIG_MUTEX via stock 0x40cdad30(0x24, requested + min_reserve_bytes)
  * that Class 0x24 retains at least `min_reserve_bytes` contiguous free headroom
- * (e.g. >= 768 MiB for Playback's 646.80 MiB 0x5a..0x5f subpool carve) BEFORE allocating. */
+ * for Playback's 0x5a..0x5f subpool carve (63 Class 0x24 units = 688.08 MiB;
+ * the default guard keeps 64 units = 699 MiB) BEFORE allocating. */
 int      z8_fs_plat_alloc_class24_reserved(uint32_t requested, uint32_t min_reserve_bytes,
                                            struct z8_nfsp_allocation *out);
 uint32_t z8_fs_plat_class24_free_chunks(uint32_t chunk_bytes);

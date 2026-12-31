@@ -8,8 +8,8 @@
  *      - Lazily pre-carves up to Z8_HDF_POOL_SLOTS (3) fixed reusable 87.375 MiB
  *        image slots + 1 shared 32.77 MiB HW-JPEG/workspace slab strictly inside
  *        Class 0x24 (0x84338B000..0x8A8EE7000, XM6 Core 0 IOMMU windows 0x2c..0x2f),
- *        ONLY after proving via stock 0x40cdad30(0x24, slab + 768 MiB) that >= 768 MiB
- *        contiguous headroom remains for Playback's 646.80 MiB (0x5a..0x5f) subpool carve.
+ *        ONLY after proving via stock 0x40cdad30(0x24, slab + reserve) that the
+ *        Playback 0x5a..0x5f carve reserve remains contiguous free.
  *      - ZERO per-shot Class 0x24 alloc/free churn -> zero fragmentation, zero Playback
  *        buffer contention, and 0 B allocated while dormant/OFF.
  *   2. Bounded Async FIFO Task Queue (Z8_HDF_QUEUE_CAP = 8):
@@ -90,8 +90,10 @@
 #define Z8_HDF_WORK_PREVIEW_CAP       UINT32_C(0x00180000) /* 1.50 MiB MPF[2] 1620x1080 preview JPEG staging */
 #define Z8_HDF_WORK_SMALL_OFF         UINT32_C(0x03650000)
 #define Z8_HDF_WORK_SMALL_CAP         UINT32_C(0x0004C000) /* 304 KiB MPF[1] 640x424 small preview JPEG staging */
-/* Guaranteed contiguous Class 0x24 headroom reserved strictly for Playback 0x5a..0x5f (646.80 MiB + 121 MiB margin) */
-#define Z8_HDF_PLAYBACK_RESERVE_BYTES UINT32_C(0x30000000) /* 768 MiB */
+/* Stock Playback 0x5a..0x5f requests sum to 679,014,400 B (647.56 MiB);
+ * Class 0x24 rounds each request to 0xAEC000 units, needing 63 units total
+ * (688.08 MiB). Keep 64 units (699 MiB) as clean built-in headroom. */
+#define Z8_HDF_PLAYBACK_RESERVE_BYTES UINT32_C(0x2BB00000) /* 64 * 0xAEC000 = 699 MiB */
 
 _Static_assert(Z8_HDF_WORK_THUMB_OFF + Z8_HDF_WORK_THUMB_CAP <= Z8_HDF_WORK_PREVIEW_OFF, "work slab thumb/preview layout");
 _Static_assert(Z8_HDF_WORK_PREVIEW_OFF + Z8_HDF_WORK_PREVIEW_CAP <= Z8_HDF_WORK_SMALL_OFF, "work slab preview/small layout");

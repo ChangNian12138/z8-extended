@@ -16,6 +16,7 @@
 #include "z8_native_filmsim_photo.h"
 #include "z8_hdf_async.h"
 #include "filmsim_runtime.h"
+#include "z8_nfsp_probe.h"
 #include <string.h>
 
 #ifndef FILMSIM_PHOTO_TIMEOUT_US
@@ -182,6 +183,36 @@ static inline void z8_np_load_slots(struct z8_native_filmsim_photo *slots[Z8_NFS
     }
 }
 
+static inline uint16_t z8_np_probe_wait_bits(uint32_t event)
+{
+    return event == 0x80000u ? 1u : event == 0x40000u ? 2u :
+           event == 0x200000u ? 4u : event == 0x40u ? 8u : 0u;
+}
+
+static inline int z8_np_probe_slot_for_ctx(struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_COUNT],
+                                           uint64_t ctx)
+{
+    for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
+        if (slots[i] && z8_nfsp_context_generation(slots[i], ctx)) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static inline int z8_np_probe_slot_for_outer(struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_COUNT],
+                                             uint64_t outer)
+{
+    for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
+        if (slots[i] &&
+            __atomic_load_n(&slots[i]->outer, __ATOMIC_ACQUIRE) == outer &&
+            __atomic_load_n(&slots[i]->phase, __ATOMIC_ACQUIRE) == Z8_NFSP_COLLECT) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
 #if defined(__aarch64__) && defined(__ELF__) && !defined(FILMSIM_HOST_TEST)
 __attribute__((section(".reserve_slot_a.lut_wait"),noinline,minsize))
 #endif
@@ -195,6 +226,28 @@ static int z8_np_begin_nfsp(struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_C
     int any_tried = 0;
     uint64_t waiting[Z8_NFSP_SLOT_COUNT] = {0};
     uint64_t t0 = filmsim_runtime_time_us();
+    volatile Z8NfspProbeHdr *ph = z8_np_probe_touch();
+    z8_np_probe_inc(&ph->begin_calls);
+    int had_free = 0;
+    for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
+        if (z8_np_available(slots[i], 0)) {
+            had_free = 1;
+            break;
+        }
+    }
+    unsigned break_code = Z8_NP_BRK_UNKNOWN;
+    if (!had_free) {
+        unsigned busy = 0u;
+        for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
+            if (slots[i] &&
+                __atomic_load_n(&slots[i]->phase, __ATOMIC_ACQUIRE) != Z8_NFSP_IDLE) {
+                ++busy;
+            }
+        }
+        z8_np_probe_inc(&ph->begin_waits);
+        z8_np_probe_event(Z8_NP_EV_RESIZE_WAIT_START, 0xffu, 0u, 0u,
+                          (uint16_t)busy, (uint16_t)seq, 0u, (uint32_t)t0);
+    }
     /* Bounded wait for an NFSP slot. Firmware waits long enough to process every
      * burst frame (C20 throttles); test/HDA builds keep 1.5s. Any in-flight slot
      * is waitable; QUARANTINE is the only state that never drains. */
@@ -218,6 +271,7 @@ static int z8_np_begin_nfsp(struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_C
             break;
         }
         if (any_tried) {
+            break_code = Z8_NP_BRK_ANY_TRIED;
             break;
         }
         /* PLAY can delay cleanup after all seven JPEG calls have
@@ -237,9 +291,11 @@ static int z8_np_begin_nfsp(struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_C
         /* JPEG/RAW+JPEG overflow must not park the capture hook for 1.5 s.
          * With HDA removed this frame simply falls back to the stock write. */
         if (allow_hda_overflow || no_wait_when_busy) {
+            break_code = Z8_NP_BRK_NO_WAIT_CFG;
             break;
         }
         if (wait_i >= Z8_NP_SLOT_WAIT_MS) {
+            break_code = Z8_NP_BRK_TIMEOUT;
             break;
         }
         int any_waitable = 0;
@@ -250,14 +306,17 @@ static int z8_np_begin_nfsp(struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_C
             }
         }
         if (!any_waitable) {
+            break_code = Z8_NP_BRK_NO_WAITABLE;
             break;
         }
         Z8FilmSimConfig check;
         if (!filmsim_runtime_photo_config(&check, 0)) {
+            break_code = Z8_NP_BRK_CFG_FAIL;
             break;
         }
         uint64_t now = filmsim_runtime_time_us();
         if (t0 && now >= t0 && (now - t0) >= Z8_NP_SLOT_WAIT_US) {
+            break_code = Z8_NP_BRK_TIMEOUT;
             break;
         }
         if (allow_lut_handoff) {
@@ -269,6 +328,36 @@ static int z8_np_begin_nfsp(struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_C
         }
         Z8_NP_SLEEP_1MS(slots[0]);
     }
+    if (!had_free) {
+        uint64_t now_end = filmsim_runtime_time_us();
+        uint64_t dt = (now_end >= t0) ? (now_end - t0) : 0u;
+        uint32_t dt_us = dt > UINT64_C(0xffffffff) ? UINT32_C(0xffffffff) : (uint32_t)dt;
+        uint32_t dt_ms = dt_us / 1000u;
+        if (dt_ms > 0xffffu) {
+            dt_ms = 0xffffu;
+        }
+        z8_np_probe_set(&ph->begin_last_wait_us, dt_us);
+        z8_np_probe_max(&ph->begin_max_wait_us, dt_us);
+        uint32_t tot = __atomic_load_n(&ph->begin_total_wait_us, __ATOMIC_RELAXED) + dt_us;
+        z8_np_probe_set(&ph->begin_total_wait_us, tot);
+        if (!chosen) {
+            if (break_code == Z8_NP_BRK_TIMEOUT) {
+                z8_np_probe_inc(&ph->begin_timeouts);
+            } else if (break_code == Z8_NP_BRK_ANY_TRIED) {
+                z8_np_probe_inc(&ph->begin_any_tried);
+            } else if (break_code == Z8_NP_BRK_NO_WAITABLE) {
+                z8_np_probe_inc(&ph->begin_no_waitable);
+            } else if (break_code == Z8_NP_BRK_CFG_FAIL) {
+                z8_np_probe_inc(&ph->begin_cfg_fail);
+            } else {
+                z8_np_probe_inc(&ph->begin_timeouts);
+            }
+        }
+        z8_np_probe_event(Z8_NP_EV_RESIZE_WAIT_END, 0xffu, 0u,
+                          (uint8_t)break_code, (uint16_t)dt_ms,
+                          (uint16_t)seq, (uint16_t)(dt_us >> 16),
+                          (uint32_t)now_end);
+    }
     for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
         if (waiting[i] && chosen != slots[i]) {
             (void)z8_nfsp_lut_waiter(slots[i], waiting[i]);
@@ -278,10 +367,12 @@ static int z8_np_begin_nfsp(struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_C
         Z8FilmSimConfig check;
         if (!filmsim_runtime_photo_config(&check, 0)) {
             z8_nfsp_cancel(chosen);
+            z8_np_probe_inc(&ph->begin_no_slot);
             return -1;
         }
         return 1;
     }
+    z8_np_probe_inc(&ph->begin_no_slot);
     if (!allow_hda_overflow) {
         if (!any_tried && slots[0]) {
             __atomic_fetch_add(&slots[0]->photos_bypassed, 1u, __ATOMIC_RELAXED);
@@ -415,6 +506,26 @@ uint64_t z8_np_hook_resize(uint64_t ctx)
         begun = z8_np_begin_nfsp(slots, ctx, &cfg, seq,
                                  can_hda_overflow, no_wait_when_busy, pure_lut);
     }
+    {
+        volatile Z8NfspProbeHdr *ph = z8_np_probe_touch();
+        z8_np_probe_inc(&ph->resize_calls);
+        if (begun) {
+            int si = z8_np_probe_slot_for_ctx(slots, ctx);
+            z8_np_probe_inc(&ph->resize_claimed);
+            if (si >= 0) {
+                z8_np_probe_slot((unsigned)si, slots[si]);
+                z8_np_probe_event(Z8_NP_EV_RESIZE_CLAIM, (uint8_t)si,
+                                  (uint8_t)__atomic_load_n(&slots[si]->phase, __ATOMIC_ACQUIRE),
+                                  0u, (uint16_t)seq, (uint16_t)seq, 0u,
+                                  (uint32_t)filmsim_runtime_time_us());
+            }
+        } else if (active || want_lut) {
+            z8_np_probe_inc(&ph->resize_bypassed);
+            z8_np_probe_event(Z8_NP_EV_RESIZE_BYPASS, 0xffu, 0u,
+                              (uint8_t)(begun < 0 ? 1u : 0u), (uint16_t)seq,
+                              (uint16_t)seq, 0u, (uint32_t)filmsim_runtime_time_us());
+        }
+    }
 #if FILMSIM_HDA_ENABLED
     if (!begun && can_hda_overflow) {
         z8_hdf_async_on_resize_deferred(eng, ctx, &cfg, seq, want_lut, want_hdf, want_grain);
@@ -475,12 +586,14 @@ uint64_t z8_np_hook_cleanup(uint64_t outer)
     struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_COUNT];
     z8_np_load_slots(slots);
     struct z8_native_filmsim_photo *p = 0;
+    int p_idx = -1;
     uint64_t g = 0u;
     for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
         if (slots[i] && slots[i]->outer == outer) {
             g = z8_nfsp_cleanup_begin(slots[i], outer);
             if (g) {
                 p = slots[i];
+                p_idx = (int)i;
                 break;
             }
         }
@@ -490,14 +603,26 @@ uint64_t z8_np_hook_cleanup(uint64_t outer)
             g = z8_nfsp_cleanup_begin(slots[i], outer);
             if (g) {
                 p = slots[i];
+                p_idx = (int)i;
                 break;
             }
         }
     }
     uint64_t cleanup_t0 = filmsim_runtime_time_us();
     /* Bounded wait (<= 5000 ms) so a stalled source reader can never permanently hang PhotoDevelop */
+    int cleanup_done = 0;
+    if (p && z8_nfsp_cleanup_poll(p, g)) {
+        cleanup_done = 1;
+    }
+    if (p && !cleanup_done) {
+        volatile Z8NfspProbeHdr *ph = z8_np_probe_touch();
+        z8_np_probe_inc(&ph->cleanup_waits);
+        z8_np_probe_event(Z8_NP_EV_CLEANUP_WAIT, (uint8_t)p_idx,
+                          (uint8_t)__atomic_load_n(&p->phase, __ATOMIC_ACQUIRE),
+                          0u, 0u, (uint16_t)p->shot_seq, 0u, (uint32_t)cleanup_t0);
+    }
     unsigned cleanup_waits = 0u;
-    while (p && !z8_nfsp_cleanup_poll(p, g) && cleanup_waits < 5000u) {
+    while (p && !cleanup_done && cleanup_waits < 5000u) {
         uint64_t now = filmsim_runtime_time_us();
         if (cleanup_t0 && now >= cleanup_t0 && now - cleanup_t0 >= UINT64_C(5000000) &&
             __atomic_load_n(&p->generation, __ATOMIC_ACQUIRE) == g) {
@@ -505,6 +630,26 @@ uint64_t z8_np_hook_cleanup(uint64_t outer)
         }
         Z8_NP_SLEEP_1MS(p);
         ++cleanup_waits;
+        if (z8_nfsp_cleanup_poll(p, g)) {
+            cleanup_done = 1;
+        }
+    }
+    if (p) {
+        volatile Z8NfspProbeHdr *ph = z8_np_probe_touch();
+        uint32_t now_end = (uint32_t)filmsim_runtime_time_us();
+        uint32_t dt = now_end - (uint32_t)cleanup_t0;
+        uint32_t dt_ms = dt / 1000u;
+        if (dt_ms > 0xffffu) {
+            dt_ms = 0xffffu;
+        }
+        if (!cleanup_done) {
+            z8_np_probe_inc(&ph->cleanup_timeouts);
+        }
+        z8_np_probe_event(Z8_NP_EV_CLEANUP_WAIT, (uint8_t)p_idx,
+                          (uint8_t)__atomic_load_n(&p->phase, __ATOMIC_ACQUIRE),
+                          (uint8_t)(cleanup_done ? 0u : 1u), (uint16_t)dt_ms,
+                          (uint16_t)p->shot_seq, 0u, now_end);
+        z8_np_probe_slot((unsigned)p_idx, p);
     }
 #if FILMSIM_HDA_ENABLED
     Z8HdfAsyncEngine *eng = filmsim_runtime_async_hdf();
@@ -524,9 +669,30 @@ uint64_t z8_np_hook_cleanup(uint64_t outer)
 uint64_t z8_np_hook_wait64(uint64_t event_obj, uint32_t event, uint64_t output,
                            uint32_t timeout, uint64_t outer)
 {
+    struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_COUNT];
+    z8_np_load_slots(slots);
+    int si = z8_np_probe_slot_for_outer(slots, outer);
+    uint32_t old_ws = si >= 0 ? __atomic_load_n(&slots[si]->wait_seen, __ATOMIC_ACQUIRE) : 0u;
     uint64_t result = Z8_NP_CALL_WAIT64(event_obj, event, output, timeout);
     for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
         z8_nfsp_wait_return(filmsim_runtime_photo_slot(i), outer, event, result);
+    }
+    if (si >= 0) {
+        volatile Z8NfspProbeHdr *ph = z8_np_probe_touch();
+        uint32_t new_ws = __atomic_load_n(&slots[si]->wait_seen, __ATOMIC_ACQUIRE);
+        uint16_t bits = z8_np_probe_wait_bits(event);
+        if ((result & 1u) == 0u) {
+            z8_np_probe_inc(&ph->wait_fail_events);
+            z8_np_probe_event(Z8_NP_EV_WAIT_FAIL, (uint8_t)si, Z8_NFSP_COLLECT,
+                              0u, bits, (uint16_t)slots[si]->shot_seq, 0u,
+                              (uint32_t)filmsim_runtime_time_us());
+        } else if (old_ws != Z8_NFSP_WAIT_ALL && new_ws == Z8_NFSP_WAIT_ALL) {
+            z8_np_probe_inc(&ph->wait_done_events);
+            z8_np_probe_event(Z8_NP_EV_WAIT_DONE, (uint8_t)si, Z8_NFSP_COLLECT,
+                              0u, bits, (uint16_t)slots[si]->shot_seq, 0u,
+                              (uint32_t)filmsim_runtime_time_us());
+        }
+        z8_np_probe_slot((unsigned)si, slots[si]);
     }
 #if FILMSIM_HDA_ENABLED
     Z8HdfAsyncEngine *eng = filmsim_runtime_async_hdf();
@@ -540,9 +706,30 @@ uint64_t z8_np_hook_wait64(uint64_t event_obj, uint32_t event, uint64_t output,
 uint64_t z8_np_hook_wait54(uint64_t event_obj, uint32_t event, uint64_t output,
                            uint32_t timeout, uint64_t outer)
 {
+    struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_COUNT];
+    z8_np_load_slots(slots);
+    int si = z8_np_probe_slot_for_outer(slots, outer);
+    uint32_t old_ws = si >= 0 ? __atomic_load_n(&slots[si]->wait_seen, __ATOMIC_ACQUIRE) : 0u;
     uint64_t result = Z8_NP_CALL_WAIT54(event_obj, event, output, timeout);
     for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
         z8_nfsp_wait_return(filmsim_runtime_photo_slot(i), outer, event, result);
+    }
+    if (si >= 0) {
+        volatile Z8NfspProbeHdr *ph = z8_np_probe_touch();
+        uint32_t new_ws = __atomic_load_n(&slots[si]->wait_seen, __ATOMIC_ACQUIRE);
+        uint16_t bits = z8_np_probe_wait_bits(event);
+        if ((result & 1u) == 0u) {
+            z8_np_probe_inc(&ph->wait_fail_events);
+            z8_np_probe_event(Z8_NP_EV_WAIT_FAIL, (uint8_t)si, Z8_NFSP_COLLECT,
+                              0u, bits, (uint16_t)slots[si]->shot_seq, 0u,
+                              (uint32_t)filmsim_runtime_time_us());
+        } else if (old_ws != Z8_NFSP_WAIT_ALL && new_ws == Z8_NFSP_WAIT_ALL) {
+            z8_np_probe_inc(&ph->wait_done_events);
+            z8_np_probe_event(Z8_NP_EV_WAIT_DONE, (uint8_t)si, Z8_NFSP_COLLECT,
+                              0u, bits, (uint16_t)slots[si]->shot_seq, 0u,
+                              (uint32_t)filmsim_runtime_time_us());
+        }
+        z8_np_probe_slot((unsigned)si, slots[si]);
     }
 #if FILMSIM_HDA_ENABLED
     Z8HdfAsyncEngine *eng = filmsim_runtime_async_hdf();
@@ -555,9 +742,19 @@ uint64_t z8_np_hook_wait54(uint64_t event_obj, uint32_t event, uint64_t output,
 
 uint64_t z8_np_hook_thumbnail_resize(uint64_t params, uint64_t outer)
 {
+    struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_COUNT];
+    z8_np_load_slots(slots);
+    int si = z8_np_probe_slot_for_outer(slots, outer);
     uint64_t result = Z8_NP_CALL_THUMB_RESIZE(params);
     for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
         z8_nfsp_thumbnail_return(filmsim_runtime_photo_slot(i), outer, result);
+    }
+    if (si >= 0) {
+        z8_np_probe_event(Z8_NP_EV_THUMB, (uint8_t)si, Z8_NFSP_COLLECT,
+                          (uint8_t)(result ? 0u : 1u), (uint16_t)result,
+                          (uint16_t)slots[si]->shot_seq, 0u,
+                          (uint32_t)filmsim_runtime_time_us());
+        z8_np_probe_slot((unsigned)si, slots[si]);
     }
 #if FILMSIM_HDA_ENABLED
     Z8HdfAsyncEngine *eng = filmsim_runtime_async_hdf();
@@ -575,6 +772,7 @@ uint64_t z8_np_hook_engine_ex(uint64_t engine, void *params, uint64_t outer,
     struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_COUNT];
     z8_np_load_slots(slots);
     struct z8_native_filmsim_photo *owner = 0;
+    int owner_idx = -1;
     _Alignas(16) uint8_t local[0x50], descriptor[0x28];
     int swapped = 0;
     for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
@@ -582,19 +780,29 @@ uint64_t z8_np_hook_engine_ex(uint64_t engine, void *params, uint64_t outer,
             z8_nfsp_engine_begin_ex(slots[i], outer, params, local, descriptor, engine_slot)) {
             swapped = 1;
             owner = slots[i];
+            owner_idx = (int)i;
             break;
         }
     }
     if (!swapped) {
         struct z8_native_filmsim_photo *waitp = 0;
+        int waitp_idx = -1;
         for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
             if (z8_np_slot_processing(slots[i], outer)) {
                 waitp = slots[i];
+                waitp_idx = (int)i;
                 break;
             }
         }
         if (waitp) {
+            volatile Z8NfspProbeHdr *ph = z8_np_probe_touch();
             uint64_t t0 = filmsim_runtime_time_us();
+            z8_np_probe_inc(&ph->engine_waits);
+            z8_np_probe_event(Z8_NP_EV_ENGINE_WAIT_START, (uint8_t)waitp_idx,
+                              (uint8_t)__atomic_load_n(&waitp->phase, __ATOMIC_ACQUIRE),
+                              0u, (uint16_t)engine_slot,
+                              (uint16_t)__atomic_load_n(&waitp->shot_seq, __ATOMIC_ACQUIRE),
+                              0u, (uint32_t)t0);
             for (;;) {
                 uint32_t ph = __atomic_load_n(&waitp->phase, __ATOMIC_ACQUIRE);
                 if (ph != Z8_NFSP_PENDING && ph != Z8_NFSP_COPY &&
@@ -611,14 +819,43 @@ uint64_t z8_np_hook_engine_ex(uint64_t engine, void *params, uint64_t outer,
                 }
                 Z8_NP_SLEEP_1MS(waitp);
             }
+            uint32_t ph_end = __atomic_load_n(&waitp->phase, __ATOMIC_ACQUIRE);
+            int timed_out = (ph_end == Z8_NFSP_PENDING || ph_end == Z8_NFSP_COPY ||
+                             ph_end == Z8_NFSP_PROCESS);
+            uint64_t now_end = filmsim_runtime_time_us();
+            uint64_t dt = (now_end >= t0) ? (now_end - t0) : 0u;
+            uint32_t dt_ms = dt / 1000u;
+            if (dt_ms > 0xffffu) {
+                dt_ms = 0xffffu;
+            }
+            if (timed_out) {
+                z8_np_probe_inc(&ph->engine_timeouts);
+            }
+            z8_np_probe_event(Z8_NP_EV_ENGINE_WAIT_END, (uint8_t)waitp_idx,
+                              (uint8_t)ph_end, (uint8_t)(timed_out ? 1u : 0u),
+                              (uint16_t)dt_ms,
+                              (uint16_t)__atomic_load_n(&waitp->shot_seq, __ATOMIC_ACQUIRE),
+                              0u, (uint32_t)now_end);
             for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
                 if (slots[i] &&
                     z8_nfsp_engine_begin_ex(slots[i], outer, params, local, descriptor, engine_slot)) {
                     swapped = 1;
                     owner = slots[i];
+                    owner_idx = (int)i;
                     break;
                 }
             }
+        }
+    }
+    if (swapped && owner) {
+        volatile Z8NfspProbeHdr *ph = z8_np_probe_touch();
+        z8_np_probe_inc(&ph->engine_swaps);
+        z8_np_probe_event(Z8_NP_EV_ENGINE_SWAP, (uint8_t)(owner_idx < 0 ? 0xff : owner_idx),
+                          (uint8_t)__atomic_load_n(&owner->phase, __ATOMIC_ACQUIRE),
+                          0u, (uint16_t)engine_slot, (uint16_t)owner->shot_seq, 0u,
+                          (uint32_t)filmsim_runtime_time_us());
+        if (owner_idx >= 0) {
+            z8_np_probe_slot((unsigned)owner_idx, owner);
         }
     }
 
@@ -654,6 +891,15 @@ uint64_t z8_np_hook_engine_ex(uint64_t engine, void *params, uint64_t outer,
     }
     uint64_t result = Z8_NP_CALL_JPEG_ENGINE(engine, swapped ? local : params);
     if (swapped && owner) {
+        if (result != 1u) {
+            volatile Z8NfspProbeHdr *ph = z8_np_probe_touch();
+            z8_np_probe_inc(&ph->engine_fails);
+            z8_np_probe_event(Z8_NP_EV_ENGINE_FAIL, (uint8_t)(owner_idx < 0 ? 0xff : owner_idx),
+                              (uint8_t)__atomic_load_n(&owner->phase, __ATOMIC_ACQUIRE),
+                              (uint8_t)(result & 0xffu), (uint16_t)(result >> 8),
+                              (uint16_t)owner->shot_seq, 0u,
+                              (uint32_t)filmsim_runtime_time_us());
+        }
         if (result != 1u && job2_retry_guard) {
             /* EXPEED 7 engine 15e2 Job 2 (fixed 7.04 MiB Basic NEF preview) hit err 85
              * output overflow on a worst-case grained scene: restore caller buffers and

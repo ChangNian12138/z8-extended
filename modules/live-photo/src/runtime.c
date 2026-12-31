@@ -273,6 +273,7 @@ static __attribute__((section(".r463_ext.hdf"),noinline,minsize)) int live_real_
 #define filmsim_runtime_playback_mark()   ((void)0)
 #define filmsim_runtime_playback_sync()   ((void)0)
 #define filmsim_runtime_playback_exit()   ((void)0)
+#define filmsim_runtime_release_idle_arenas() ((void)0)
 #define filmsim_play_sequence()           0u
 #define filmsim_hda_path_pending(p)       (0)
 #define filmsim_async_notify_dcf_closed(p, s, e, g, i) ((void)(p), (void)(s), (void)(e), (void)(g), (void)(i))
@@ -424,6 +425,10 @@ static __attribute__((section(".r463_ext.hdf"),noinline,minsize)) void live_hand
  * - Photo -> Movie (new_layout != 0, BE_LV == 0): full hard suspend returning 100% Class 0x24. */
 __attribute__((section(".live_extra"),minsize,noinline))
 uint32_t live_layout_switch_wrap(const void *req) {
+ /* Return idle fixed NFSP arenas before any stock layout switch. Menu ->
+  * Playback can bypass the Photo->Playback sub==0 handoff while the stock
+  * carve still needs the same Class 0x24 contiguous headroom. */
+ if(req) filmsim_runtime_release_idle_arenas();
  if(req && *(volatile uint32_t *)(uintptr_t)UINT64_C(0xa03f31a68)==0u) {
   uint32_t new_layout=*(const uint32_t *)req;
   uint8_t new_sub=((const uint8_t *)req)[4];
@@ -441,6 +446,7 @@ uint32_t live_layout_switch_wrap(const void *req) {
 uint32_t live_subpool_carve_wrap(void);
 __attribute__((noinline,minsize))
 uint32_t live_subpool_carve_wrap(void) {
+ filmsim_runtime_release_idle_arenas();
  if(*(volatile uint32_t *)(uintptr_t)UINT64_C(0xa03f31a68)==0u &&
     *(volatile uint8_t *)(uintptr_t)UINT64_C(0xa03f31a6c)==0u)
   live_handoff_photo_pb(0xfbu);

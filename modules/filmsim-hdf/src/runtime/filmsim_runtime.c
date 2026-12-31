@@ -25,6 +25,7 @@
 #include "z8_filmsim_pipeline.h"
 #include "z8_filmsim_stages.h"
 #include "z8_filmsim_assets.h"
+#include "z8_nfsp_probe.h"
 #include "ui/live_ui.h"
 #include "capture/native_capture.h"
 #include "codec/native_files.h"
@@ -520,10 +521,15 @@ struct filmsim_runtime_context {
     /* --- V71.8 appended NFSP burst slots (strictly after all frozen offsets) --- */
     struct z8_native_filmsim_photo photo_slot2;
     struct z8_native_filmsim_photo photo_slot3;
+    struct z8_native_filmsim_photo photo_slot4;
+    struct z8_native_filmsim_photo photo_slot5;
+    struct z8_native_filmsim_photo photo_slot6;
+    struct z8_native_filmsim_photo photo_slot7;
+    struct z8_nfsp_arena_pool nfsp_pool;
 };
 
 /* Freeze all V69/V70/V71.7 diagnostic offsets (filmsim_guest_diag_v70.py, suite4, r8probe.py) */
-_Static_assert(sizeof(struct filmsim_runtime_context) == 16680u, "filmsim_runtime_context size ABI");
+_Static_assert(sizeof(struct filmsim_runtime_context) == 31096u, "filmsim_runtime_context size ABI");
 _Static_assert(offsetof(struct filmsim_runtime_context, photo_worker_ready) == 0x20u, "photo_worker_ready ABI");
 _Static_assert(offsetof(struct filmsim_runtime_context, live_worker_ready) == 0x24u, "live_worker_ready ABI");
 _Static_assert(offsetof(struct filmsim_runtime_context, class24_release_count) == 0xC4u, "class24_release_count ABI");
@@ -549,6 +555,10 @@ _Static_assert(offsetof(struct filmsim_runtime_context, l0_feed_last_push_us) ==
 _Static_assert(offsetof(struct filmsim_runtime_context, l0_feed_pushes) == 9536u, "l0_feed_pushes ABI");
 _Static_assert(offsetof(struct filmsim_runtime_context, photo_slot2) == 9544u, "photo_slot2 ABI");
 _Static_assert(offsetof(struct filmsim_runtime_context, photo_slot3) == 13112u, "photo_slot3 ABI");
+_Static_assert(offsetof(struct filmsim_runtime_context, photo_slot4) == 16680u, "photo_slot4 ABI");
+_Static_assert(offsetof(struct filmsim_runtime_context, photo_slot5) == 20248u, "photo_slot5 ABI");
+_Static_assert(offsetof(struct filmsim_runtime_context, photo_slot6) == 23816u, "photo_slot6 ABI");
+_Static_assert(offsetof(struct filmsim_runtime_context, photo_slot7) == 27384u, "photo_slot7 ABI");
 
 static inline void fs_photo_slots(struct filmsim_runtime_context *ctx,
                                   struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_COUNT])
@@ -557,6 +567,242 @@ static inline void fs_photo_slots(struct filmsim_runtime_context *ctx,
     slots[1] = &ctx->photo_slot1;
     slots[2] = &ctx->photo_slot2;
     slots[3] = &ctx->photo_slot3;
+    slots[4] = &ctx->photo_slot4;
+    slots[5] = &ctx->photo_slot5;
+    slots[6] = &ctx->photo_slot6;
+    slots[7] = &ctx->photo_slot7;
+}
+
+static void fs_nfsp_pool_lock(struct z8_nfsp_arena_pool *pool)
+{
+    while (__atomic_exchange_n(&pool->lock, 1u, __ATOMIC_ACQUIRE)) {
+        FS_SLEEP_MS(1u);
+    }
+}
+
+static void fs_nfsp_pool_unlock(struct z8_nfsp_arena_pool *pool)
+{
+    __atomic_store_n(&pool->lock, 0u, __ATOMIC_RELEASE);
+}
+
+static void fs_nfsp_pool_probe_fail(uint32_t requested, uint8_t why,
+                                    uint32_t busy, uint32_t ready)
+{
+    uint32_t req_mb = (requested + UINT32_C(0xFFFFF)) >> 20;
+    uint16_t state = (uint16_t)((busy & 0xffu) | ((ready & 0xffu) << 8));
+    z8_np_probe_event(Z8_NP_EV_ALLOC_FAIL, 0xffu, 0u, why,
+                      (uint16_t)(req_mb > 0xffffu ? 0xffffu : req_mb),
+                      state, 0u, (uint32_t)z8_fs_plat_time_us());
+}
+
+/* Borrow one fixed 45MP arena. Backing blocks are allocated from Class 0x24
+ * only when a pool slot is first needed, then reused indefinitely (until a
+ * playback/layout drain explicitly returns idle backing blocks). */
+static int fs_nfsp_pool_alloc(void *opaque, uint32_t requested,
+                              struct z8_nfsp_allocation *out)
+{
+    struct filmsim_runtime_context *ctx = (struct filmsim_runtime_context *)opaque;
+    if (!ctx || !out || !requested) {
+        return 0;
+    }
+    struct z8_nfsp_arena_pool *pool = &ctx->nfsp_pool;
+    if (!z8_fs_plat_pool_valid()) {
+        fs_nfsp_pool_probe_fail(requested, 3u,
+                                __atomic_load_n(&pool->busy, __ATOMIC_ACQUIRE),
+                                __atomic_load_n(&pool->ready, __ATOMIC_ACQUIRE));
+        return 0;
+    }
+    if (__atomic_load_n(&pool->draining, __ATOMIC_ACQUIRE) & 1u) {
+        fs_nfsp_pool_probe_fail(requested, 6u,
+                                __atomic_load_n(&pool->busy, __ATOMIC_ACQUIRE),
+                                __atomic_load_n(&pool->ready, __ATOMIC_ACQUIRE));
+        return 0;
+    }
+    for (;;) {
+        fs_nfsp_pool_lock(pool);
+        uint32_t busy = __atomic_load_n(&pool->busy, __ATOMIC_ACQUIRE);
+        uint32_t ready = __atomic_load_n(&pool->ready, __ATOMIC_ACQUIRE);
+        uint32_t free_ready = ready & ~busy;
+        int chosen = -1;
+        for (unsigned i = 0u; i < Z8_NFSP_ARENA_POOL_COUNT; ++i) {
+            if ((free_ready & (1u << i)) && pool->blk[i].actual >= requested) {
+                chosen = (int)i;
+                break;
+            }
+        }
+        if (chosen >= 0) {
+            uint32_t bit = 1u << (unsigned)chosen;
+            __atomic_fetch_or(&pool->busy, bit, __ATOMIC_ACQ_REL);
+            *out = pool->blk[chosen];
+            out->used = 0u;
+            fs_nfsp_pool_unlock(pool);
+            return 1;
+        }
+
+        int empty = -1;
+        for (unsigned i = 0u; i < Z8_NFSP_ARENA_POOL_COUNT; ++i) {
+            if ((ready & (1u << i)) == 0u) {
+                empty = (int)i;
+                break;
+            }
+        }
+        if (empty >= 0) {
+            if ((__atomic_load_n(&pool->draining, __ATOMIC_ACQUIRE) & 1u) ||
+                (__atomic_load_n(&pool->ready, __ATOMIC_ACQUIRE) & (1u << empty))) {
+                fs_nfsp_pool_unlock(pool);
+                continue;
+            }
+            struct z8_nfsp_allocation m;
+            memset(&m, 0, sizeof(m));
+            int ok = z8_fs_plat_alloc_class24(requested, &m);
+            if (!ok || !m.handle || !m.cpu || !m.dma || m.actual < requested) {
+                if (m.handle) {
+                    z8_fs_plat_release_class24(&m);
+                }
+                fs_nfsp_pool_unlock(pool);
+                fs_nfsp_pool_probe_fail(requested, 8u,
+                                        __atomic_load_n(&pool->busy, __ATOMIC_ACQUIRE),
+                                        __atomic_load_n(&pool->ready, __ATOMIC_ACQUIRE));
+                return 0;
+            }
+            pool->blk[empty] = m;
+            uint32_t old_ready = __atomic_load_n(&pool->ready, __ATOMIC_RELAXED);
+            __atomic_store_n(&pool->ready, old_ready | (1u << empty), __ATOMIC_RELEASE);
+            fs_nfsp_pool_unlock(pool);
+            continue;
+        }
+        fs_nfsp_pool_unlock(pool);
+
+        /* A larger request than the cached blocks: try one direct unreserved
+         * allocation; release() recognizes it as non-pool and frees normally. */
+        if (free_ready != 0u) {
+            struct z8_nfsp_allocation m;
+            memset(&m, 0, sizeof(m));
+            if (z8_fs_plat_alloc_class24(requested, &m) &&
+                m.handle && m.cpu && m.dma && m.actual >= requested) {
+                *out = m;
+                out->used = 0u;
+                return 1;
+            }
+            if (m.handle) {
+                z8_fs_plat_release_class24(&m);
+            }
+        }
+        fs_nfsp_pool_probe_fail(requested, free_ready ? 9u : 7u, busy, ready);
+        return 0;
+    }
+}
+
+static void fs_nfsp_pool_release(void *opaque, struct z8_nfsp_allocation *blk)
+{
+    struct filmsim_runtime_context *ctx = (struct filmsim_runtime_context *)opaque;
+    if (!blk) {
+        return;
+    }
+    if (!ctx) {
+        z8_fs_plat_release_class24(blk);
+        return;
+    }
+    struct z8_nfsp_arena_pool *pool = &ctx->nfsp_pool;
+    uint32_t ready = __atomic_load_n(&pool->ready, __ATOMIC_ACQUIRE);
+    int idx = -1;
+    for (unsigned i = 0u; i < Z8_NFSP_ARENA_POOL_COUNT; ++i) {
+        if ((ready & (1u << i)) &&
+            pool->blk[i].handle == blk->handle && pool->blk[i].dma == blk->dma) {
+            idx = (int)i;
+            break;
+        }
+    }
+    if (idx < 0) {
+        z8_fs_plat_release_class24(blk);
+        return;
+    }
+    uint32_t used = blk->used & ~Z8_NFSP_USED_CLEANED_BIT;
+    if (!(blk->used & Z8_NFSP_USED_CLEANED_BIT) && blk->cpu && used) {
+        (void)z8_fs_plat_clean_dcache(blk->cpu, used);
+    }
+    __atomic_fetch_and(&pool->busy, ~(1u << (unsigned)idx), __ATOMIC_ACQ_REL);
+    memset(blk, 0, sizeof(*blk));
+}
+
+/* Return every idle backing Class 0x24 block to the stock allocator. Busy
+ * blocks (active worker/encoder/quarantine) stay pinned and are never freed. */
+static void fs_nfsp_pool_release_idle(struct filmsim_runtime_context *ctx)
+{
+    if (!ctx) {
+        return;
+    }
+    struct z8_nfsp_arena_pool *pool = &ctx->nfsp_pool;
+    struct z8_nfsp_allocation to_free[Z8_NFSP_ARENA_POOL_COUNT];
+    unsigned n = 0u;
+    fs_nfsp_pool_lock(pool);
+    uint32_t busy = __atomic_load_n(&pool->busy, __ATOMIC_ACQUIRE);
+    uint32_t ready = __atomic_load_n(&pool->ready, __ATOMIC_ACQUIRE);
+    uint32_t idle = ready & ~busy;
+    for (unsigned i = 0u; i < Z8_NFSP_ARENA_POOL_COUNT; ++i) {
+        if (idle & (1u << i)) {
+            to_free[n++] = pool->blk[i];
+            memset(&pool->blk[i], 0, sizeof(pool->blk[i]));
+        }
+    }
+    if (idle) {
+        __atomic_fetch_and(&pool->ready, ~idle, __ATOMIC_ACQ_REL);
+        __atomic_fetch_and(&pool->busy, ~idle, __ATOMIC_ACQ_REL);
+    }
+    fs_nfsp_pool_unlock(pool);
+    for (unsigned i = 0u; i < n; ++i) {
+        z8_fs_plat_release_class24(&to_free[i]);
+    }
+}
+
+static void fs_nfsp_pool_set_draining(struct filmsim_runtime_context *ctx, int draining)
+{
+    if (ctx) {
+        if (draining) {
+            __atomic_fetch_or(&ctx->nfsp_pool.draining, 1u, __ATOMIC_ACQ_REL);
+        } else {
+            __atomic_fetch_and(&ctx->nfsp_pool.draining, ~1u, __ATOMIC_ACQ_REL);
+        }
+    }
+}
+
+static void fs_nfsp_pool_set_playback_seen(struct filmsim_runtime_context *ctx)
+{
+    if (ctx) {
+        __atomic_fetch_or(&ctx->nfsp_pool.draining, 2u, __ATOMIC_ACQ_REL);
+    }
+}
+
+static int fs_nfsp_pool_playback_seen(const struct filmsim_runtime_context *ctx)
+{
+    return ctx &&
+           (__atomic_load_n(&ctx->nfsp_pool.draining, __ATOMIC_ACQUIRE) & 2u) != 0u;
+}
+
+static void fs_nfsp_pool_clear_playback_state(struct filmsim_runtime_context *ctx)
+{
+    if (ctx) {
+        __atomic_store_n(&ctx->nfsp_pool.draining, 0u, __ATOMIC_RELEASE);
+    }
+}
+
+static int fs_nfsp_pool_prelut_allowed(const struct filmsim_runtime_context *ctx)
+{
+    if (!ctx) {
+        return 1;
+    }
+    const struct z8_nfsp_arena_pool *pool = &ctx->nfsp_pool;
+    if (__atomic_load_n(&pool->draining, __ATOMIC_ACQUIRE) & 1u) {
+        return 0;
+    }
+    uint32_t busy = __atomic_load_n(&pool->busy, __ATOMIC_ACQUIRE);
+    unsigned free_blocks = 0u;
+    for (unsigned i = 0u; i < Z8_NFSP_ARENA_POOL_COUNT; ++i) {
+        if ((busy & (1u << i)) == 0u) {
+            ++free_blocks;
+        }
+    }
+    return free_blocks >= 2u;
 }
 
 static int fs_photo_class24_busy_any(struct filmsim_runtime_context *ctx, int match)
@@ -712,7 +958,8 @@ __attribute__((section(".v71r7_lut_menu.play_busy"),noinline,minsize))
 static int fs_play_photo_busy(const struct filmsim_runtime_context *ctx)
 {
     const struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_COUNT] = {
-        &ctx->photo, &ctx->photo_slot1, &ctx->photo_slot2, &ctx->photo_slot3
+        &ctx->photo, &ctx->photo_slot1, &ctx->photo_slot2, &ctx->photo_slot3,
+        &ctx->photo_slot4, &ctx->photo_slot5, &ctx->photo_slot6, &ctx->photo_slot7
     };
     for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
         uint32_t phase = __atomic_load_n(&slots[i]->phase, __ATOMIC_ACQUIRE);
@@ -1566,8 +1813,7 @@ static int filmsim_ensure_arena(struct filmsim_runtime_context *ctx, uint32_t ne
     /* Re-allocating invalidates existing zero-copy pointers into old arena */
     filmsim_release_arena(ctx);
     if (!z8_fs_plat_alloc_class24_xm6(need_bytes, &ctx->arena_blk) &&
-        !z8_fs_plat_alloc_class24_reserved(need_bytes, Z8_HDF_PLAYBACK_RESERVE_BYTES,
-                                           &ctx->arena_blk)) {
+        !z8_fs_plat_alloc_class24(need_bytes, &ctx->arena_blk)) {
         return 0;
     }
     if (ctx->arena_blk.actual < need_bytes ||
@@ -1882,11 +2128,17 @@ static void filmsim_photo_worker_step(struct filmsim_runtime_context *ctx)
 {
     struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_COUNT];
     fs_photo_slots(ctx, slots);
+    int draining = (__atomic_load_n(&ctx->nfsp_pool.draining, __ATOMIC_ACQUIRE) & 1u) != 0u;
+    int pool_ok = z8_fs_plat_pool_valid() != 0;
     int can_free_quar =
         !__atomic_load_n(&ctx->xm6.still_hung_dma, __ATOMIC_ACQUIRE) &&
         !__atomic_load_n(&ctx->xm6.req_in_flight, __ATOMIC_ACQUIRE) &&
         !__atomic_load_n(&ctx->xm6.still_in_flight, __ATOMIC_ACQUIRE) &&
         rt_smp_quarantine_drained();
+    uint32_t play_target = filmsim_play_target(ctx);
+    if (play_target == UINT32_MAX) {
+        play_target = 0u;
+    }
     for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
         z8_nfsp_reclaim_cancelled(slots[i], can_free_quar);
         if (filmsim_play_sequence() != 0u) {
@@ -1911,11 +2163,51 @@ static void filmsim_photo_worker_step(struct filmsim_runtime_context *ctx)
         }
     }
 
+    /* Return finished older READY arenas to the fixed pool immediately instead
+     * of waiting for the stock cleanup hook. Keep the latest READY shot (its
+     * private plane is the handoff target for review/playback). */
+    {
+        uint32_t latest = 0u;
+        for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
+            uint32_t seq = __atomic_load_n(&slots[i]->shot_seq, __ATOMIC_ACQUIRE);
+            if (seq && seq != UINT32_MAX && seq > latest) {
+                latest = seq;
+            }
+        }
+        if (play_target && play_target > latest) {
+            latest = play_target;
+        }
+        if (latest && latest != UINT32_MAX) {
+            for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
+                if (ph[i] != Z8_NFSP_READY || slots[i]->retire) {
+                    continue;
+                }
+                uint32_t seq = __atomic_load_n(&slots[i]->shot_seq, __ATOMIC_ACQUIRE);
+                if (seq && seq < latest &&
+                    z8_nfsp_retire_encoded(slots[i], latest + 1u)) {
+                    ph[i] = Z8_NFSP_IDLE;
+                    busy[i] = 0;
+                }
+            }
+        }
+    }
+
     struct z8_native_filmsim_photo *pick = 0;
     if (!any_working) {
         for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
             if (ph[i] != Z8_NFSP_PENDING) {
                 continue;
+            }
+            if (!pool_ok) {
+                continue; /* Playback/Menu layout transition: keep queued. */
+            }
+            if (draining &&
+                __atomic_load_n(&slots[i]->block_count, __ATOMIC_ACQUIRE) == 0u) {
+                uint32_t target = filmsim_play_target(ctx);
+                if (!target ||
+                    __atomic_load_n(&slots[i]->shot_seq, __ATOMIC_ACQUIRE) != target) {
+                    continue; /* no arena held; leave queued for playback exit */
+                }
             }
             if (!pick) {
                 pick = slots[i];
@@ -1934,6 +2226,9 @@ static void filmsim_photo_worker_step(struct filmsim_runtime_context *ctx)
         if (!__atomic_load_n(&pick->cancel, __ATOMIC_ACQUIRE) &&
             !pick->retire &&
             filmsim_photo_should_defer(ctx, pick->stage_start_us)) {
+            for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
+                z8_np_probe_slot(i, slots[i]);
+            }
             return;
         }
         struct z8_native_filmsim_photo *peer = 0;
@@ -1955,6 +2250,7 @@ static void filmsim_photo_worker_step(struct filmsim_runtime_context *ctx)
         }
         struct z8_nfsp_pipe_ctx pipe;
         pipe.slot_count = Z8_NFSP_SLOT_COUNT;
+        pipe.prelut_ok = (uint8_t)(pool_ok && fs_nfsp_pool_prelut_allowed(ctx));
         for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
             pipe.slots[i] = slots[i];
         }
@@ -1965,6 +2261,9 @@ static void filmsim_photo_worker_step(struct filmsim_runtime_context *ctx)
                 z8_nfsp_worker(slots[i]);
             }
         }
+    }
+    for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
+        z8_np_probe_slot(i, slots[i]);
     }
 }
 
@@ -3576,6 +3875,8 @@ static struct filmsim_runtime_context *filmsim_ensure_context(void)
 
     struct z8_nfsp_ops ops;
     z8_nfsp_v66_ops(&ops);
+    ops.allocate = fs_nfsp_pool_alloc;
+    ops.release = fs_nfsp_pool_release;
     ops.acquire_assets = filmsim_photo_acquire_assets;
     ops.release_assets = filmsim_photo_release_assets;
     ops.should_defer = filmsim_photo_should_defer;
@@ -3584,6 +3885,10 @@ static struct filmsim_runtime_context *filmsim_ensure_context(void)
     z8_nfsp_init(&ctx->photo_slot1, &ops);
     z8_nfsp_init(&ctx->photo_slot2, &ops);
     z8_nfsp_init(&ctx->photo_slot3, &ops);
+    z8_nfsp_init(&ctx->photo_slot4, &ops);
+    z8_nfsp_init(&ctx->photo_slot5, &ops);
+    z8_nfsp_init(&ctx->photo_slot6, &ops);
+    z8_nfsp_init(&ctx->photo_slot7, &ops);
 
 #if FILMSIM_HDA_ENABLED
     /* Allocate & bind C 4.71 Async Background HDF Engine in ctx->hda_engine (+0x1020;
@@ -3656,6 +3961,7 @@ static struct filmsim_runtime_context *filmsim_ensure_context(void)
         return (winner && winner->magic == FILMSIM_RUNTIME_MAGIC && winner->size == sizeof(*winner))
                    ? winner : 0;
     }
+    z8_np_probe_attach_ctx(ctx);
 
     /* V71.7-r18: Photo worker on CPU2 prio 31 (strictly below Layer 0 photo_worker/pb_worker/
      * filmsim_live_worker at prio 30 so 45MP still develop NEVER starves live preview or
@@ -3832,6 +4138,7 @@ void filmsim_runtime_on_stop(void)
     atomic_store_explicit(&ctx->cfg_active, 0u, memory_order_release);
     atomic_store_explicit(&ctx->dormant, 1u, memory_order_release);
     atomic_store_explicit(&ctx->lv_cancel, 1u, memory_order_release);
+    fs_nfsp_pool_set_draining(ctx, 1);
     filmsim_lcd_shared_invalidate(ctx);
     z8_xm6_set_pool_suspended(&ctx->xm6, 1u);
 #if FILMSIM_HDA_ENABLED
@@ -3841,6 +4148,7 @@ void filmsim_runtime_on_stop(void)
     }
 #endif
     fs_photo_cancel_all(ctx, 0);
+    fs_nfsp_pool_release_idle(ctx);
     (void)z8_xm6_release_ext_ws_fast(&ctx->xm6);
 }
 
@@ -3864,12 +4172,11 @@ void filmsim_runtime_on_card_change(void)
     fs_photo_cancel_all(ctx, 0);
 }
 
-/* Wait for the target .JPG handoff (and any active stock encoder) before
- * opening Playback. NFSP allocations are individually reserve-guarded so a
- * non-target READY slot may keep its Class 0x24 blocks pinned while stock
- * Playback carves its 0x5a..0x5f subpools; only the latest requested shot
- * must finish its handoff. In-flight work and active engines still drain so
- * no file write races the layout switch. The playback caller performs ZERO
+/* Wait for the target .JPG handoff and any active encoder/in-flight pool
+ * user before opening Playback. Slots that only hold metadata and have not
+ * borrowed an arena stay queued; the CPU2 worker will finish the target and
+ * any already-started shot, then idle backing blocks are returned to Class
+ * 0x24 before the stock 0x5a..0x5f carve. The playback caller performs ZERO
  * allocator calls: slot state is sampled with try-lock and only sleeps here.
  * A timeout proceeds without cancelling a live shot or freeing its memory. */
 #if defined(__aarch64__) && defined(__ELF__) && !defined(FILMSIM_HOST_TEST)
@@ -3893,6 +4200,10 @@ static void filmsim_playback_wait_for_reserve(struct filmsim_runtime_context *ct
             unsigned st = z8_nfsp_playback_state_ex(slots[k], &ctx->xm6);
             int act = __atomic_load_n(&slots[k]->active_engines,
                                       __ATOMIC_ACQUIRE) != 0u;
+            uint32_t blocks = __atomic_load_n(&slots[k]->block_count,
+                                              __ATOMIC_ACQUIRE);
+            uint32_t phase = __atomic_load_n(&slots[k]->phase,
+                                             __ATOMIC_ACQUIRE);
             uint32_t seq = __atomic_load_n(&slots[k]->shot_seq,
                                            __ATOMIC_ACQUIRE);
             state |= st;
@@ -3905,14 +4216,15 @@ static void filmsim_playback_wait_for_reserve(struct filmsim_runtime_context *ct
                     target_ready = 1;
                 }
             } else {
-                if (st & Z8_NFSP_PB_IN_FLIGHT) {
+                int queued_no_arena = blocks == 0u &&
+                    (phase == Z8_NFSP_CLAIM || phase == Z8_NFSP_COLLECT ||
+                     phase == Z8_NFSP_PREPARE || phase == Z8_NFSP_PENDING);
+                if (!queued_no_arena && (st & Z8_NFSP_PB_IN_FLIGHT)) {
                     other_inflight = 1;
                 }
                 if (act) {
                     other_active = 1;
                 }
-                /* A non-target PB_WAIT slot may stay pinned by design: the
-                 * reserve guard keeps Playback's carve independent of it. */
             }
         }
         if (target != 0u && !target_found) {
@@ -3940,6 +4252,7 @@ static void filmsim_playback_wait_for_reserve(struct filmsim_runtime_context *ct
         }
         FS_SLEEP_MS(2u);
     }
+    fs_nfsp_pool_release_idle(ctx);
 }
 
 __attribute__((minsize))
@@ -3952,6 +4265,8 @@ void filmsim_runtime_playback_enter(void)
             __atomic_store_n(&ctx->reserved_lut_pad1, FS_PLAY_DEFER_NONE, __ATOMIC_RELEASE);
             return;
         }
+        __atomic_fetch_and(&ctx->nfsp_pool.draining, ~2u, __ATOMIC_ACQ_REL);
+        fs_nfsp_pool_set_draining(ctx, 1);
         atomic_store_explicit(&ctx->play_through_seq, filmsim_play_target(ctx), memory_order_release);
         atomic_store_explicit(&ctx->pending_play, 0u, memory_order_release);
         __atomic_store_n(&ctx->reserved_lut_pad1, FS_PLAY_DEFER_NONE, __ATOMIC_RELEASE);
@@ -3977,6 +4292,9 @@ void filmsim_runtime_playback_mark(void)
     if (!ctx) {
         return;
     }
+    if (filmsim_stock_playback_view()) {
+        fs_nfsp_pool_set_playback_seen(ctx);
+    }
     if (atomic_load_explicit(&ctx->play_through_seq, memory_order_acquire) != 0u) {
         atomic_store_explicit(&ctx->pending_play, 0u, memory_order_release);
         __atomic_store_n(&ctx->reserved_lut_pad1, FS_PLAY_DEFER_NONE, __ATOMIC_RELEASE);
@@ -3988,9 +4306,11 @@ void filmsim_runtime_playback_mark(void)
     if (fs_play_photo_drain_needed(ctx)) {
         return;
     }
+    fs_nfsp_pool_set_draining(ctx, 1);
     atomic_store_explicit(&ctx->pending_play, 0u, memory_order_release);
     __atomic_store_n(&ctx->reserved_lut_pad1, FS_PLAY_DEFER_NONE, __ATOMIC_RELEASE);
     atomic_store_explicit(&ctx->play_through_seq, filmsim_play_target(ctx), memory_order_release);
+    fs_nfsp_pool_release_idle(ctx);
 #if FILMSIM_HDA_ENABLED
     Z8HdfAsyncEngine *hda = filmsim_async_get(ctx);
     if (hda) {
@@ -4012,6 +4332,11 @@ void filmsim_runtime_playback_sync(void)
     if (atomic_load_explicit(&ctx->play_through_seq, memory_order_acquire) != 0u) {
         atomic_store_explicit(&ctx->pending_play, 0u, memory_order_release);
         __atomic_store_n(&ctx->reserved_lut_pad1, FS_PLAY_DEFER_NONE, __ATOMIC_RELEASE);
+        if (filmsim_stock_playback_view()) {
+            fs_nfsp_pool_set_playback_seen(ctx);
+        } else if (fs_nfsp_pool_playback_seen(ctx)) {
+            filmsim_runtime_playback_exit();
+        }
         return;
     }
     if (!filmsim_stock_playback_view()) {
@@ -4073,6 +4398,7 @@ void filmsim_runtime_playback_exit(void)
         if (!atomic_load_explicit(&ctx->pool_suspended, memory_order_acquire)) {
             atomic_store_explicit(&ctx->lv_cancel, 0u, memory_order_release);
         }
+        fs_nfsp_pool_clear_playback_state(ctx);
     }
     rt_layer0_pool_resume();
 }
@@ -4097,6 +4423,8 @@ uint32_t filmsim_runtime_pool_suspend_mode(int power_off)
         atomic_store_explicit(&ctx->pending_play, 0u, memory_order_release);
         __atomic_store_n(&ctx->reserved_lut_pad1, FS_PLAY_DEFER_NONE, __ATOMIC_RELEASE);
         atomic_store_explicit(&ctx->play_through_seq, 0u, memory_order_release);
+        fs_nfsp_pool_clear_playback_state(ctx);
+        fs_nfsp_pool_set_draining(ctx, 1);
         atomic_store_explicit(&ctx->pool_suspended, 1u, memory_order_release);
         atomic_store_explicit(&ctx->lv_cancel, 1u, memory_order_release);
         filmsim_lcd_shared_invalidate(ctx);
@@ -4144,6 +4472,7 @@ uint32_t filmsim_runtime_pool_suspend_mode(int power_off)
             FS_SLEEP_MS(2u);
         }
         /* Release dedicated 512 KiB Slot 41 Class 0x24 ext_ws (strictly guarded against UAF) */
+        fs_nfsp_pool_release_idle(ctx);
         extws_rc = power_off ? z8_xm6_release_ext_ws_fast(&ctx->xm6)
                              : z8_xm6_release_ext_ws(&ctx->xm6);
     }
@@ -4189,6 +4518,7 @@ void filmsim_runtime_pool_resume(void)
         z8_xm6_set_pool_suspended(&ctx->xm6, 0u);
         atomic_store_explicit(&ctx->pool_suspended, 0u, memory_order_release);
         atomic_store_explicit(&ctx->lv_cancel, 0u, memory_order_release);
+        fs_nfsp_pool_clear_playback_state(ctx);
 #if FILMSIM_HDA_ENABLED
         Z8HdfAsyncEngine *hda = filmsim_async_get(ctx);
         if (hda) {
@@ -4198,6 +4528,15 @@ void filmsim_runtime_pool_resume(void)
 #endif
     }
     rt_layer0_pool_resume();
+}
+
+__attribute__((minsize))
+void filmsim_runtime_release_idle_arenas(void)
+{
+    struct filmsim_runtime_context *ctx = filmsim_ctx_get();
+    if (ctx) {
+        fs_nfsp_pool_release_idle(ctx);
+    }
 }
 
 struct z8_hdf_async_engine *filmsim_runtime_async_hdf(void)
@@ -4309,6 +4648,18 @@ struct z8_native_filmsim_photo *filmsim_runtime_photo_slot(unsigned slot_idx)
     }
     if (slot_idx == 3u) {
         return &ctx->photo_slot3;
+    }
+    if (slot_idx == 4u) {
+        return &ctx->photo_slot4;
+    }
+    if (slot_idx == 5u) {
+        return &ctx->photo_slot5;
+    }
+    if (slot_idx == 6u) {
+        return &ctx->photo_slot6;
+    }
+    if (slot_idx == 7u) {
+        return &ctx->photo_slot7;
     }
     return 0;
 }

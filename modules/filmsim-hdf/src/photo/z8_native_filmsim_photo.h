@@ -20,7 +20,7 @@
 #define Z8_NFSP_WAIT_ALL                   15u
 #define Z8_NFSP_USED_CLEANED_BIT           UINT32_C(0x80000000)
 #define Z8_NFSP_QUARANTINE_THRESHOLD       3u
-#define Z8_NFSP_SLOT_COUNT                 4u
+#define Z8_NFSP_SLOT_COUNT                 8u
 #define Z8_NFSP_REVIEW_PARAMS_BYTES        0x290u
 #define Z8_NFSP_REVIEW_STRIPE_COUNT_OFFSET 0x10u
 #define Z8_NFSP_REVIEW_DESC_OFFSET         0x18u
@@ -76,6 +76,19 @@ struct z8_nfsp_allocation {
     uint64_t dma;
     uint32_t actual;
     uint32_t used;
+};
+
+/* Fixed reusable 45MP arenas. Each slot is allocated once from Class 0x24
+ * on first demand and then borrowed/released as a whole; no per-frame
+ * allocator churn or fragmentation. Playback drains all idle arenas before
+ * the stock 0x5a..0x5f carve. */
+#define Z8_NFSP_ARENA_POOL_COUNT 4u
+struct z8_nfsp_arena_pool {
+    struct z8_nfsp_allocation blk[Z8_NFSP_ARENA_POOL_COUNT];
+    uint32_t busy;      /* bitmask: borrowed by a shot */
+    uint32_t ready;     /* bitmask: backing Class 0x24 allocation exists */
+    uint32_t draining;  /* 1 during playback/layout drain */
+    uint32_t lock;      /* serializes backing allocation/release */
 };
 
 struct z8_nfsp_plane {
@@ -200,6 +213,7 @@ void     z8_nfsp_worker_pair(struct z8_native_filmsim_photo *p,
 struct z8_nfsp_pipe_ctx {
     struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_COUNT];
     uint32_t slot_count;
+    uint8_t prelut_ok;
 };
 void     z8_nfsp_worker_pair_pipe(struct z8_native_filmsim_photo *p,
                                   const struct z8_native_filmsim_photo *peer,
