@@ -7965,14 +7965,46 @@ int main(void)
         uint64_t saved_clock = g_plat_clock_us;
         atomic_store(&g_ctx_slot, &t);
         filmsim_runtime_note_photo_activity();
-        assert(filmsim_play_pressed() == 0);
-        assert(filmsim_play_sequence() == 0U);
-        g_plat_clock_us += 600000ULL;
         assert(filmsim_play_pressed() == 1);
         assert(filmsim_play_sequence() == UINT32_MAX);
         atomic_store(&g_ctx_slot, (void *)0);
         g_plat_clock_us = saved_clock;
-        puts("PASS PLAY rejected during post-shot settle window, then accepted");
+        puts("PASS PLAY accepted during post-shot activity; target handoff gates entry");
+    }
+    {
+        struct filmsim_runtime_context t;
+        memset(&t, 0, sizeof(t));
+        t.magic = FILMSIM_RUNTIME_MAGIC;
+        t.size = (uint32_t)sizeof(t);
+        t.next_shot_seq = 41U;
+        struct z8_native_filmsim_photo *target = &t.photo_slot1;
+        struct z8_native_filmsim_photo *older = &t.photo;
+        target->phase = Z8_NFSP_READY;
+        target->shot_seq = 41U;
+        target->last_stages_applied = Z8_FS_STAGE_LUT;
+        target->snapshot.quality = 0U;
+        target->snapshot.container = 0U;
+        target->count = 1U;
+        target->block_count = 1U;
+        target->blocks[0].used = Z8_NFSP_USED_CLEANED_BIT | 512U;
+        older->phase = Z8_NFSP_READY;
+        older->shot_seq = 40U;
+        older->snapshot.quality = 0U;
+        older->count = 1U;
+        older->block_count = 1U;
+        older->blocks[0].used = 512U; /* not cache-clean: READY -> PB_WAIT */
+        atomic_store(&g_ctx_slot, &t);
+        uint64_t saved_clock = g_plat_clock_us;
+        memset((void *)z8_xgp_probe_telem(), 0, sizeof(Z8XgpProbe));
+        filmsim_runtime_playback_enter();
+        assert(g_plat_clock_us - saved_clock < 10000U);
+        assert(t.play_through_seq == 41U);
+        assert(z8_xgp_probe_telem()->play_wait_us < 1000U);
+        filmsim_runtime_playback_exit();
+        assert(t.play_through_seq == 0U);
+        atomic_store(&g_ctx_slot, (void *)0);
+        g_plat_clock_us = saved_clock;
+        puts("PASS non-target pinned READY slot does not stall Playback reserve handoff");
     }
     {
         struct filmsim_runtime_context t;

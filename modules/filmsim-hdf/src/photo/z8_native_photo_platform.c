@@ -5,6 +5,7 @@
  * Freestanding C11, scalar-only (-mgeneral-regs-only), zero .data/.bss.
  */
 #include "z8_native_photo_platform.h"
+#include "z8_hdf_async.h"
 #include <string.h>
 
 #define FN(a, t) ((t)(uintptr_t)UINT64_C(a))
@@ -288,7 +289,7 @@ static int allocate_cb(void *o, uint32_t requested, struct z8_nfsp_allocation *b
      * large 45MP still blocks (>24 MiB) NEVER trigger a 2x transient spacer spike (188 MiB)
      * that could starve stock PhotoDevelop (0x40eac56c unchecked NULL deref). If a large
      * block straddles 512 MiB, keep it directly for ARM NEON (XM6 cleanly falls back OOB). */
-    if (!z8_fs_plat_alloc_class24(requested, b)) {
+    if (!z8_fs_plat_alloc_class24_reserved(requested, Z8_HDF_PLAYBACK_RESERVE_BYTES, b)) {
         return 0;
     }
     if (!z8_fs_plat_span_straddles_512m(b->dma, b->actual) ||
@@ -297,7 +298,9 @@ static int allocate_cb(void *o, uint32_t requested, struct z8_nfsp_allocation *b
     }
     struct z8_nfsp_allocation fresh;
     memset(&fresh, 0, sizeof(fresh));
-    int fresh_ok = z8_fs_plat_alloc_class24(requested, &fresh);
+    int fresh_ok = z8_fs_plat_alloc_class24_reserved(requested,
+                                                     Z8_HDF_PLAYBACK_RESERVE_BYTES,
+                                                     &fresh);
     if (fresh_ok && !z8_fs_plat_span_straddles_512m(fresh.dma, fresh.actual)) {
         uint64_t spacer_dma = b->dma;
         uint32_t spacer_actual = b->actual;
@@ -454,7 +457,7 @@ void z8_nfsp_v66_ops(struct z8_nfsp_ops *ops)
 static int native_alloc_raw_cb(void *ctx, uint32_t requested, struct z8_nfsp_allocation *out)
 {
     (void)ctx;
-    return z8_fs_plat_alloc_class24(requested, out);
+    return z8_fs_plat_alloc_class24_reserved(requested, Z8_HDF_PLAYBACK_RESERVE_BYTES, out);
 }
 
 static void native_release_raw_cb(void *ctx, struct z8_nfsp_allocation *blk)
