@@ -189,7 +189,7 @@ def z8ui_shown_characters(root: Path, z8ui_repo: Path | None = None) -> dict[str
     single_re = re.compile(literal)
     buckets: dict[str, set[str]] = {n: set() for n in LANGUAGES}
     paths = [
-        root / 'core/ui/z8_face_lvgl_adapter.c',
+        root / 'modules/face-priority/ui/z8_face_lvgl_adapter.c',
         root / 'modules/face-priority/ui/p0_ui_labels.h',
         root / 'modules/face-priority/ui/z8_enroll_hud_card.c',
     ]

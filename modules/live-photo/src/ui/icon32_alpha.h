@@ -252,7 +252,7 @@ extern uint32_t z8_face_lvgl_paint_locked(int32_t vx,int32_t vy,int32_t vw,int32
                                           int32_t surf_h,uint8_t clear_transp);
 extern uint32_t z8_face_lvgl_release_locked(void);
 
-static __attribute__((section(".birdnp_v2.z8ui_face"),noinline,minsize))
+static __attribute__((section(".z8ui.face"),noinline,minsize))
 int icon32_flush_z8ui_release(FxNativeDisplay *d,const FxNativeDisplayProfile *p) {
     ICON32_VG(p,gui_bind_target,void (*)(void *))(d->object);
     ICON32_VG(p,native_graphics_acquire,void (*)(void))();
@@ -264,7 +264,7 @@ int icon32_flush_z8ui_release(FxNativeDisplay *d,const FxNativeDisplayProfile *p
     return rc==0u;
 }
 
-static __attribute__((section(".birdnp_v2.z8ui_face"),noinline,minsize))
+static __attribute__((section(".z8ui.face"),noinline,minsize))
 uint32_t icon32_paint_z8ui(FxNativeDisplay *d,const FxNativeDisplayProfile *p,int erase,
                            uintptr_t *last_backing,const FxDemoScene *scene,uint8_t clear_transp) {
     if(!scene || scene->count<2u || !scene->commands || scene->commands[1].kind!=FX_SCENE_RECT ||

@@ -19,6 +19,7 @@
 #include "z8_nf_shared.h"
 #include "z8_font.h"
 #include "z8ui_entry_abi.h"
+#include "z8ui_shared_host.h"
 #include "z8_face_lvgl_bridge.h"
 #include "icon32_alpha.h"
 

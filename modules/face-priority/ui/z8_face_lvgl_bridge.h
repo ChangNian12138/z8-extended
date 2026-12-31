@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only
- * Shared Z8UI LVGL host singleton & LiveView Face Overlay bridge.
+ * LiveView Face Overlay bridge to Z8UI LVGL.
  */
 #ifndef Z8_FACE_LVGL_BRIDGE_H
 #define Z8_FACE_LVGL_BRIDGE_H
@@ -9,10 +9,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-/* Returns the shared heap-allocated z8ui_overlay_host_t * (syncing 3-tier z8_font
- * to lang), or NULL if Z8UI ROM bank is absent or allocation fails. */
-void *z8_z8ui_shared_host_get(uint32_t lang);
 
 /* Populate host->face_model on the heap for active LiveView face overlays:
  *   - 2x4 Avatar Grid (p0_face_grid)

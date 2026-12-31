@@ -878,6 +878,7 @@ echo "Host ASan+UBSan: Z8UI LiveView release-pending transition & shared font in
   -I"$ROOT/modules/live-photo/src/ui" \
   -I"$ROOT/modules/face-priority/ui" \
   "$ROOT/tests/test_z8ui_lifecycle_host.c" \
+  "$ROOT/core/ui/z8ui_shared_host.c" \
   "$ROOT/modules/face-priority/ui/z8_face_lvgl_bridge.c" \
   -o "$TMPDIR_TESTS/test_z8ui_lifecycle_host"
 "$TMPDIR_TESTS/test_z8ui_lifecycle_host"
