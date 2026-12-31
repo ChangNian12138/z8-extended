@@ -59,6 +59,7 @@ extern void     m1_rom_free(void *ptr);
 extern uint32_t m1_rom_arm2dsp(uint32_t win, uint64_t arm_va, uint32_t *out_dsp);
 extern void     pb_m1_orig_ani_parser(void *ctx);
 extern void     pb_m1_orig_veh_parser(void *ctx);
+extern int      z8_xm6_c2_mailbox_idle(void);
 extern int      z8_xm6_c2_submit_slot36_sync(
     uint32_t  req_dsp_va,
     uint32_t  resp_dsp_va,
@@ -1121,6 +1122,58 @@ static int m1_verify_stock_qdata_struct(const uint8_t *buf, uint32_t len, int is
     return 1;
 }
 
+/* What was sent to Core 2 has ended: idle for three looks, as the next in the queue follows at once. */
+static int m1_core2_drained(void) {
+#ifndef Z8_M1_ARM64_HOST_TEST
+    uint32_t calm = 0u;
+    for (uint32_t i = 0u; i < 64u && calm < 3u; ++i) {
+        if (i) m1_handoff_wait_step();
+        calm = z8_xm6_c2_mailbox_idle() ? calm + 1u : 0u;
+    }
+    return calm >= 3u;
+#else
+    return 1;
+#endif
+}
+
+/* Whoever writes where the stock QDATA lie marks it with WRITING, and the state that follows ends the mark. The
+ * mark is set under the handoff, which is free again for the writing itself: a stock Slot 31/32 that comes then
+ * is answered without a look at the QDATA. One writes at a time, and nobody while the stock starts its networks. */
+static int m1_begin_write(Z8Core2LoaderExtTelem *ext, int has_handoff, uint32_t *was) {
+    if (!has_handoff && !m1_ho_claim_active(ext)) return 0;
+    *was = __atomic_load_n(&ext->restore_state, __ATOMIC_SEQ_CST);
+    int mine = *was != Z8_M1_RESTORE_WRITING && !ext->restore_inflight;
+    if (mine) {
+        __atomic_store_n(&ext->restore_state, Z8_M1_RESTORE_WRITING, __ATOMIC_SEQ_CST);
+        z8_rg_dmb_ish();
+    }
+    if (!has_handoff) m1_ho_release_active(ext);
+    if (!mine) return 0;
+    if (m1_core2_drained() && !z8_ai_rg_stock_starting()) return 1;
+    __atomic_store_n(&ext->restore_state, *was, __ATOMIC_SEQ_CST);
+    return 0;
+}
+
+/* The same for a bundle, whose check on the card took time: nothing has changed since. */
+static int m1_begin_bundle(Z8Core2LoaderExtTelem *ext, volatile Z8AiHubState *hub, volatile Z8AiResGuardState *rg,
+                           uint32_t boot_slot3_epoch, uint32_t boot_m1_epoch, int has_handoff) {
+    uint32_t was = Z8_M1_RESTORE_IDLE;
+    if (!m1_begin_write(ext, has_handoff, &was)) return 0;
+    if (z8_ai_rg_epoch_fresh(hub, boot_slot3_epoch) &&
+        __atomic_load_n(&rg->m1_model_epoch, __ATOMIC_SEQ_CST) == boot_m1_epoch &&
+        !z8_ai_rg_m1_is_quarantined(rg)) return 1;
+    __atomic_store_n(&ext->restore_state, was, __ATOMIC_SEQ_CST);
+    return 0;
+}
+
+/* Clear Core 2 ELF#2 g_cdnn_inited (XM6 0x421F0004 == dsp_pool + 0x9F0004) so Slot 29 runs */
+static void m1_clear_cdnn_inited(Z8Core2LoaderExtTelem *ext, uint64_t pool_base) {
+    uint64_t ginit_va = pool_base + Z8_C2_ELF2_CDNN_INIT_OFF;
+    ext->g_cdnn_inited_va = ginit_va;
+    *(volatile uint8_t *)(uintptr_t)ginit_va = 0u;
+    m1_cache_op((void *)(uintptr_t)(ginit_va & ~(uint64_t)63u), 64u, 0);
+}
+
 /* Copy stock Vehicle & Animal QDATA from RO ROM -> dsp_pool, verify CRC32 & 6 registries,
  * flush chunked <= 512 KiB FW_CLEAN, and clear Core 2 g_cdnn_inited (0x421F0004).
  * Returns Z8_M1_RERR_OK (0) on full verified restore, else Z8_M1_RERR_*. */
@@ -1207,11 +1260,7 @@ static uint32_t m1_restore_rom_qdata_copy(Z8M1U384ArmState *st, Z8Core2LoaderExt
     m1_cache_op(dst_veh, veh_len, 0);
     m1_cache_op(dst_ani, ani_len, 0);
 
-    /* Clear Core 2 ELF#2 g_cdnn_inited (XM6 0x421F0004 == dsp_pool + 0x9F0004) so Slot 29 runs */
-    uint64_t ginit_va = pool_base + Z8_C2_ELF2_CDNN_INIT_OFF;
-    ext->g_cdnn_inited_va = ginit_va;
-    *(volatile uint8_t *)(uintptr_t)ginit_va = 0u;
-    m1_cache_op((void *)(uintptr_t)(ginit_va & ~(uint64_t)63u), 64u, 0);
+    m1_clear_cdnn_inited(ext, pool_base);
 
     ext->t_restore_copy_us = m1_delta_u32(m1_now_us(), t0);
     ext->restore_state     = Z8_M1_RESTORE_COPY_DONE;
@@ -1893,7 +1942,7 @@ static uint32_t m1_commit_model_stage4(Z8M1U384ArmState *st, Z8Core2LoaderExtTel
                                        volatile Z8AiHubState *hub, volatile Z8AiResGuardState *rg,
                                        uint32_t model_id, uint64_t img_arm_va,
                                        uint32_t boot_slot3_epoch, uint32_t boot_m1_epoch,
-                                       int is_switch) {
+                                       int is_switch, int has_handoff) {
     uint32_t tot = 0u, pay_crc = 0u, bmagic = 0u, bver = 0u;
     uint32_t err = m1_stream_bundle(st, ext, model_id, (uint8_t *)0, &tot, &pay_crc, &bmagic, &bver);
     if (err != Z8_M1_LERR_OK) return err;
@@ -1921,9 +1970,7 @@ static uint32_t m1_commit_model_stage4(Z8M1U384ArmState *st, Z8Core2LoaderExtTel
     }
 
     /* Re-verify Loader quiesce / Slot 29 epoch before touching live QDATA */
-    if (!z8_ai_rg_epoch_fresh(hub, boot_slot3_epoch) ||
-        __atomic_load_n(&rg->m1_model_epoch, __ATOMIC_SEQ_CST) != boot_m1_epoch ||
-        z8_ai_rg_m1_is_quarantined(rg)) {
+    if (!m1_begin_bundle(ext, hub, rg, boot_slot3_epoch, boot_m1_epoch, has_handoff)) {
         return Z8_M1_LERR_BUSY_SKIP;
     }
 
@@ -1937,6 +1984,8 @@ static uint32_t m1_commit_model_stage4(Z8M1U384ArmState *st, Z8Core2LoaderExtTel
             *(volatile uint32_t *)dst = 0u;
             m1_cache_op(dst, 64u, 0);
             m1_arm_disarm_or_restore(st, ext, Z8_M1_RREASON_COMMIT_ERR);
+        } else {
+            ext->restore_state = Z8_M1_RESTORE_IDLE;
         }
         return cerr;
     }
@@ -1975,7 +2024,8 @@ static void m1_run_diag_bootstrap(Z8M1U384ArmState *st, Z8Core2LoaderExtTelem *e
     volatile Z8AiHubState *hub = m1_get_hub();
     volatile Z8AiResGuardState *rg = z8_ai_rg_state();
     uint32_t boot_slot3_epoch = 0u;
-    if (!z8_ai_rg_acquire_reader(hub, Z8_AI_OWN_C2_M1, Z8_AI_RFLAG_CORE2_HW, &boot_slot3_epoch)) {
+    if (z8_ai_rg_stock_starting() ||
+        !z8_ai_rg_acquire_reader(hub, Z8_AI_OWN_C2_M1, Z8_AI_RFLAG_CORE2_HW, &boot_slot3_epoch)) {
         st->last_err = Z8_M1_LERR_BUSY_SKIP;
         return;
     }
@@ -2119,13 +2169,16 @@ static void m1_run_diag_bootstrap(Z8M1U384ArmState *st, Z8Core2LoaderExtTelem *e
         return;
     }
 
-    if (!z8_ai_rg_epoch_fresh(hub, boot_slot3_epoch) ||
-        __atomic_load_n(&rg->m1_model_epoch, __ATOMIC_SEQ_CST) != boot_m1_epoch ||
-        z8_ai_rg_m1_is_quarantined(rg)) {
-        st->load_attempted = 0u;
+    if (!m1_begin_bundle(ext, hub, rg, boot_slot3_epoch, boot_m1_epoch, 1)) {
+        st->load_attempted = st->active;
         st->last_err = Z8_M1_LERR_BUSY_SKIP;
         z8_ai_rg_release_reader(hub, Z8_AI_OWN_C2_M1);
         return;
+    }
+    /* The worker lets go here and claims it again after the load; a stock Slot 31/32 keeps its own. */
+    if ((__atomic_load_n(&ext->reserved[Z8_C2_RES_HANDOFF_STATE], __ATOMIC_SEQ_CST) & Z8_M1_HO_OWNER_MASK) ==
+        Z8_M1_HO_ACTIVE_WORKER) {
+        m1_ho_release_active(ext);
     }
 
     uint8_t *dst = (uint8_t *)(uintptr_t)dst_va;
@@ -2138,7 +2191,8 @@ static void m1_run_diag_bootstrap(Z8M1U384ArmState *st, Z8Core2LoaderExtTelem *e
             m1_cache_op(dst, 64u, 0);
             m1_arm_disarm_or_restore(st, ext, Z8_M1_RREASON_COMMIT_ERR);
         } else {
-            st->stage_done = 1u;
+            st->stage_done     = 1u;
+            ext->restore_state = Z8_M1_RESTORE_IDLE;
         }
         st->load_err = cerr;
         st->last_err = cerr;
@@ -2151,10 +2205,12 @@ static void m1_run_diag_bootstrap(Z8M1U384ArmState *st, Z8Core2LoaderExtTelem *e
     st->consec_err           = 0u;
     st->load_err             = Z8_M1_LERR_OK;
     st->last_err             = Z8_M1_LERR_OK;
+    st->load_attempted       = 1u;
     st->active               = 1u;
     ext->active_model        = target_model;
     ext->active_bundle_magic = bm2;
     ext->active_bundle_ver   = bv2;
+    ext->restore_state       = Z8_M1_RESTORE_IDLE;
     m1_set_auto_hd_l0_tap((bm2 == Z8_M1_BUNDLE_MAGIC && bv2 == 5u) ? 1 : 0);
     m1_sync_summary_word(st, ext);
     z8_ai_rg_release_reader(hub, Z8_AI_OWN_C2_M1);
@@ -2170,6 +2226,11 @@ static int m1_dispatch_recovery_slot29(Z8M1U384ArmState *st, Z8Core2LoaderExtTel
     uint32_t reason = ext->last_restore_reason ? ext->last_restore_reason : Z8_M1_RREASON_ONESHOT_DONE;
 
     if (ext->restore_state != Z8_M1_RESTORE_COPY_DONE) {
+        uint32_t was;
+        if (!m1_begin_write(ext, 1, &was)) {
+            st->last_err = Z8_M1_LERR_BUSY_SKIP;
+            return 0;
+        }
         uint32_t rerr = m1_restore_rom_qdata_copy(st, ext, reason);
         if (rerr != Z8_M1_RERR_OK) {
             st->safe_bypass_ping = 1u;
@@ -2254,6 +2315,11 @@ static uint32_t m1_active_execute_recovery_slot29(Z8M1U384ArmState *st, Z8Core2L
 
     uint32_t reason = ext->last_restore_reason ? ext->last_restore_reason : Z8_M1_RREASON_MANUAL_DISARM;
     if (ext->restore_state != Z8_M1_RESTORE_COPY_DONE) {
+        uint32_t was;
+        if (!m1_begin_write(ext, 1, &was)) {
+            z8_ai_rg_release_reader(hub, Z8_AI_OWN_C2_M1);
+            return Z8_M1_LERR_BUSY_SKIP;
+        }
         uint32_t rerr = m1_restore_rom_qdata_copy(st, ext, reason);
         if (rerr != Z8_M1_RERR_OK) {
             st->safe_bypass_ping = 1u;
@@ -2377,6 +2443,54 @@ static void m1_write_out_param(uint64_t out_param_va, uint16_t det_cnt, const Z8
  * Public Core 2 Async Stock Submit / Complete / Sibling Mirror API
  * ============================================================================ */
 
+/* Turn the stock Slot 31/32 in rq into our Slot 36. Caller holds Z8_M1_HO_STOCK_ASYNC until it completes. */
+__attribute__((noinline))
+static void m1_send_slot36(Z8M1U384ArmState *st, Z8Core2LoaderExtTelem *ext, volatile Z8AiResGuardState *rg,
+                           volatile uint8_t *rq, int is_ping, uint32_t ping_tag, uint32_t img_dsp) {
+    uint32_t slot_id  = *(const volatile uint32_t *)(rq + 0x08u);
+    uint64_t orig_in  = *(const volatile uint64_t *)(rq + 0x10u);
+    uint64_t orig_out = *(const volatile uint64_t *)(rq + 0x18u);
+    uint32_t next_seq = st->seq + 1u;
+    if (next_seq == 0u) next_seq = 1u;
+
+    st->seq = next_seq;
+    uint32_t cur_m1_epoch = __atomic_load_n(&rg->m1_model_epoch, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&rg->m1_inflight_epoch, cur_m1_epoch, __ATOMIC_RELEASE);
+    __atomic_store_n(&rg->m1_inflight_seq, next_seq, __ATOMIC_SEQ_CST);
+
+    __atomic_store_n(&st->inflight_orig_slot, slot_id, __ATOMIC_RELEASE);
+    st->inflight_orig_in_param  = orig_in;
+    st->inflight_orig_out_param = orig_out;
+    st->inflight_req_va         = (uint64_t)(uintptr_t)rq;
+
+    Z8M1U384ModeBReq *mreq = &st->req;
+    memset(mreq, 0, sizeof(Z8M1U384ModeBReq));
+    mreq->magic              = Z8_M1_REQ_MAGIC;
+    mreq->version            = Z8_M1_ABI_VERSION;
+    mreq->seq                = next_seq;
+    mreq->flags              = Z8_M1_REQ_FLAG_CHECK_VTABLE |
+                               (is_ping ? Z8_M1_REQ_FLAG_PING
+                                        : (st->rt_inited ? 0u : Z8_M1_REQ_FLAG_INIT_RT));
+    mreq->in_img_dsp_va      = img_dsp;
+    mreq->bundle_dsp_va      = is_ping ? 0u : st->bundle_dsp_va;
+    mreq->bundle_bytes       = is_ping ? 0u : st->bundle_bytes;
+    mreq->runtime_obj_dsp_va = st->state_dsp_va + 0x300u;
+    mreq->reserved[0]        = is_ping ? 0u : ext->active_model;
+    mreq->reserved[1]        = ping_tag;
+
+    uint64_t now = m1_now_us();
+    if (st->slot36_submits == 0u) st->first_submit_us = now;
+    st->last_submit_us = now;
+    st->slot36_submits++;
+
+    m1_cache_op(&st->req, (uint32_t)(sizeof(Z8M1U384ModeBReq) + sizeof(Z8M1U384ModeBResp)), 1);
+
+    *(volatile uint32_t *)(rq + 0x08u) = Z8_M1_CORE2_SLOT_ID;
+    *(volatile uint64_t *)(rq + 0x10u) = (uint64_t)(st->state_dsp_va + 0x100u);
+    *(volatile uint64_t *)(rq + 0x18u) = (uint64_t)(st->state_dsp_va + 0x140u);
+    m1_sync_summary_word(st, ext);
+}
+
 void pb_m1_on_submit(void *req_ptr) {
     if (!req_ptr) return;
     volatile uint8_t *rq = (volatile uint8_t *)req_ptr;
@@ -2405,6 +2519,16 @@ void pb_m1_on_submit(void *req_ptr) {
     }
     if (ho_rc == 0) {
         st_raw->last_err = Z8_M1_LERR_BUSY_SKIP;
+        return;
+    }
+    /* The worker is writing over the QDATA that this job would read: answer it with no boxes. The lease is the
+     * worker's, and nothing here may restore or load. */
+    if (__atomic_load_n(&ext->restore_state, __ATOMIC_SEQ_CST) == Z8_M1_RESTORE_WRITING) {
+        if (st_raw->state_dsp_va != 0u && !z8_ai_rg_m1_is_quarantined(rg)) {
+            m1_send_slot36(st_raw, ext, rg, rq, 1, Z8_M1_PING_TAG_WRITING, 0u);
+        } else {
+            m1_ho_release_stock(ext);
+        }
         return;
     }
 
@@ -2488,7 +2612,7 @@ void pb_m1_on_submit(void *req_ptr) {
                     uint32_t bm_ep = __atomic_load_n(&rg->m1_model_epoch, __ATOMIC_SEQ_CST);
                     uint64_t img_va = m1_dram_ok(orig_in) ? *(const volatile uint64_t *)(uintptr_t)orig_in : 0u;
                     uint32_t serr = m1_commit_model_stage4(st, ext, hub, rg, want_model,
-                                                           img_va, sw_ep, bm_ep, 1);
+                                                           img_va, sw_ep, bm_ep, 1, 1);
                     z8_ai_rg_release_reader(hub, Z8_AI_OWN_C2_M1);
                     if (serr != Z8_M1_LERR_OK && serr != Z8_M1_LERR_BUSY_SKIP) {
                         st->last_err = serr;
@@ -2500,7 +2624,8 @@ void pb_m1_on_submit(void *req_ptr) {
     }
 
     /* Fast path: default-off, Stage 1/2/3 disarmed, or cleanly restored -> 100% stock Slot 31/32 */
-    if (!st->active && !st->safe_bypass_ping && !ext->restore_pending) {
+    if (!st->active && !st->safe_bypass_ping && !ext->restore_pending &&
+        !(st->qdata_clobbered && st->state_dsp_va != 0u)) {
         m1_ho_release_stock(ext);
         return;
     }
@@ -2547,7 +2672,7 @@ void pb_m1_on_submit(void *req_ptr) {
      * Slot 31/32 into a 0.21 ms cached PING serving fresh 30 Hz Animal/Vehicle boxes! */
     int is_ping = 0;
     int is_active_cache_ping = 0;
-    if (busy_ping_bypass || st->safe_bypass_ping || st->diag_stage_req == Z8_M1_STAGE_PING) {
+    if (busy_ping_bypass || !st->active || st->safe_bypass_ping || st->diag_stage_req == Z8_M1_STAGE_PING) {
         is_ping = 1;
     } else if (st->rt_inited &&
                ext->active_model == Z8_C2_MODEL_M1U384 &&
@@ -2597,47 +2722,12 @@ void pb_m1_on_submit(void *req_ptr) {
         }
     }
 
-    st->seq = next_seq;
-    uint32_t cur_m1_epoch = __atomic_load_n(&rg->m1_model_epoch, __ATOMIC_SEQ_CST);
-    __atomic_store_n(&rg->m1_inflight_epoch, cur_m1_epoch, __ATOMIC_RELEASE);
-    __atomic_store_n(&rg->m1_inflight_seq, next_seq, __ATOMIC_SEQ_CST);
-
-    __atomic_store_n(&st->inflight_orig_slot, slot_id, __ATOMIC_RELEASE);
-    st->inflight_orig_in_param  = orig_in;
-    st->inflight_orig_out_param = orig_out;
-    st->inflight_req_va         = (uint64_t)(uintptr_t)req_ptr;
-
-    Z8M1U384ModeBReq *mreq = &st->req;
-    memset(mreq, 0, sizeof(Z8M1U384ModeBReq));
-    mreq->magic              = Z8_M1_REQ_MAGIC;
-    mreq->version            = Z8_M1_ABI_VERSION;
-    mreq->seq                = next_seq;
-    mreq->flags              = Z8_M1_REQ_FLAG_CHECK_VTABLE |
-                               (is_ping ? Z8_M1_REQ_FLAG_PING
-                                        : (st->rt_inited ? 0u : Z8_M1_REQ_FLAG_INIT_RT));
-    mreq->in_img_dsp_va      = img_dsp;
-    mreq->bundle_dsp_va      = is_ping ? 0u : st->bundle_dsp_va;
-    mreq->bundle_bytes       = is_ping ? 0u : st->bundle_bytes;
-    mreq->runtime_obj_dsp_va = st->state_dsp_va + 0x300u;
-    mreq->reserved[0]        = is_ping ? 0u : ext->active_model;
-    mreq->reserved[1]        = is_active_cache_ping ? Z8_M1_PING_TAG_ACTIVE_CACHE : 0u;
-
     if (st->diag_stage_req == Z8_M1_STAGE_PING) {
         st->active     = 0u;
         st->stage_done = 1u;
     }
 
-    uint64_t now = m1_now_us();
-    if (st->slot36_submits == 0u) st->first_submit_us = now;
-    st->last_submit_us = now;
-    st->slot36_submits++;
-
-    m1_cache_op(&st->req, (uint32_t)(sizeof(Z8M1U384ModeBReq) + sizeof(Z8M1U384ModeBResp)), 1);
-
-    *(volatile uint32_t *)(rq + 0x08u) = Z8_M1_CORE2_SLOT_ID;
-    *(volatile uint64_t *)(rq + 0x10u) = (uint64_t)(st->state_dsp_va + 0x100u);
-    *(volatile uint64_t *)(rq + 0x18u) = (uint64_t)(st->state_dsp_va + 0x140u);
-    m1_sync_summary_word(st, ext);
+    m1_send_slot36(st, ext, rg, rq, is_ping, is_active_cache_ping ? Z8_M1_PING_TAG_ACTIVE_CACHE : 0u, img_dsp);
 }
 
 /* Core 2 is about to start (z8_xm6_c2_on_core2_start): the runtime of Slot 36 has to be initialised again too. */
@@ -2648,6 +2738,54 @@ void z8_m1_on_core2_start(void) {
         __atomic_load_n(&st->version, __ATOMIC_ACQUIRE) == Z8_M1_ARM_VERSION) {
         st->rt_inited = 0u;
     }
+}
+
+/* The stock is about to start its networks, and nothing runs on Core 2 (z8_xm6_c2_on_core2_start).
+ * Slot 29 reads their QDATA: over a bundle it fails and is asked for again with every picture.
+ * So the QDATA go back first, and the bundle is loaded anew after the answer. */
+void z8_m1_give_stock_data_back(void) {
+    Z8M1U384ArmState *st = m1_get_state_raw();
+    Z8Core2LoaderExtTelem *ext = m1_get_ext();
+    uint64_t pool_base = m1_get_dsp_pool();
+
+    if (!st || __atomic_load_n(&st->magic, __ATOMIC_ACQUIRE) != Z8_M1_ARM_MAGIC ||
+        __atomic_load_n(&st->version, __ATOMIC_ACQUIRE) != Z8_M1_ARM_VERSION ||
+        !st->qdata_clobbered || !m1_dram_ok(pool_base) ||
+        __atomic_load_n(&ext->restore_state, __ATOMIC_SEQ_CST) == Z8_M1_RESTORE_WRITING) {
+        return;
+    }
+    m1_set_auto_hd_l0_tap(0);
+    st->active            = 0u;
+    st->dual_fresh        = 0u;
+    st->mode_a_cached_veh = 0u;
+    for (int is_animal = 0; is_animal < 2; ++is_animal) {
+        uint32_t len = 0u, crc = 0u;
+        const uint8_t *rom = m1_get_rom_qdata(is_animal, &len, &crc);
+        uint8_t *dst = (uint8_t *)(uintptr_t)(pool_base + (is_animal ? Z8_C2_STOCK_ANI_OFF : Z8_C2_STOCK_VEH_OFF));
+        m1_scalar_copy(dst, rom, len);
+        m1_cache_op(dst, len, 0);
+    }
+    m1_clear_cdnn_inited(ext, pool_base);
+    st->qdata_clobbered     = 0u;
+    st->safe_bypass_ping    = 0u;
+    st->load_attempted      = 0u;
+    st->stage_done          = 0u;
+    ext->active_model       = Z8_C2_MODEL_NONE;
+    ext->pending_next_model = Z8_C2_MODEL_NONE;
+    ext->restore_pending    = 0u;
+    ext->restore_state      = Z8_M1_RESTORE_IDLE;
+    m1_sync_summary_word(st, ext);
+}
+
+/* What lies there now: the word of a start is no proof, as Slot 29 answers without a look at the QDATA
+ * while the networks are ready. A bundle and the stock QDATA are both written from the head on. */
+static int m1_stock_data_there(const Z8M1U384ArmState *st, const Z8Core2LoaderExtTelem *ext) {
+    uint64_t pool_base = m1_get_dsp_pool();
+    if (__atomic_load_n(&ext->restore_state, __ATOMIC_SEQ_CST) == Z8_M1_RESTORE_WRITING) return 0;
+    if (!st->qdata_clobbered) return 1;
+    if (!m1_dram_ok(pool_base)) return 0;
+    const volatile uint32_t *head = (const volatile uint32_t *)(uintptr_t)(pool_base + Z8_C2_STOCK_VEH_OFF);
+    return head[0] == 9u && head[1] == 0x4E364D58u;
 }
 
 uint32_t pb_m1_on_complete(uint32_t cb_code, void *req_ptr) {
@@ -2743,27 +2881,29 @@ uint32_t pb_m1_on_complete(uint32_t cb_code, void *req_ptr) {
 
         /* Case B: Genuine factory boot / Core 2 restart / sleep-wake Slot 29 */
         if (!dsp_st) {
-            m1_set_auto_hd_l0_tap(0);
             st->slot29_done       = 1u;
-            st->load_attempted    = 0u;
-            st->active            = 0u;
             st->rt_inited         = 0u;
-            st->dual_fresh        = 0u;
-            st->mode_a_cached_veh = 0u;
-            st->diag_stage_req    = 0u;
-            st->diag_flags        = 0u;
-            st->stage_reached     = 0u;
-            st->stage_done        = 0u;
-            st->qdata_clobbered   = 0u;
-            st->safe_bypass_ping  = 0u;
-            st->req_parse_flags   = 0u;
             __atomic_store_n(&st->inflight_orig_slot, 0u, __ATOMIC_RELEASE);
-            st->consec_err        = 0u;
-            ext->active_model     = Z8_C2_MODEL_NONE;
-            ext->restore_state    = Z8_M1_RESTORE_IDLE;
             ext->restore_inflight = 0u;
-            ext->restore_pending  = 0u;
-            ext->pending_next_model = Z8_C2_MODEL_NONE;
+            if (m1_stock_data_there(st, ext)) {
+                m1_set_auto_hd_l0_tap(0);
+                st->load_attempted    = 0u;
+                st->active            = 0u;
+                st->dual_fresh        = 0u;
+                st->mode_a_cached_veh = 0u;
+                st->diag_stage_req    = 0u;
+                st->diag_flags        = 0u;
+                st->stage_reached     = 0u;
+                st->stage_done        = 0u;
+                st->qdata_clobbered   = 0u;
+                st->safe_bypass_ping  = 0u;
+                st->req_parse_flags   = 0u;
+                st->consec_err        = 0u;
+                ext->active_model     = Z8_C2_MODEL_NONE;
+                ext->restore_state    = Z8_M1_RESTORE_IDLE;
+                ext->restore_pending  = 0u;
+                ext->pending_next_model = Z8_C2_MODEL_NONE;
+            }
             ext->standby_reset_cnt++;
             ext->reserved[Z8_C2_RES_ACTIVE_TICKS_OK] = 0u;
             m1_sync_summary_word(st, ext);
@@ -2797,6 +2937,14 @@ uint32_t pb_m1_on_complete(uint32_t cb_code, void *req_ptr) {
             z8_ai_rg_m1_clear_quarantine(hub, rg, 1);
             m1_ho_release_stock(ext);
         }
+        return Z8_M1_CORE2_SLOT_ID;
+    }
+
+    if (st->req.reserved[1] == Z8_M1_PING_TAG_WRITING) {
+        __atomic_store_n(&st->inflight_orig_slot, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&rg->m1_inflight_seq, 0u, __ATOMIC_SEQ_CST);
+        m1_write_out_param(orig_out, 0u, (const Z8Elf2OutBox *)0);
+        m1_ho_release_stock(ext);
         return Z8_M1_CORE2_SLOT_ID;
     }
 
@@ -3107,6 +3255,11 @@ int z8_m1_u384_active_tick(uint32_t *out_sleep_ms) {
     /* Lazy bootstrap if armed by .REQ or native menu and stock Slot 31/32 hasn't fired yet */
     if (!st->load_attempted && !ext->restore_pending && !ext->restore_inflight && !st->safe_bypass_ping) {
         m1_run_diag_bootstrap(st, ext, 0u, 0u);
+        m1_ho_release_active(ext);
+        if (!m1_ho_claim_active(ext)) {
+            if (out_sleep_ms) *out_sleep_ms = 1u;
+            return 0;
+        }
     }
 
     /* Subject-mode exit check (catches Auto->People/Birds/Off even with 0 stock Slot 31/32!) */
@@ -3148,7 +3301,8 @@ int z8_m1_u384_active_tick(uint32_t *out_sleep_ms) {
     }
 
     uint32_t submit_slot3_epoch = 0u;
-    if (!z8_ai_rg_acquire_reader(hub, Z8_AI_OWN_C2_M1, Z8_AI_RFLAG_CORE2_HW, &submit_slot3_epoch)) {
+    if (z8_ai_rg_stock_starting() ||
+        !z8_ai_rg_acquire_reader(hub, Z8_AI_OWN_C2_M1, Z8_AI_RFLAG_CORE2_HW, &submit_slot3_epoch)) {
         st->last_err = Z8_M1_LERR_BUSY_SKIP;
         m1_ho_release_active(ext);
         return 0;
@@ -3363,6 +3517,11 @@ uint32_t pb_c2_restore_qdata_now(uint32_t reason) {
     if (!z8_ai_rg_acquire_reader(hub, Z8_AI_OWN_C2_M1, Z8_AI_RFLAG_CORE2_HW, &ep)) {
         return Z8_M1_LERR_BUSY_SKIP;
     }
+    uint32_t was;
+    if (!m1_begin_write(ext, 0, &was)) {
+        z8_ai_rg_release_reader(hub, Z8_AI_OWN_C2_M1);
+        return Z8_M1_LERR_BUSY_SKIP;
+    }
     st->active     = 0u;
     st->rt_inited  = 0u;
     st->dual_fresh = 0u;
@@ -3411,7 +3570,7 @@ uint32_t pb_c2_prepare_model(uint32_t target_model, uint32_t subj_mode, uint64_t
     Z8M1U384ArmState *st = m1_get_state();
     if (!st) return Z8_M1_LERR_SAFE_FLAG;
     Z8Core2LoaderExtTelem *ext = m1_get_ext();
-    if (!st->slot29_done) return Z8_M1_LERR_BUSY_SKIP;
+    if (!st->slot29_done || z8_ai_rg_stock_starting()) return Z8_M1_LERR_BUSY_SKIP;
     if (m1_check_safe_flag_file()) {
         st->safe_skips++;
         st->last_err = Z8_M1_LERR_SAFE_FLAG;
@@ -3447,7 +3606,7 @@ uint32_t pb_c2_prepare_model(uint32_t target_model, uint32_t subj_mode, uint64_t
     st->diag_stage_req = Z8_M1_STAGE_INFER;
     st->diag_flags    |= Z8_M1_DFLAG_CONTINUOUS;
     st->load_attempted = 1u;
-    uint32_t err = m1_commit_model_stage4(st, ext, hub, rg, target_model, img_arm_va, ep, bm_ep, is_switch);
+    uint32_t err = m1_commit_model_stage4(st, ext, hub, rg, target_model, img_arm_va, ep, bm_ep, is_switch, 0);
     z8_ai_rg_release_reader(hub, Z8_AI_OWN_C2_M1);
     if (err != Z8_M1_LERR_OK && err != Z8_M1_LERR_BUSY_SKIP && st->qdata_clobbered) {
         m1_arm_disarm_or_restore(st, ext, Z8_M1_RREASON_MODEL_SWITCH);

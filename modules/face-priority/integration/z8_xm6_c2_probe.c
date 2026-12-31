@@ -28,6 +28,8 @@
 #include "z8_ai_res_guard.h"
 #include "z8_xm6_c2_probe.h"
 
+void z8_m1_give_stock_data_back(void);     /* z8_m1_u384_arm64.c */
+
 #if (defined(__aarch64__) && !defined(Z8_FACEPRIO_HOST_TEST)) || defined(Z8_XM6_C2_HOST_TEST)
 #define C2P_IMPL_ENABLED 1
 #else
@@ -1499,12 +1501,23 @@ static int c2p_has_active_c2_tx(volatile Z8AiResGuardState *rg, const Z8Xm6C2Asy
 }
 
 C2P_FV_SEC
+int z8_xm6_c2_mailbox_idle(void) {
+#if C2P_IMPL_ENABLED
+    return c2p_core2_mailbox_idle();
+#else
+    return 0;
+#endif
+}
+
+C2P_FV_SEC
 void z8_xm6_c2_on_core2_start(void) {
 #if C2P_IMPL_ENABLED
     volatile Z8AiResGuardState *rg = z8_ai_rg_state();
     volatile Z8AiHubState *hub = c2p_hub();
     Z8Xm6C2AsyncSlot *slot = (hub && __atomic_load_n(&hub->magic, __ATOMIC_ACQUIRE) == Z8_AI_HUB_MAGIC)
                            ? c2p_slot_cached() : (Z8Xm6C2AsyncSlot *)0;
+
+    z8_ai_rg_stock_start_begin();
 
     /* 1. Publish atomic Core 2 cold-start epoch bump FIRST (zero LL/SC, SeqCst) so any
      *    in-flight CPU1 Slot 35 / Slot 36 waiter immediately detects the reset and aborts
@@ -1551,6 +1564,11 @@ void z8_xm6_c2_on_core2_start(void) {
         if (hub && __atomic_load_n(&hub->magic, __ATOMIC_ACQUIRE) == Z8_AI_HUB_MAGIC) {
             z8_ai_rg_on_core2_slot29_reset(hub);
         }
+#if C2P_BAREMETAL
+        /* 3. Slot 29 reads the stock networks, and a bundle may lie over them. A job still on Core 2 cannot be
+         *    waited for, as its answer is read by this very task: then they go back before the next try. */
+        if (c2p_core2_mailbox_idle()) z8_m1_give_stock_data_back();
+#endif
     }
     z8_ai_rg_c2_unlock(rg, Z8_AI_C2_PART_M1);
 #endif
@@ -1632,7 +1650,8 @@ int z8_xm6_c2_dispatch_neupro_registry(
         return -4;
     }
     uint32_t start_epoch = 0u;
-    if (!z8_ai_rg_acquire_reader(hub, Z8_AI_OWN_C2_DISPATCH,
+    if (z8_ai_rg_stock_starting() ||
+        !z8_ai_rg_acquire_reader(hub, Z8_AI_OWN_C2_DISPATCH,
                                  Z8_AI_RFLAG_SLOT3 | Z8_AI_RFLAG_CORE2_HW,
                                  &start_epoch)) {
         z8_ai_rg_c2_unlock(rg, Z8_AI_C2_PART_DISPATCH);
@@ -1801,7 +1820,8 @@ static int c2p_submit_custom_slot_sync(
 
     if (!z8_ai_rg_c2_trylock(rg, Z8_AI_C2_PART_DISPATCH)) return -4;
     uint32_t start_epoch = 0u;
-    if (!z8_ai_rg_acquire_reader(hub, Z8_AI_OWN_C2_DISPATCH, Z8_AI_RFLAG_CORE2_HW, &start_epoch)) {
+    if (z8_ai_rg_stock_starting() ||
+        !z8_ai_rg_acquire_reader(hub, Z8_AI_OWN_C2_DISPATCH, Z8_AI_RFLAG_CORE2_HW, &start_epoch)) {
         z8_ai_rg_c2_unlock(rg, Z8_AI_C2_PART_DISPATCH);
         return slot_id == 29u ? Z8_AI_C2_SLOT29_DEFERRED : -4;
     }

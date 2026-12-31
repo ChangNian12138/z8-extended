@@ -198,6 +198,7 @@ int z8_xm6_c2_get_arena_dsp_va(void **out_arena_va, uint32_t *out_arena_dsp_va);
 
 /* Right before each Slot 29 request of the stock firmware: Core 2 starts anew. */
 void z8_xm6_c2_on_core2_start(void);
+int z8_xm6_c2_mailbox_idle(void);
 
 /* After a request that failed and has ended: the next one initialises the device again. */
 void z8_xm6_c2_begin_anew(void);

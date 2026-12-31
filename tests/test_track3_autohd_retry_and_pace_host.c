@@ -1268,6 +1268,53 @@ static void test_slot29_deferred_restore(void) {
     puts("[PASS] Slot 29 deferred recovery and hard failures");
 }
 
+static void answer_stock_start(sim_env_t *e) {
+    uint8_t rq[64];
+    memset(rq, 0, sizeof(rq));
+    wr_u32_le(rq + 0x08u, 29u);
+    assert(pb_m1_on_complete(0u, rq) == 29u);
+}
+
+/* The stock asks for Slot 29 at the first picture of every mode, also while a bundle lies over its QDATA. */
+static void test_stock_start_over_bundle(void) {
+    sim_env_t env;
+    uint32_t sl = 0u, us = 0u, dsp = 0u;
+    sim_env_init(&env);
+
+    /* The stock QDATA are back before Slot 29 runs, and the bundle returns by itself after the answer. */
+    rearm_m1u480(&env);
+    z8_m1_give_stock_data_back();
+    assert(!env.m1_st.active && !env.m1_st.qdata_clobbered && env.c2_ext.active_model == Z8_C2_MODEL_NONE);
+    sim_execute_slot29(&env, (uint64_t)(uintptr_t)(env.dsp_pool + SIM_S29_PARAM_OFF), &us, &dsp);
+    assert(env.slot29_saw_ginit_zero && env.slot29_pre_regs_ok);
+    assert(env.slot29_pre_veh_crc == Z8_C2_STOCK_VEH_CRC32 && env.slot29_pre_ani_crc == Z8_C2_STOCK_ANI_CRC32);
+    answer_stock_start(&env);
+    assert(z8_m1_u384_active_tick(&sl) == 1);
+    assert_clobbered_active(&env);
+
+    /* An answer is no proof that the stock QDATA are there: the bundle stays known and can be given back. */
+    answer_stock_start(&env);
+    assert_clobbered_active(&env);
+    assert(pb_c2_restore_slot29_sync(Z8_M1_RREASON_MANUAL_DISARM, &dsp) == Z8_M1_RERR_OK);
+    assert_scheme_a_100pct_restored(&env, "bundle kept through a start");
+
+    /* A bundle that is being written is left to its writer. */
+    rearm_m1u480(&env);
+    env.c2_ext.restore_state = Z8_M1_RESTORE_WRITING;
+    z8_m1_give_stock_data_back();
+    answer_stock_start(&env);
+    __atomic_store_n(&env.subj_mode, Z8_C2_SUBJ_PEOPLE, __ATOMIC_RELEASE);
+    memset(&env.m1_st.req, 0, sizeof(env.m1_st.req));
+    assert(sim_run_stock_slot_cycle(&env, 31u) == Z8_M1_CORE2_SLOT_ID);
+    assert(env.m1_st.req.reserved[1] == Z8_M1_PING_TAG_WRITING && !env.m1_st.req.bundle_dsp_va);
+    assert(!env.m1_st.inflight_orig_slot && !(env.c2_ext.reserved[Z8_C2_RES_HANDOFF_STATE] & Z8_M1_HO_OWNER_MASK));
+    assert(pb_c2_restore_qdata_now(Z8_M1_RREASON_MANUAL_DISARM) == Z8_M1_LERR_BUSY_SKIP);
+    assert(env.c2_ext.restore_state == Z8_M1_RESTORE_WRITING && !env.c2_ext.restore_pending);
+    assert_clobbered_active(&env);
+    sim_env_destroy(&env);
+    puts("[PASS] Stock start of Slot 29 over a bundle");
+}
+
 static void run_test_c_lossless_scheme_a(track3_metrics_t *m) {
     sim_env_t env;
     sim_env_init(&env);
@@ -1399,6 +1446,7 @@ int main(int argc, char **argv) {
     run_test_b_5000_concurrent_stress(&m);
     run_test_c_lossless_scheme_a(&m);
     test_slot29_deferred_restore();
+    test_stock_start_over_bundle();
 
     if (json_out) {
         FILE *fp = fopen(json_out, "w");
