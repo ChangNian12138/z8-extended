@@ -1518,7 +1518,7 @@ uint32_t sq_on_ui_pose_update_block(void) {
  * Using a floor comparison also protects lowered NFP H.265 bitrate tiers.
  * Keep the stock clock, reorder plan, and all other pools unchanged. */
 uint32_t sq_pb_ring_bytes(const uint32_t plan[4], uint32_t stock_bytes) {
-    if (stock_bytes == 0u || z8_nf_ctrl()->safe_bypass)
+    if (stock_bytes == 0u || z8_nf_is_safe_bypass())
         return stock_bytes;
     if (plan[2] != 2u || plan[3] < 4u || plan[3] > 6u)
         return stock_bytes;
@@ -1542,7 +1542,7 @@ int32_t sq_pb_prores_1080p_fps(uint32_t fps_id) {
     static const uint8_t k_fps_map[7] = { 0u, 1u, 2u, 3u, 4u, 6u, 5u };
     if (fps_id >= 7u)
         return -1;
-    if (z8_nf_ctrl()->safe_bypass && ((0x63u >> fps_id) & 1u) == 0u)
+    if (z8_nf_is_safe_bypass() && ((0x63u >> fps_id) & 1u) == 0u)
         return -1;
     return (int32_t)k_fps_map[fps_id];
 }
