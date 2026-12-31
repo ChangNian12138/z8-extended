@@ -76,7 +76,6 @@ SCALAR_UNITS=(
   "17:photo/photo_hooks.c"
   "18:photo/photo_hooks.S"
   "20:xm6/z8_xm6_bridge.c"
-  "21:photo/z8_play_diag.c"
 )
 
 NEON_UNITS=(

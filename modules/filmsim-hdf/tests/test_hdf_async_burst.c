@@ -38,8 +38,6 @@
 #include "z8_hdf_async.h"
 #include "z8_photo_source.h"
 #include "z8_filmsim_pipeline.h"
-#include "z8_photo_perf_telem.h"
-#include "z8_xgp_probe.h"
 #include "z8_xm6_bridge.h"
 #include "v71r7_lut_abi.h"
 
@@ -1169,15 +1167,15 @@ static int run_stock_shot_ex(TestEnv *e, uint32_t shot_id, const Z8FilmSimConfig
         uint32_t g_nef = atomic_fetch_add(&e->ticket_gen, 1u) + 1u;
         uint32_t g_jpg = atomic_fetch_add(&e->ticket_gen, 1u) + 1u;
         /* Notify .NEF (must be ignored) + .JPG (must bind) */
-        z8_hdf_async_notify_dcf_closed(e->eng, nef_z8, 256u, ep, g_nef);
-        z8_hdf_async_notify_dcf_closed(e->eng, jpg_z8, (uint64_t)fsz, ep, g_jpg);
+        z8_hdf_async_notify_dcf_closed(e->eng, nef_z8, 256u, ep, g_nef, 0u);
+        z8_hdf_async_notify_dcf_closed(e->eng, jpg_z8, (uint64_t)fsz, ep, g_jpg, 0u);
         if (dual_card_backup) {
             /* Simulate Dual-Card Backup Slot B identical relative path (must NOT double-count!) */
             char jpg_b[Z8_HDF_PATH_MAX];
             memcpy(jpg_b, jpg_z8, sizeof(jpg_b));
             jpg_b[0] = 'B';
             uint32_t g_b = atomic_fetch_add(&e->ticket_gen, 1u) + 1u;
-            z8_hdf_async_notify_dcf_closed(e->eng, jpg_b, (uint64_t)fsz, ep, g_b);
+            z8_hdf_async_notify_dcf_closed(e->eng, jpg_b, (uint64_t)fsz, ep, g_b, 0u);
         }
     }
     return enq;
@@ -1728,7 +1726,7 @@ static void run_3mpf_shot_and_check(TestEnv *e, uint32_t shot_id, const Z8FilmSi
     size_t fsz = write_stock_z8_3mpf_jpg(e, shot_id, s.orig_y_mean, jpg_z8, nef_z8);
     uint32_t ep = atomic_load(&e->card_epoch);
     uint32_t g_jpg = atomic_fetch_add(&e->ticket_gen, 1u) + 1u;
-    z8_hdf_async_notify_dcf_closed(e->eng, jpg_z8, (uint64_t)fsz, ep, g_jpg);
+    z8_hdf_async_notify_dcf_closed(e->eng, jpg_z8, (uint64_t)fsz, ep, g_jpg, 0u);
 
     wait_until_idle(e, 3000u);
 
@@ -1864,9 +1862,9 @@ static void test_identity_retry_and_raw_jpg_ticket_gap(void)
     size_t sz1 = write_stock_nikon_pair(&e, 1u, 111u, j1, n1);
     size_t sz2 = write_stock_nikon_pair(&e, 2u, s2.orig_y_mean, j2, n2);
     size_t sz3 = write_stock_nikon_pair(&e, 3u, s3.orig_y_mean, j3, n3);
-    z8_hdf_async_notify_dcf_closed(&eng, j1, (uint64_t)sz1, ep, 10u);
-    z8_hdf_async_notify_dcf_closed(&eng, j2, (uint64_t)sz2, ep, 12u);
-    z8_hdf_async_notify_dcf_closed(&eng, j3, (uint64_t)sz3, ep, 13u);
+    z8_hdf_async_notify_dcf_closed(&eng, j1, (uint64_t)sz1, ep, 10u, 0u);
+    z8_hdf_async_notify_dcf_closed(&eng, j2, (uint64_t)sz2, ep, 12u, 0u);
+    z8_hdf_async_notify_dcf_closed(&eng, j3, (uint64_t)sz3, ep, 13u, 0u);
 
     /* Drive worker synchronously until idle */
     for (int step = 0; step < 32 && z8_hdf_async_is_busy(&eng); ++step) {
@@ -2002,7 +2000,7 @@ static void test_hda_auto_review_priority_and_pin_race(void)
         char jz[Z8_HDF_PATH_MAX], nz[Z8_HDF_PATH_MAX];
         size_t fsz = write_stock_nikon_pair(&e, sid, arr[sid - 1u]->orig_y_mean, jz, nz);
         uint32_t g = atomic_fetch_add(&e.ticket_gen, 1u) + 1u;
-        z8_hdf_async_notify_dcf_closed(&eng, jz, (uint64_t)fsz, ep, g);
+        z8_hdf_async_notify_dcf_closed(&eng, jz, (uint64_t)fsz, ep, g, 0u);
     }
     for (int step = 0; step < 24; ++step) {
         if (!z8_hdf_async_worker_step(&eng)) break;
@@ -2206,7 +2204,7 @@ static void test_overflow_burst_flag_queue_and_pairq_barrier(void)
         destroy_mock_stock_shot(&e, &s);
 
         uint32_t g = atomic_fetch_add(&e.ticket_gen, 1u) + 1u;
-        z8_hdf_async_notify_dcf_closed(&eng, jz, (uint64_t)fsz, ep, g);
+        z8_hdf_async_notify_dcf_closed(&eng, jz, (uint64_t)fsz, ep, g, 0u);
 
         if (sid == 6u) {
             /* Mid-burst Playback press + release: deferred jobs MUST pause & resume cleanly! */
@@ -2314,7 +2312,7 @@ static void test_prefer_deferred_bypasses_slot_copy(void)
     size_t fsz = write_stock_nikon_pair_ex(&e, 1u, s.orig_y_mean, jpg_z8, nef_z8, 1);
     destroy_mock_stock_shot(&e, &s);
     z8_hdf_async_notify_dcf_closed(&eng, jpg_z8, (uint64_t)fsz,
-                                   atomic_load(&e.card_epoch), 1u);
+                                   atomic_load(&e.card_epoch), 1u, 0u);
     for (int step = 0; step < 32 && z8_hdf_async_is_busy(&eng); ++step) {
         (void)z8_hdf_async_worker_step(&eng);
     }
@@ -2385,7 +2383,7 @@ static void test_c20_fast_prefer_deferred_burst20(void)
         char jpg_z8[Z8_HDF_PATH_MAX], nef_z8[Z8_HDF_PATH_MAX];
         size_t fsz = write_stock_nikon_pair_ex(&e, i + 1u, ymean[i], jpg_z8, nef_z8, 1);
         uint32_t g = atomic_fetch_add(&e.ticket_gen, 1u) + 1u;
-        z8_hdf_async_notify_dcf_closed(&eng, jpg_z8, (uint64_t)fsz, ep, g);
+        z8_hdf_async_notify_dcf_closed(&eng, jpg_z8, (uint64_t)fsz, ep, g, 0u);
     }
     for (uint32_t i = 0u; i < C20_N; ++i) {
         destroy_mock_stock_shot(&e, &shots[i]);
@@ -2458,7 +2456,7 @@ static void test_deferred_late_source_meta_refresh(void)
     destroy_mock_stock_shot(&e, &s);
     uint32_t g = atomic_fetch_add(&e.ticket_gen, 1u) + 1u;
     z8_hdf_async_notify_dcf_closed(&eng, jpg_z8, (uint64_t)fsz,
-                                   atomic_load(&e.card_epoch), g);
+                                   atomic_load(&e.card_epoch), g, 0u);
     for (int step = 0; step < 32 && z8_hdf_async_is_busy(&eng); ++step) {
         (void)z8_hdf_async_worker_step(&eng);
     }
@@ -2611,12 +2609,10 @@ static void test_private_review_output(void)
     for (uint32_t j = 0; j < Z8_REVIEW_IMAGE_BYTES; ++j) assert(e.stock_cur_cpu[j] == 0x71u);
     /* Re-entering Auto Review with the exact same graded pixels must not apply
      * LUT/HDF/Grain a second time. */
-    z8_fpt_set(&z8_photo_perf_telem()->review_last_flags, 0u);
     uint32_t once_calls = atomic_load(&e.rev_fast_calls);
     assert(z8_hdf_async_review_post_grade(&eng, id, &cfg, 1, 1));
     assert(atomic_load(&e.rev_fast_calls) == once_calls);
     assert(eng.review_dup_skips == 1u);
-    assert(z8_photo_perf_telem()->review_last_flags & Z8_FPT_RV_FLAG_POST_DUP);
     for (uint32_t j = 0; j < Z8_REVIEW_IMAGE_BYTES; ++j) assert(e.stock_cur_cpu[j] == 0x71u);
     /* RAW+JPEG may also carry a preview resource; fallback allocation works
      * even when no older photo slot is available to pin. */
@@ -2815,18 +2811,13 @@ static void test_p1_spacer_retry_non_straddle_and_pb_abort(void)
     TestEnv e;
     Z8HdfAsyncEngine eng;
     init_env(&e, &eng);
-    volatile Z8PhotoPerfTelem *fpt = z8_photo_perf_telem();
-    uint32_t prev_spacer = fpt->hda_spacer_retries;
-    uint32_t prev_non_straddle = fpt->hda_non_straddle_picks;
-    uint32_t prev_pb_aborts = fpt->hda_pb_match_aborts;
     Z8FilmSimConfig cfg = make_hdf_cfg();
 
     /* 10a. First allocation straddles 0x8A0000000 -> spacer-retry MUST obtain non-straddling DMA,
      *      release the straddling block cleanly (0 leak), preserve playback_reserve_bytes,
-     *      and increment FPT1 hda_spacer_retries! */
+     *      and continue the shot normally. */
     atomic_store(&e.force_straddle_once, 1);
     assert(run_stock_shot(&e, 201u, &cfg, 0, 0, NULL) == 1);
-    assert(fpt->hda_spacer_retries == prev_spacer + 1u);
     assert(eng.slots[0].blk.dma == TEST_DMA_BASE + UINT64_C(0x200000));
     /* Drain Shot 201 while testing Playback-responsive abort inside hda_match_stock()! */
     atomic_store(&e.pb_on_read_once, 1);
@@ -2834,7 +2825,6 @@ static void test_p1_spacer_retry_non_straddle_and_pb_abort(void)
     assert(stepped == 1);
     /* Next step attempts commit -> h_read triggers playback_view=1 mid-match_stock -> early abort! */
     (void)z8_hdf_async_worker_step(&eng);
-    assert(fpt->hda_pb_match_aborts >= prev_pb_aborts + 1u);
     /* Shot 201 must STILL be pending (NOT lost or corrupted!), and commits cleanly once Playback ends! */
     JpgVerify v_mid = verify_nikon_pair(&e, 201u);
     assert(v_mid.valid && v_mid.has_hdf == 0);
@@ -2852,8 +2842,8 @@ static void test_p1_spacer_retry_non_straddle_and_pb_abort(void)
     assert(host_alloc_slab(&e, TEST_SLOT_SZ, TEST_PB_RES, &eng.slots[1].blk) == 1);
     eng.slots[1].state = Z8_HDA_SLOT_FREE;
     assert(run_stock_shot(&e, 202u, &cfg, 0, 0, NULL) == 1);
-    assert(fpt->hda_non_straddle_picks >= prev_non_straddle + 1u);
-    assert(fpt->hda_last_slot_idx == 1u);
+    assert(eng.slots[1].state == Z8_HDA_SLOT_QUEUED);
+    assert(eng.slots[0].state == Z8_HDA_SLOT_FREE);
     /* Restore Slot 0 mock DMA so cleanup/suspend finds its original handle cleanly */
     eng.slots[0].blk.dma = ((MockSlab *)eng.slots[0].blk.handle)->dma_base;
 
@@ -2862,10 +2852,7 @@ static void test_p1_spacer_retry_non_straddle_and_pb_abort(void)
     assert(v202.valid && v202.has_hdf == 1);
     assert(z8_hdf_async_hard_suspend(&eng, 1000u) == 0u);
     assert(e.c24_used == 0u && e.c24_allocs == e.c24_frees);
-    printf("[PASS] V71.8 P1 Spacer-Retry (%u) + Non-Straddle Pick (%u) + Playback Match Abort (%u)\n",
-           fpt->hda_spacer_retries - prev_spacer,
-           fpt->hda_non_straddle_picks - prev_non_straddle,
-           fpt->hda_pb_match_aborts - prev_pb_aborts);
+    puts("[PASS] V71.8 P1 Spacer-Retry + Non-Straddle Pick + Playback Match Abort");
     cleanup_env(&e);
 }
 
@@ -3051,18 +3038,6 @@ int main(void)
     test_p1_spacer_retry_non_straddle_and_pb_abort();
     test_xm6_dirty_fallback_never_reapplies();
     test_smp_quarantine_holds_hda_work_slab();
-    {
-        volatile Z8XgpProbe *xp = z8_xgp_probe_telem();
-        assert(xp->magic == Z8_XGP_PROBE_MAGIC);
-        assert(xp->version == Z8_XGP_PROBE_VERSION);
-        assert(xp->struct_bytes == (uint32_t)sizeof(Z8XgpProbe));
-        assert(xp->hda_seq != 0u || xp->hda_grade_us != 0u);
-        printf("  PASS: XGP1 HDA snapshot seq=%u flags=0x%x hdf=%u grain=%u grade=%u commit=%u hook=%u\n",
-               (unsigned)xp->hda_seq, (unsigned)xp->hda_flags,
-               (unsigned)xp->hda_hdf_us, (unsigned)xp->hda_grain_us,
-               (unsigned)xp->hda_grade_us, (unsigned)xp->hda_commit_us,
-               (unsigned)xp->hda_max_hook_us);
-    }
     printf("ALL ASYNC HDF BURST 10/20/50 + ISOLATION + 3-MPF + REVIEW + FLAG QUEUE + P1 TESTS PASSED!\n");
     return 0;
 }

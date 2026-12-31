@@ -115,17 +115,6 @@
       "banks": [],
       "summary": "Pipeline A (H.265/H.264/Proxy) & Pipeline B (ProRes 422 HQ / ProRes RAW HQ / N-RAW) S&Q with dual VPS+SPS VUI & NCTG Tag 0x0016 rewrite, Video Menu Row 45 (Page 0x551), g2 Row 94, and g1 Video i-Menu Row 39 (linked inside core ext_menu bank)."
     },
-    "usb-diag": {
-      "name": "Optional Read-Only USB PTP Diagnostics & Host Probe (Default OFF)",
-      "path": "modules/usb-diag",
-      "license": "GPL-3.0-only",
-      "optional": true,
-      "default_enabled": false,
-      "stub_source": "modules/usb-diag/stub/usb_diag_stub.c",
-      "depends": ["core"],
-      "banks": [],
-      "summary": "Optional strictly read-only EL1 USB PTP diagnostic hooks (0x95E0..0x95E3; hard-rejects memory write/card write/MMIO/shell) and cross-platform host probe z8_nf_probe.py. Disabled by default (zero USB ROM hooks); opt in via --enable usb-diag."
-    },
     "ai-af": {
       "name": "AI AF Policy v2, Hook B1, CVT1 Thresholds, BirdNP v2, FaceNP v3 & M1 U384",
       "path": "modules/ai-af",
@@ -196,11 +185,11 @@
   },
   "profiles": {
     "full": {
-      "description": "All native z8-extended photography modules (Live Photo + FilmSim/HDF + 3D LUT + C64 + Portrait + Native S&Q + AI AF Policy/B1/CVT1/BirdNP/FaceNP + VIP Face Priority Re-ID; zero USB diagnostic hooks by default — opt in via --enable usb-diag)",
+      "description": "All native z8-extended photography modules (Live Photo + FilmSim/HDF + 3D LUT + C64 + Portrait + Native S&Q + AI AF Policy/B1/CVT1/BirdNP/FaceNP + VIP Face Priority Re-ID; no USB diagnostic hooks)",
       "modules": ["live-photo", "filmsim-hdf", "lut-3d", "c64-slots", "portrait-video", "sq-video", "ai-af", "face-priority"]
     },
     "core-no-lut": {
-      "description": "High-framerate 60 fps profile without 3D LUT (keeps Live Photo + FilmSim/3-Style HDF + Zf Grain + C64 + Portrait + Native S&Q + AI AF + VIP Face Priority; links zero-overhead LUT & USB diag stubs and frees 128 KiB ROM)",
+      "description": "High-framerate 60 fps profile without 3D LUT (keeps Live Photo + FilmSim/3-Style HDF + Zf Grain + C64 + Portrait + Native S&Q + AI AF + VIP Face Priority; links the zero-overhead LUT stub and frees 128 KiB ROM)",
       "modules": ["live-photo", "filmsim-hdf", "c64-slots", "portrait-video", "sq-video", "ai-af", "face-priority"]
     }
   }

@@ -392,9 +392,3 @@ int v71r7_lut_ipc_service_call(uint32_t op, const void *req, uint32_t req_bytes,
     if (resp_bytes) *resp_bytes = 0u;
     return -1;
 }
-
-uint32_t v71r7_lut_page_publish(uint32_t shot_seq)
-{
-    (void)shot_seq;
-    return 0u;
-}

@@ -28,8 +28,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "z8_photo_perf_telem.h"
-#include "z8_xgp_probe.h"
 
 /* Include filmsim_runtime.c directly under FILMSIM_HOST_TEST so we exercise the exact
  * production runtime context, service calls, and Live Mode 2 worker step with zero edits
@@ -1959,12 +1957,11 @@ static void test_group_d_still_hdf_grain_0diff(const uint8_t *zf_raw,
 
         struct z8_native_filmsim_photo ph_x, ph_a;
         run_nfsp_shot(&ph_x, &psim_x, &cfg_xm6, (uint32_t)(100U + ci));
+        assert((ph_x.last_stages_applied & Z8_FS_STAGE_GRAIN) != 0U);
         if (cases[ci].hdf != Z8_HDF_OFF) {
-            assert(z8_photo_perf_telem()->nfsp_last_hdf_us > 0U);
-            assert(z8_photo_perf_telem()->nfsp_last_grain_us > 0U);
+            assert((ph_x.last_stages_applied & Z8_FS_STAGE_HDF) != 0U);
         } else {
-            assert(z8_photo_perf_telem()->nfsp_last_hdf_us == 0U);
-            assert(z8_photo_perf_telem()->nfsp_last_grain_us > 0U);
+            assert((ph_x.last_stages_applied & Z8_FS_STAGE_HDF) == 0U);
         }
         /* Full-frame XM6 MUST skip copy_rows (0 map_source_calls) and skip CPU D-Cache clean (0 clean_calls)! */
         assert(psim_x.map_source_calls == 0U);
@@ -2284,13 +2281,11 @@ static void test_group_e_live_mode2_hdf_0diff(void)
 
         /* V71.8 WYSIWYG burst arbitration:
          *   - is_preview (z8_xm6_preview_hdf_nv12) during still_in_flight==1 -> 0 ms fast-skip
-         *     (0 sleeps, 0 submits, 0 waiters, bumps FPT1 wysiwyg_burst_skips) so Still never stalls!
+         *     (0 sleeps, 0 submits, 0 waiters) so Still never stalls!
          *   - Live Photo (z8_xm6_live_hdf_nv12, is_preview==0) during still_in_flight==1 ->
          *     waits up to Z8_XM6_LIVE_WAIT_MS (26 ms), succeeds on mid-wait Still yield at 19 ms,
          *     and falls back cleanly after 26 ms with 0 waiter leak if held!
          *   - Busy Core 0 WITH still_in_flight==0 -> preview waits up to Z8_XM6_PREVIEW_WAIT_MS (16 ms). */
-        volatile Z8PhotoPerfTelem *fpt = z8_photo_perf_telem();
-        uint32_t prev_skips = fpt->wysiwyg_burst_skips;
         __atomic_store_n(&rt->xm6.xm6_busy, 0U, __ATOMIC_RELEASE);
         __atomic_store_n(&rt->xm6.still_in_flight, 1U, __ATOMIC_RELEASE);
         uint32_t prev_sleeps = env.sleep_calls;
@@ -2299,7 +2294,6 @@ static void test_group_e_live_mode2_hdf_0diff(void)
                                        xm6_y, xm6_c, y_alias, c_alias,
                                        w, h, w, w, Z8_HDF_MEDIUM) == Z8_XM6_LIVE_FALLBACK);
         assert(env.submit_calls == 0U && env.sleep_calls == prev_sleeps && rt->xm6.waiters == 0U);
-        assert(fpt->wysiwyg_burst_skips == prev_skips + 1U);
 
         /* Also fast-skips in 0 ms when BOTH xm6_busy==1 and still_in_flight==1 */
         __atomic_store_n(&rt->xm6.xm6_busy, 1U, __ATOMIC_RELEASE);
@@ -2307,7 +2301,6 @@ static void test_group_e_live_mode2_hdf_0diff(void)
                                        xm6_y, xm6_c, y_alias, c_alias,
                                        w, h, w, w, Z8_HDF_MEDIUM) == Z8_XM6_LIVE_FALLBACK);
         assert(env.submit_calls == 0U && env.sleep_calls == prev_sleeps && rt->xm6.waiters == 0U);
-        assert(fpt->wysiwyg_burst_skips == prev_skips + 2U);
 
         /* Live Photo (is_preview==0) while still_in_flight==1: waits up to 26 ms and succeeds on yield at 19 ms */
         env.release_busy_bridge = &rt->xm6;
@@ -5863,8 +5856,6 @@ static void test_group_p_v71r19_interleave_fused_mirror(const uint8_t *zf_raw,
                 { 1280U, 96U, Z8_HDF_MEDIUM, Z8_XM6_FMT_NV12, 3U, 3U, Z8_ZF_BLUR_EXACT, 0U }, /* blur=9 exact NV12 */
                 { 1280U, 96U, Z8_HDF_STRONG, Z8_XM6_FMT_NV16, 2U, 3U, Z8_ZF_BLUR_SHARP, 0U }, /* blur=9 sharp s8 */
             };
-            volatile Z8PhotoPerfTelem *fpt = z8_photo_perf_telem();
-            uint32_t prev_ml = fpt->fused_med_large_ok;
             for (size_t ci = 0U; ci < sizeof(ml_cases) / sizeof(ml_cases[0]); ++ci) {
                 uint32_t mw = ml_cases[ci].w, mh = ml_cases[ci].h;
                 uint32_t myb = mw * mh;
@@ -5903,7 +5894,6 @@ static void test_group_p_v71r19_interleave_fused_mirror(const uint8_t *zf_raw,
                 assert(memcmp(mfy, mry, myb) == 0);
                 assert(memcmp(mfc, mrc, mcb) == 0);
             }
-            assert(fpt->fused_med_large_ok == prev_ml + 5U);
         }
 
         /* 10-bit HIF10 with blur != 0 -> CLEAN fallback with 0 submits & 0 breaker */
@@ -7995,11 +7985,9 @@ int main(void)
         older->blocks[0].used = 512U; /* not cache-clean: READY -> PB_WAIT */
         atomic_store(&g_ctx_slot, &t);
         uint64_t saved_clock = g_plat_clock_us;
-        memset((void *)z8_xgp_probe_telem(), 0, sizeof(Z8XgpProbe));
         filmsim_runtime_playback_enter();
         assert(g_plat_clock_us - saved_clock < 10000U);
         assert(t.play_through_seq == 41U);
-        assert(z8_xgp_probe_telem()->play_wait_us < 1000U);
         filmsim_runtime_playback_exit();
         assert(t.play_through_seq == 0U);
         atomic_store(&g_ctx_slot, (void *)0);
@@ -8114,18 +8102,6 @@ int main(void)
         atomic_store(live_ui_filmsim_context_slot(), NULL);
         filmsim_host_free(rt);
         printf("  PASS: C 4.71 HIF1 tap (+0x198) vs hda_engine (+0x1020) isolation + dual pool_suspend mask!\n");
-    }
-
-    {
-        volatile Z8XgpProbe *xp = z8_xgp_probe_telem();
-        assert(xp->magic == Z8_XGP_PROBE_MAGIC);
-        assert(xp->version == Z8_XGP_PROBE_VERSION);
-        assert(xp->struct_bytes == (uint32_t)sizeof(Z8XgpProbe));
-        assert(xp->xm6_kind != 0u);
-        printf("  PASS: XGP1 probe kind=0x%x total=%u phase12=%u phase3=%u strips=%u max=%u\n",
-               (unsigned)xp->xm6_kind, (unsigned)xp->xm6_total_us,
-               (unsigned)xp->xm6_phase12_us, (unsigned)xp->xm6_phase3_us,
-               (unsigned)xp->xm6_strip_count, (unsigned)xp->xm6_max_strip_us);
     }
 
     filmsim_host_free(zf_raw);

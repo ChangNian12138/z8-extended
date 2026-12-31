@@ -14,7 +14,7 @@ Want an AI coding agent (**Claude Code**, **Codex**, **Cursor**, **Antigravity**
 Follow https://github.com/YCX81/z8-extended/blob/main/docs/ai-build-prompt.md using my official stock firmware at /path/to/Z_8_0311.bin to build and fully verify a composed z8-extended C 4.71 (04.71.p3, --profile full) + external upstream XinmiaoZhao/NikonFirmwarePatch v0.5.2 Z_8_0471.bin for my Nikon Z8, then give me the output path, SHA-256, and SD/CFexpress setup checklist.
 ```
 
-> Prefer pure `z8-extended` (without NFP), `--profile core-no-lut` (60 fps EVF without 3D LUT), optional `--enable usb-diag`, or the native macOS SwiftUI **`Z8 Extended Packager.app`**? See the full [AI Agent Build Prompt & Playbook](docs/ai-build-prompt.md) or [macOS App Packager Guide](compat/nfp/macos/README.md).
+> Prefer pure `z8-extended` (without NFP), `--profile core-no-lut` (60 fps EVF without 3D LUT), or the native macOS SwiftUI **`Z8 Extended Packager.app`**? See the full [AI Agent Build Prompt & Playbook](docs/ai-build-prompt.md) or [macOS App Packager Guide](compat/nfp/macos/README.md).
 
 ---
 
@@ -26,7 +26,7 @@ Follow https://github.com/YCX81/z8-extended/blob/main/docs/ai-build-prompt.md us
   - **Photo `f2` Custom Controls**: `Registered Face Priority` (`Pages 0x1D1` / `0x221` Row 119, 16 buttons × Banks A–D — short-press toggles ON/OFF, long-press `600 ms` opens the full-screen 2×4 Avatar Grid)
   - **Video Shooting Menu Row 45**: `Slow & Quick (S&Q)` (`Page 0x551`, 13 modes), plus **`g2` Row 94** and **`g1` Video `i`-Menu Row 39**
   - **Photo Shooting Menu Row 47** *(optional `lut-3d`)*: `Select LUT` (`Page 0x5D6`)
-- **Public Release Hygiene (Zero USB Hooks by Default)**: All lab HIL, USB Bulk write (`0x95E4` / `0x95E5`), `AFY1` telemetry, Core 2 timing, and `usb_unblock` hooks have been completely stripped. `modules/usb-diag` (strictly read-only `0x95E0..0x95E3`) is **optional and default OFF** (links a zero-overhead stub with **0 USB PTP ROM hooks**); opt in explicitly with `--enable usb-diag`.
+- **Public Release Hygiene (Zero USB Hooks)**: All lab HIL, USB Bulk write (`0x95E4` / `0x95E5`), USB PTP diagnostics (`0x95E0..0x95E3`), `AFY1` telemetry, Core 2 timing, and `usb_unblock` hooks have been removed. Every build installs **0 USB PTP ROM hooks**.
 - **Non-Fork External `NikonFirmwarePatch v0.5.2` Compatibility (`compat/nfp/`)**: Zero upstream `NikonFirmwarePatch` files are vendored or forked here. Pass `--with-nfp /path/to/NikonFirmwarePatch` to dynamically relocate unmodified upstream [`XinmiaoZhao/NikonFirmwarePatch`](https://github.com/XinmiaoZhao/NikonFirmwarePatch) **`v0.5.2`** (`b01d1a6`) strictly below `0x40B50000` (keeping `.fp_f2_menu` at `0x40B6B000..0x40B70000` so NFP `precapture` + `FAIL_PAGE` remain untouched, cleanly omitting `About NFP` so Setup Menu Row 0 stays intact, and chaining all 6 shared hook sites cleanly).
 - **Zero Cross-Repo Build Dependencies**: Includes a pure Python-stdlib `.bin` container codec (`core/package/z8_package.py`), native macOS SwiftUI packager (`compat/nfp/macos/`), and self-contained C64/Portrait tooling — builds completely standalone from this repository.
 
@@ -60,7 +60,6 @@ For full step-by-step operating instructions, menu row maps, hotkeys, and troubl
 | **`modules/live-photo`** | Required | **Continuous Live Photo**: 12 Mbps HEVC ring buffer (`DCIM/100LIVE_` direct Apple iOS/macOS Live Photo import), `PAIRQ.BIN/.BAK` crash-safe resume, AF-S `EV_C0` real-exposure HUD gate, dual-badge LiveView HUD coexistence with auto-hide on menus/overlays, `REC`-button in-camera playback bridge. |
 | **`modules/c64-slots`** | Required | **64 Custom Picture Control Slots**: `[FC]C-10..C-64` with dual-card persistence, SHOOT A/B/C/D bank-switch isolation, debounced + pre-shutdown synchronous selector flush (retains immediate switch-and-power-off choices), `i`-Menu summary, and `Fn` + dial rapid cycling. |
 | **`modules/portrait-video`** | Required | **9:16 Portrait Video**: Persistent vertical recording, native rotated OSD/histogram layout, MP4 `tkhd` rotation, and NFP-aware playback aspect fix. |
-| **`modules/usb-diag`** | **Optional (Default OFF)** | Strictly read-only USB PTP telemetry (`0x95E0..0x95E3` only; zero write/HIL opcodes) + host probe [`z8_nf_probe.py`](modules/usb-diag/host/z8_nf_probe.py). Default builds install **0 USB PTP ROM hooks**; opt in via `--enable usb-diag`. |
 | **`compat/nfp`** | **Optional (External)** | Non-fork external relocator for upstream [`XinmiaoZhao/NikonFirmwarePatch`](https://github.com/XinmiaoZhao/NikonFirmwarePatch) **`v0.5.2`** (`b01d1a6`): Open-Gate 8.3K/4.1K 3:2 N-RAW, S-Log3/Log3G10, SDR HEIF (+ in-camera HEIF retouch & movie badges), 4:3/2.39:1/65:24 crops (+ Uncropped RAW FX, HLG develop, live overlay, shoot marks, retouch trim, C120 trim), Pixel Shift merge, C15/C30 RAW Pre-Capture. |
 
 ---
@@ -195,18 +194,6 @@ When both directories exist on the selected card, settings and the gallery stay 
 │   └── SAFE.FLAG            # [Optional] Empty file enters 0-byte Safe Bypass
 ├── DCIM/100LIVE_/           # Apple iOS/macOS direct Live Photo (.JPG/.HIF + .MOV)
 └── LIVEDATA/                # In-camera Live Photo pairing manifests & PAIRQ.BIN/.BAK
-```
-
----
-
-## Optional Read-Only USB Diagnostics (`--enable usb-diag`)
-
-Default public builds install **0 USB PTP ROM hooks**. Only if you explicitly compile with `--enable usb-diag` are the strictly read-only telemetry opcodes (`0x95E0..0x95E3`) enabled for [`modules/usb-diag/host/z8_nf_probe.py`](modules/usb-diag/host/z8_nf_probe.py):
-
-```bash
-python3 modules/usb-diag/host/z8_nf_probe.py info
-python3 modules/usb-diag/host/z8_nf_probe.py selftest-ro
-python3 modules/usb-diag/host/z8_nf_probe.py snap --count 5 --interval 1.0 --out z8.json
 ```
 
 ---

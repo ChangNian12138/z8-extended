@@ -139,29 +139,7 @@ assert not missing, f'lut_stub.c missing symbols needed by layer0_provider.c: {m
 print(f'PASS: lut_stub.o resolves all {len(lut_needed)} LUT/copy symbols required by layer0_provider.o ({sorted(lut_needed)})')
 PY
 
-echo "[2/9] Host ASan+UBSan: modules/usb-diag read-only PTP security boundaries & default-off stub contract"
-"$CC" "${ASAN_FLAGS[@]}" -DV71R7_HOST_TEST=1 \
-  -I"$ROOT/core/include" \
-  -I"$ROOT/core/display/include" \
-  -I"$ROOT/modules/live-photo/src/ui" \
-  -I"$ROOT/modules/usb-diag/el1" \
-  "$ROOT/modules/usb-diag/el1/test_nf_ptp_host.c" \
-  "$ROOT/modules/usb-diag/el1/z8_nf_ptp.c" \
-  -o "$TMPDIR_TESTS/test_nf_ptp_host"
-"$TMPDIR_TESTS/test_nf_ptp_host"
-
-"$CC" -std=c11 -O2 -Wall -Wextra -Werror -c \
-  "$ROOT/modules/usb-diag/stub/usb_diag_stub.c" -o "$TMPDIR_TESTS/usb_diag_stub.o"
-python3 - "$TMPDIR_TESTS/usb_diag_stub.o" <<'PY'
-import subprocess, sys
-stub_def = {line.split()[-1].lstrip('_') for line in subprocess.check_output(['nm', '-g', '--defined-only', sys.argv[1]], text=True).splitlines() if line.strip()}
-req = {'z8_nf_ptp_active', 'z8_nf_ptp_poll', 'z8_nf_ptp_quiesce', 'z8_nf_ptp_status_ui'}
-missing = sorted(req - stub_def)
-assert not missing, f'usb_diag_stub.c missing symbols: {missing}'
-print(f'PASS: usb_diag_stub.o resolves all {len(req)} default-off PTP symbols ({sorted(req)})')
-PY
-
-echo "[3/9] Host ASan+UBSan: modules/lut-3d Photo Menu Row 47 (Page 0x5D6)"
+echo "[2/8] Host ASan+UBSan: modules/lut-3d Photo Menu Row 47 (Page 0x5D6)"
 "$CC" "${ASAN_FLAGS[@]}" -DV71R7_HOST_TEST=1 \
   -I"$ROOT/core/include" \
   -I"$ROOT/core/layer0" \
@@ -176,7 +154,7 @@ echo "[3/9] Host ASan+UBSan: modules/lut-3d Photo Menu Row 47 (Page 0x5D6)"
   -o "$TMPDIR_TESTS/test_photo_menu_host"
 "$TMPDIR_TESTS/test_photo_menu_host"
 
-echo "[4/9] Host ASan+UBSan: modules/filmsim-hdf (CEVA-XM6 Bridge + 3-Style HDF + Zf Grain + Auto Review)"
+echo "[3/8] Host ASan+UBSan: modules/filmsim-hdf (CEVA-XM6 Bridge + 3-Style HDF + Zf Grain + Auto Review)"
 bash "$ROOT/modules/filmsim-hdf/tests/run_xm6_bridge_test.sh"
 "$CC" "${ASAN_FLAGS[@]}" -pthread -DFILMSIM_HOST_TEST=1 \
   -I"$ROOT/modules/filmsim-hdf/src/include" \
@@ -204,7 +182,7 @@ bash "$ROOT/modules/filmsim-hdf/tests/run_xm6_bridge_test.sh"
   -lm -o "$TMPDIR_TESTS/test_review_scaler_host"
 "$TMPDIR_TESTS/test_review_scaler_host"
 
-echo "[5/9] Host ASan+UBSan: modules/filmsim-hdf HDA1 Async Burst & Fault-Injection Stress"
+echo "[4/8] Host ASan+UBSan: modules/filmsim-hdf HDA1 Async Burst & Fault-Injection Stress"
 "$CC" "${ASAN_FLAGS[@]}" -pthread -DFILMSIM_HOST_TEST=1 -DV71R7_HOST_TEST=1 \
   -I"$ROOT/modules/filmsim-hdf/src/include" \
   -I"$ROOT/modules/filmsim-hdf/src/photo" \
@@ -231,7 +209,7 @@ echo "[5/9] Host ASan+UBSan: modules/filmsim-hdf HDA1 Async Burst & Fault-Inject
   -lm -o "$TMPDIR_TESTS/test_hdf_async_burst"
 "$TMPDIR_TESTS/test_hdf_async_burst"
 
-echo "[6/9] Host ASan+UBSan: modules/ai-af + modules/face-priority + core/runtime/ext_menu (C 4.71)"
+echo "[5/8] Host ASan+UBSan: modules/ai-af + modules/face-priority + core/runtime/ext_menu (C 4.71)"
 "$CC" "${ASAN_FLAGS[@]}" ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"} -DV71R7_HOST_TEST=1 \
   -I"$ROOT/core/include" \
   -I"$ROOT/core/display/include" \
@@ -283,7 +261,7 @@ echo "[6/9] Host ASan+UBSan: modules/ai-af + modules/face-priority + core/runtim
   -o "$TMPDIR_TESTS/test_ai_af_faceprio_host"
 "$TMPDIR_TESTS/test_ai_af_faceprio_host"
 
-echo "[7/9] Host ASan+UBSan: Native Photo f2 Face Priority UI (Pages 0x1D1 & 0x221)"
+echo "[6/8] Host ASan+UBSan: Native Photo f2 Face Priority UI (Pages 0x1D1 & 0x221)"
 "$CC" "${ASAN_FLAGS[@]}" ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"} -DV71R7_HOST_TEST=1 \
   -I"$ROOT/core/include" \
   -I"$ROOT/core/display/include" \
@@ -296,7 +274,6 @@ echo "[7/9] Host ASan+UBSan: Native Photo f2 Face Priority UI (Pages 0x1D1 & 0x2
   -I"$ROOT/modules/ai-af/include" \
   -I"$ROOT/modules/face-priority/include" \
   -I"$ROOT/modules/face-priority/ui" \
-  -I"$ROOT/modules/usb-diag/el1" \
   -I"$ROOT/modules/filmsim-hdf/src/include" \
   -I"$ROOT/modules/lut-3d/lut_core" \
   "$ROOT/tests/test_fp_f2_host.c" \
@@ -322,7 +299,7 @@ echo "Host ASan+UBSan: C1/C2 native primary and AF packets"
   "$ROOT/tests/test_custom_wide.c" -o "$TMPDIR_TESTS/test_custom_wide"
 "$TMPDIR_TESTS/test_custom_wide"
 
-echo "[8/9] Host ASan+UBSan: P0 Re-ID FSM + Worker + A0/A1/B1 Integration"
+echo "[7/8] Host ASan+UBSan: P0 Re-ID FSM + Worker + A0/A1/B1 Integration"
 "$CC" "${ASAN_FLAGS[@]}" ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"} \
   -DZ8_FACEPRIO_HOST_TEST=1 -DV71R7_HOST_TEST=1 -DZ8_ENROLL_DETAIL=1 -DZ8_BODYNP_HOST_TEST=1 \
   -I"$ROOT/tests" \
@@ -368,7 +345,7 @@ echo "[8/9] Host ASan+UBSan: P0 Re-ID FSM + Worker + A0/A1/B1 Integration"
   -o "$TMPDIR_TESTS/test_p0_reid_integration"
 "$TMPDIR_TESTS/test_p0_reid_integration"
 
-echo "[9/9] Host ASan+UBSan + TSan: RG45 Concurrency Hardening across 19 Real Production TUs"
+echo "[8/8] Host ASan+UBSan + TSan: RG45 Concurrency Hardening across 19 Real Production TUs"
 CONC_COMMON=(
   -std=gnu11 -O1 -g -pthread -Wall -Wextra -Wno-unused-function -Wno-unused-parameter
   ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"}
@@ -383,7 +360,6 @@ CONC_COMMON=(
   -I"$ROOT/core/runtime/ext_menu"
   -I"$ROOT/core/runtime/pb-fix37"
   -I"$ROOT/modules/c64-slots/src"
-  -I"$ROOT/modules/usb-diag/el1"
   -I"$ROOT/modules/sq-video/src"
   -I"$ROOT/modules/filmsim-hdf/src/include"
   -I"$ROOT/modules/lut-3d/lut_core"

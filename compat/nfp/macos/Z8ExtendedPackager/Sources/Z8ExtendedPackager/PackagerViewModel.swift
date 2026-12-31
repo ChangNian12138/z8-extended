@@ -12,7 +12,6 @@ final class PackagerViewModel: ObservableObject {
     @Published var stockState: StockCheckState = .empty
 
     @Published var profile: FirmwareProfile = .full
-    @Published var enableUsbDiag: Bool = false
     @Published var includeCjkFont: Bool = true
     @Published var customFontPath: String = ""
     @Published var version: String = StockConstants.defaultVersion
@@ -181,9 +180,6 @@ final class PackagerViewModel: ObservableObject {
         if !outputPath.isEmpty {
             args += ["--output", outputPath]
         }
-        if enableUsbDiag {
-            args += ["--enable", "usb-diag"]
-        }
         if !includeCjkFont {
             args.append("--skip-fontzh")
         } else if !customFontPath.isEmpty {
@@ -272,9 +268,6 @@ final class PackagerViewModel: ObservableObject {
         ]
         if !upstreamNfpPath.isEmpty {
             args += ["--upstream-nfp", upstreamNfpPath]
-        }
-        if enableUsbDiag {
-            args += ["--enable", "usb-diag"]
         }
         if !includeCjkFont {
             args.append("--skip-fontzh")

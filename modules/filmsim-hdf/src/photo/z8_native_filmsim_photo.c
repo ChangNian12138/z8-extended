@@ -8,11 +8,6 @@
 #include "z8_zf_grain_kernels.h"
 #include "z8_xm6_bridge.h"
 #include "z8_filmsim_stages.h"
-#include "z8_photo_perf_telem.h"
-#include "z8_hfp_probe.h"
-#include "z8_coproc_probe.h"
-#include "z8_xgp_probe.h"
-#include "z8_lut_life_probe.h"
 #include <string.h>
 
 #if !defined(FILMSIM_HOST_TEST) && !defined(V71R7_HOST_TEST)
@@ -560,7 +555,6 @@ Z8_NFSP_LUT_SECT int z8_nfsp_begin_waiting(struct z8_native_filmsim_photo *p, ui
 
     lock_shot(p);
     if (gen_load(p) != g || phase_load(p) != Z8_NFSP_CLAIM || p->retire) {
-        z8_fpt_inc(&z8_xgp_probe_telem()->fix_claim_abort);
         unlock_shot(p);
         return 0;
     }
@@ -1006,173 +1000,6 @@ static inline uint64_t nfsp_perf_now_us(const struct z8_native_filmsim_photo *p)
     return (p && p->ops.time_us) ? p->ops.time_us(p->ops.context) : 0u;
 }
 
-struct nfsp_coproc_smp {
-    uint32_t started;
-    uint32_t online;
-    uint32_t available;
-    uint32_t disp_jpeg;
-    uint32_t disp_rear;
-    uint32_t caller_stripes;
-    uint32_t helper_cpu1;
-    uint32_t helper_cpu0;
-    uint32_t sync_yields;
-    uint32_t quarantine;
-    uint32_t rear_preempt;
-};
-
-struct nfsp_coproc_probe_run {
-    struct nfsp_coproc_smp smp_begin;
-    uint32_t samples;
-    uint32_t busy_samples;
-    uint32_t busy_seen;
-    uint32_t st_begin[3];
-    uint32_t st_end[3];
-    uint32_t mb_begin;
-    uint32_t mb_end;
-    uint32_t loaded_mask;
-    uint32_t loader_fault;
-};
-
-static Z8_NFSP_PIPE_SECT void nfsp_coproc_smp_read(struct nfsp_coproc_smp *out)
-{
-    memset(out, 0, sizeof(*out));
-#if NFSP_HAS_V71R7_LUT
-    V71r7SmpPool *pool = v71r7_lut_core_smp_pool_peek();
-    if (!pool) {
-        return;
-    }
-    out->sync_yields = __atomic_load_n(&pool->sync_yields, __ATOMIC_RELAXED);
-    out->caller_stripes = __atomic_load_n(&pool->caller_stripes, __ATOMIC_RELAXED);
-    if (__atomic_load_n(&pool->initialized, __ATOMIC_ACQUIRE) != 2u) {
-        return;
-    }
-    out->started = 1u;
-    for (uint32_t i = 0u; i < V71R7_SMP_HELPER_COUNT; ++i) {
-        uint32_t ph = __atomic_load_n(&pool->helpers[i].phase, __ATOMIC_ACQUIRE) &
-                      V71R7_SMP_PHASE_MASK;
-        if (ph == V71R7_SMP_PHASE_PARKED) {
-            out->available++;
-        }
-        if (ph == V71R7_SMP_PHASE_PARKED || ph == V71R7_SMP_PHASE_QUEUED ||
-            ph == V71R7_SMP_PHASE_ACTIVE) {
-            out->online++;
-        }
-        if (i == 0u) {
-            out->helper_cpu1 = __atomic_load_n(&pool->helper_stripes[0], __ATOMIC_RELAXED);
-        } else {
-            out->helper_cpu0 = __atomic_load_n(&pool->helper_stripes[1], __ATOMIC_RELAXED);
-        }
-    }
-    out->disp_jpeg = __atomic_load_n(&pool->dispatches_jpeg, __ATOMIC_RELAXED);
-    out->disp_rear = __atomic_load_n(&pool->dispatches_rear, __ATOMIC_RELAXED);
-    out->quarantine = __atomic_load_n(&pool->quarantine_cnt, __ATOMIC_RELAXED);
-    out->rear_preempt = __atomic_load_n(&pool->rear_preempted_cnt, __ATOMIC_RELAXED);
-#endif
-}
-
-static Z8_NFSP_PIPE_SECT void nfsp_coproc_probe_sample(struct nfsp_coproc_probe_run *r)
-{
-    uint32_t st[3];
-    uint32_t mb[3];
-#if defined(__aarch64__) && defined(__ELF__) && !defined(FILMSIM_HOST_TEST) && !defined(V71R7_HOST_TEST)
-    for (uint32_t i = 0u; i < 3u; ++i) {
-        uint64_t base = Z8_CPR_XM6_CTRL_BASE +
-                        (uint64_t)i * Z8_CPR_XM6_CTRL_STRIDE;
-        st[i] = *(const volatile uint32_t *)(uintptr_t)(base + Z8_CPR_XM6_STATE_OFFSET);
-        const volatile uint32_t *lane =
-            (const volatile uint32_t *)(uintptr_t)(base + Z8_CPR_XM6_MBOX_OFFSET);
-        mb[i] = (lane[0] == UINT32_C(0xdeadbeef) &&
-                 lane[1] == UINT32_C(0x10000000) &&
-                 lane[2] == UINT32_C(0xdeadbeef) &&
-                 lane[3] == UINT32_C(0x10000000)) ? 1u : 0u;
-    }
-    const volatile uint8_t *fw =
-        (const volatile uint8_t *)(uintptr_t)Z8_CPR_XM6_FW_LOADED_VA;
-    r->loaded_mask = (uint32_t)(fw[0] != 0u) |
-                     ((uint32_t)(fw[1] != 0u) << 1) |
-                     ((uint32_t)(fw[2] != 0u) << 2);
-    r->loader_fault =
-        *(const volatile uint8_t *)(uintptr_t)Z8_CPR_XM6_FAULT_VA;
-#else
-    for (uint32_t i = 0u; i < 3u; ++i) {
-        st[i] = 0u;
-        mb[i] = 1u;
-    }
-    r->loaded_mask = 0u;
-    r->loader_fault = 0u;
-#endif
-    r->samples++;
-    r->mb_end = 0u;
-    for (uint32_t i = 0u; i < 3u; ++i) {
-        r->st_end[i] = st[i];
-        if (mb[i]) {
-            r->mb_end |= 1u << i;
-        } else if (st[i] == 2u) {
-            uint32_t shift = i * 8u;
-            uint32_t count = (r->busy_samples >> shift) & 0xFFu;
-            if (count < 0xFFu) {
-                r->busy_samples = (r->busy_samples & ~(UINT32_C(0xFF) << shift)) |
-                                  ((count + 1u) << shift);
-            }
-            r->busy_seen |= 1u << i;
-        }
-    }
-}
-
-static Z8_NFSP_PIPE_SECT void nfsp_coproc_probe_begin(struct nfsp_coproc_probe_run *r)
-{
-    memset(r, 0, sizeof(*r));
-    nfsp_coproc_smp_read(&r->smp_begin);
-    nfsp_coproc_probe_sample(r);
-    for (uint32_t i = 0u; i < 3u; ++i) {
-        r->st_begin[i] = r->st_end[i];
-    }
-    r->mb_begin = r->mb_end;
-}
-
-static Z8_NFSP_PIPE_SECT void nfsp_coproc_probe_finish(struct nfsp_coproc_probe_run *r,
-                                                       uint32_t shot_seq)
-{
-    nfsp_coproc_probe_sample(r);
-    struct nfsp_coproc_smp end_smp;
-    nfsp_coproc_smp_read(&end_smp);
-    volatile Z8CoprocProbe *cpr = z8_coproc_probe_telem();
-    cpr->shot_seq = 0u;
-    cpr->version = Z8_COPROC_PROBE_VERSION;
-    cpr->struct_bytes = (uint32_t)sizeof(Z8CoprocProbe);
-    cpr->smp_started = end_smp.started;
-    cpr->smp_online = end_smp.online;
-    cpr->smp_available = end_smp.available;
-    cpr->smp_disp_jpeg = end_smp.disp_jpeg - r->smp_begin.disp_jpeg;
-    cpr->smp_disp_rear = end_smp.disp_rear - r->smp_begin.disp_rear;
-    cpr->smp_caller = end_smp.caller_stripes - r->smp_begin.caller_stripes;
-    cpr->smp_helper_cpu1 = end_smp.helper_cpu1 - r->smp_begin.helper_cpu1;
-    cpr->smp_helper_cpu0 = end_smp.helper_cpu0 - r->smp_begin.helper_cpu0;
-    cpr->smp_sync_yields = end_smp.sync_yields - r->smp_begin.sync_yields;
-    cpr->smp_quarantine = end_smp.quarantine;
-    cpr->smp_rear_preempt = end_smp.rear_preempt - r->smp_begin.rear_preempt;
-    cpr->samples = r->samples;
-    cpr->c0_state_begin = r->st_begin[0];
-    cpr->c0_state_end = r->st_end[0];
-    cpr->c1_state_begin = r->st_begin[1];
-    cpr->c1_state_end = r->st_end[1];
-    cpr->c2_state_begin = r->st_begin[2];
-    cpr->c2_state_end = r->st_end[2];
-    cpr->c0_mailbox_idle_begin = (r->mb_begin >> 0) & 1u;
-    cpr->c0_mailbox_idle_end = (r->mb_end >> 0) & 1u;
-    cpr->c1_mailbox_idle_begin = (r->mb_begin >> 1) & 1u;
-    cpr->c1_mailbox_idle_end = (r->mb_end >> 1) & 1u;
-    cpr->c2_mailbox_idle_begin = (r->mb_begin >> 2) & 1u;
-    cpr->c2_mailbox_idle_end = (r->mb_end >> 2) & 1u;
-    cpr->busy_samples = r->busy_samples;
-    cpr->busy_seen = r->busy_seen;
-    cpr->xm6_loaded_mask = r->loaded_mask;
-    cpr->xm6_flags = (r->loader_fault != 0u ? 1u : 0u) |
-                     ((r->samples & 0xFFu) << 8);
-    __atomic_store_n(&cpr->magic, Z8_COPROC_PROBE_MAGIC, __ATOMIC_RELAXED);
-    __atomic_store_n(&cpr->shot_seq, shot_seq, __ATOMIC_RELEASE);
-}
-
 #if NFSP_HAS_V71R7_LUT
 struct nfsp_lut_band {
     struct z8_native_filmsim_photo *p;
@@ -1286,25 +1113,18 @@ int nfsp_grade_native(struct z8_native_filmsim_photo *p, uint32_t j, uint32_t ge
 }
 
 struct nfsp_pipe_result {
-    uint32_t flags;
-    uint64_t lut_us;
     uint64_t xm6_us;
-    uint64_t saved_us;
 };
 
 struct nfsp_pipe_lut {
     struct z8_native_filmsim_photo *p;
-    struct nfsp_coproc_probe_run *probe;
-    uint32_t probe_tick;
     uint32_t j;
     uint32_t gen;
     uint32_t *cache;
     uint32_t *cache_gen;
     const struct V71r7StillTable *table;
     uint32_t done;
-    uint32_t flags;
     int rc;
-    uint64_t lut_us;
 };
 
 static Z8_NFSP_PIPE_SECT int nfsp_pipe_lut_prep(void *opaque, uint32_t row_end,
@@ -1314,9 +1134,6 @@ static Z8_NFSP_PIPE_SECT int nfsp_pipe_lut_prep(void *opaque, uint32_t row_end,
     struct z8_nfsp_plane *d = &s->p->planes[s->j];
     uint32_t h = d->roi_h;
     (void)xm6_running;
-    if (s->probe && ((++s->probe_tick & 7u) == 0u)) {
-        nfsp_coproc_probe_sample(s->probe);
-    }
     if (s->rc <= 0) {
         return 0;
     }
@@ -1343,19 +1160,11 @@ static Z8_NFSP_PIPE_SECT int nfsp_pipe_lut_prep(void *opaque, uint32_t row_end,
         s->rc = 0;
         return 0;
     }
-    uint64_t t0 = nfsp_perf_now_us(s->p);
     int rc = nfsp_grade_native(s->p, s->j, s->gen, s->cache, s->cache_gen,
                                s->table, 0, 1, s->done, end - s->done);
-    uint64_t dt = nfsp_perf_now_us(s->p) - t0;
     if (rc <= 0) {
         s->rc = rc;
         return 0;
-    }
-    s->lut_us += dt;
-    if (rc == 3) {
-        s->flags |= Z8_FPT_FLAG_MAIN_LUT_EXACT;
-    } else if (rc == 5) {
-        s->flags |= Z8_FPT_FLAG_MAIN_LUT_SPARSE;
     }
     s->done = end;
     return 1;
@@ -1366,7 +1175,7 @@ static Z8_NFSP_PIPE_SECT int nfsp_try_pipe_lut_grain(
     uint32_t *cache, uint32_t *cache_gen,
     const struct V71r7StillTable *table,
     struct z8_xm6_bridge *xm6, const Z8Xm6BridgeOps *xops,
-    int want_hdf, const void *zf_raw_buf, struct nfsp_coproc_probe_run *probe,
+    int want_hdf, const void *zf_raw_buf,
     struct nfsp_pipe_result *out)
 {
     if (!out || want_hdf || !table ||
@@ -1386,14 +1195,13 @@ static Z8_NFSP_PIPE_SECT int nfsp_try_pipe_lut_grain(
         return 0;
     }
     struct nfsp_pipe_lut s = {
-        .p = p, .probe = probe, .probe_tick = 0u,
+        .p = p,
         .j = j, .gen = gen, .cache = cache, .cache_gen = cache_gen,
         .table = table,
-        .done = 0u, .flags = 0u, .rc = 1, .lut_us = 0u
+        .done = 0u, .rc = 1
     };
     uint32_t grain_seed = xops->fold_grain_seed(
         p->job.shot_id ^ ((uint64_t)j * UINT64_C(0x9E3779B97F4A7C15)));
-    uint64_t t0 = nfsp_perf_now_us(p);
     uint32_t dt_us = 0u;
     int grc = xops->still_grain_pipe(xm6, p->cfg.xm6_mode,
                                      d->y_dma, d->y_dma,
@@ -1403,7 +1211,6 @@ static Z8_NFSP_PIPE_SECT int nfsp_try_pipe_lut_grain(
                                      p->cfg.zf_blur_mode, 0u,
                                      grain_seed, zf_raw_buf,
                                      nfsp_pipe_lut_prep, &s, &dt_us);
-    uint64_t wall = nfsp_perf_now_us(p) - t0;
     if (s.rc == -2) {
         return -2;
     }
@@ -1416,12 +1223,7 @@ static Z8_NFSP_PIPE_SECT int nfsp_try_pipe_lut_grain(
     if (grc != Z8_XM6_STILL_OK || s.rc <= 0 || s.done != d->roi_h) {
         return 0;
     }
-    out->flags = Z8_FPT_FLAG_MAIN_LUT_DIRECT | Z8_FPT_FLAG_MAIN_GRAIN_XM6 |
-                 Z8_FPT_FLAG_MAIN_PIPE | s.flags;
-    out->lut_us = s.lut_us;
     out->xm6_us = dt_us;
-    uint64_t serial = s.lut_us + dt_us;
-    out->saved_us = serial > wall ? serial - wall : 0u;
     return 1;
 }
 #endif
@@ -1524,7 +1326,6 @@ struct nfsp_pipe_run {
     uint8_t aux_safe;       /* aux helper joined cleanly */
     uint8_t aux_ok;         /* aux planes fully graded by helper */
     uint8_t prelut_hit;     /* next slot prepared and ready */
-    uint32_t prelut_us;
     struct nfsp_prelut_run pre;
     struct nfsp_aux_cpu_run aux;
 };
@@ -2157,7 +1958,6 @@ static Z8_NFSP_NEW_PIPE_TEXT void nfsp_pipe_idle(void *opaque, uint32_t rows_don
         }
     }
     if (!run->pre.done && !run->pre.failed) {
-        uint64_t t0 = p->ops.time_us ? p->ops.time_us(p->ops.context) : 0u;
         if (!run->pre.started) {
             (void)nfsp_prelut_start(&run->pre, p, run->pipe, run->table, run->lut_gen);
         }
@@ -2166,12 +1966,6 @@ static Z8_NFSP_NEW_PIPE_TEXT void nfsp_pipe_idle(void *opaque, uint32_t rows_don
         }
         if (run->pre.done && !run->pre.failed) {
             run->prelut_hit = 1u;
-        }
-        if (p->ops.time_us && t0) {
-            uint64_t t1 = p->ops.time_us(p->ops.context);
-            if (t1 > t0) {
-                run->prelut_us += (uint32_t)((t1 - t0) > UINT32_MAX ? UINT32_MAX : (t1 - t0));
-            }
         }
     }
 }
@@ -2193,11 +1987,6 @@ struct nfsp_hdf_grain_pipe {
     uint32_t rows_done;
     z8_fs_stage_plane sp;
     uint64_t composite_us;
-    uint64_t comp_pre_us;
-    uint64_t comp_ovl_us;
-    uint64_t comp_clean_us;
-    uint32_t comp_pre_calls;
-    uint32_t comp_ovl_calls;
     int rc;
 };
 
@@ -2212,12 +2001,10 @@ static Z8_NFSP_NEW_PIPE_TEXT void nfsp_hdf_band_clean(void *opaque, uint8_t *y,
         }
         return;
     }
-    uint64_t t0 = nfsp_perf_now_us(h->p);
     int ok = h->p->ops.clean(h->p->ops.context, y, y_bytes);
     if (ok && c && c_bytes) {
         ok = h->p->ops.clean(h->p->ops.context, c, c_bytes);
     }
-    h->comp_clean_us += nfsp_perf_now_us(h->p) - t0;
     if (!ok) {
         __atomic_store_n(&h->rc, -1, __ATOMIC_RELEASE);
     }
@@ -2244,13 +2031,7 @@ static Z8_NFSP_NEW_PIPE_TEXT int nfsp_hdf_grain_prep(void *opaque, uint32_t row_
                                                 nfsp_hdf_band_clean, h);
         uint64_t dt = nfsp_perf_now_us(h->p) - t0;
         h->composite_us += dt;
-        if (xm6_running) {
-            h->comp_ovl_us += dt;
-            h->comp_ovl_calls += 1u;
-        } else {
-            h->comp_pre_us += dt;
-            h->comp_pre_calls += 1u;
-        }
+        (void)xm6_running;
         if (__atomic_load_n(&h->rc, __ATOMIC_ACQUIRE) <= 0) return 0;
         if (rc != Z8_FS_INT_OK) {
             h->rc = (rc == Z8_FS_INT_CANCELLED && h->rows_done == 0u) ? -2 : -1;
@@ -2261,16 +2042,13 @@ static Z8_NFSP_NEW_PIPE_TEXT int nfsp_hdf_grain_prep(void *opaque, uint32_t row_
     return 1;
 }
 
-static Z8_NFSP_NEW_PIPE_TEXT int nfsp_pipe_finish(struct nfsp_pipe_run *run, uint32_t *flags_out)
+static Z8_NFSP_NEW_PIPE_TEXT int nfsp_pipe_finish(struct nfsp_pipe_run *run)
 {
     if (!run) {
         return 0;
     }
     if (run->pre.started && !run->pre.done) {
         nfsp_prelut_abort(&run->pre, 0);
-    }
-    if (run->prelut_hit && flags_out) {
-        *flags_out |= Z8_FPT_FLAG_MAIN_PRELUT_NEXT;
     }
     int arc = nfsp_aux_finish(run);
     if (arc < 0) {
@@ -2286,9 +2064,6 @@ static Z8_NFSP_NEW_PIPE_TEXT int nfsp_pipe_finish(struct nfsp_pipe_run *run, uin
             run->plane_hdf_done[j] = run->plane_grain_done[j] = 1u;
             run->plane_cpu_dirty[j] = 0u;
             run->plane_lut_cleaned[j] = 0u;
-        }
-        if (flags_out) {
-            *flags_out |= Z8_FPT_FLAG_MAIN_AUX_ARM;
         }
     } else if (run->aux_attempted && run->aux_safe &&
                !__atomic_load_n(&p->cancel, __ATOMIC_ACQUIRE) &&
@@ -2434,11 +2209,7 @@ Z8_NFSP_NEW_PIPE_TEXT void z8_nfsp_worker_pair_pipe(struct z8_native_filmsim_pho
         return;
     }
     uint64_t worker_start_us = p->ops.time_us ? p->ops.time_us(p->ops.context) : 0u;
-    struct nfsp_coproc_probe_run coproc_probe;
-    nfsp_coproc_probe_begin(&coproc_probe);
     p->yield_slice_us = (uint32_t)worker_start_us;
-    uint64_t setup_done_us = worker_start_us;
-    uint64_t lut_total_us = 0u;
 
     int frame_held = 0;
     int hb_entered = 0;
@@ -2474,15 +2245,7 @@ Z8_NFSP_NEW_PIPE_TEXT void z8_nfsp_worker_pair_pipe(struct z8_native_filmsim_pho
     uint8_t plane_lut_cleaned[Z8_PHOTO_SOURCE_COUNT];
     z8_filmsim_assets assets;
     memset(&assets, 0, sizeof(assets));
-    volatile Z8PhotoPerfTelem *fpt = z8_photo_perf_telem();
     uint64_t xm6_total_us = 0u;
-    uint64_t copy_total_us = 0u;
-    uint64_t clean_total_us = 0u;
-    uint64_t arm_total_us = 0u;
-    uint64_t hdf_total_us = 0u;
-    uint64_t grain_total_us = 0u;
-    uint64_t pipe_saved_us = 0u;
-    uint32_t main_fpt_flags = 0u;
     int any_xm6_ok = 0;
 #if NFSP_HAS_V71R7_LUT
     int prepared = 0;
@@ -2537,9 +2300,6 @@ Z8_NFSP_NEW_PIPE_TEXT void z8_nfsp_worker_pair_pipe(struct z8_native_filmsim_pho
             plane_cpu_dirty[j] = 1u;
             plane_lut_cleaned[j] = (uint8_t)((prepared_cleaned >> j) & 1u);
         }
-        main_fpt_flags |= Z8_FPT_FLAG_MAIN_PRELUT_HIT | Z8_FPT_FLAG_MAIN_LUT_DIRECT;
-        setup_done_us = worker_start_us;
-        nfsp_coproc_probe_sample(&coproc_probe);
         goto process_ready;
     }
 #endif
@@ -2761,8 +2521,6 @@ Z8_NFSP_NEW_PIPE_TEXT void z8_nfsp_worker_pair_pipe(struct z8_native_filmsim_pho
     memset(plane_grain_done, 0, sizeof(plane_grain_done));
     memset(plane_cpu_dirty, 0, sizeof(plane_cpu_dirty));
     memset(plane_lut_cleaned, 0, sizeof(plane_lut_cleaned));
-    setup_done_us = nfsp_perf_now_us(p);
-    nfsp_coproc_probe_sample(&coproc_probe);
 
 #if Z8_NFSP_HAS_HIF_TAP
     if (main_is_hif10) {
@@ -2782,7 +2540,6 @@ Z8_NFSP_NEW_PIPE_TEXT void z8_nfsp_worker_pair_pipe(struct z8_native_filmsim_pho
             goto abort_shot;
         }
         nfsp_hb_progress();
-        nfsp_coproc_probe_sample(&coproc_probe);
 
         if (!want_lut_j && try_xm6 && xops->hw_ready(xm6, p->cfg.xm6_mode)) {
             int is_full_frame = (d->roi_x == 0u && d->roi_y == 0u &&
@@ -2840,8 +2597,6 @@ Z8_NFSP_NEW_PIPE_TEXT void z8_nfsp_worker_pair_pipe(struct z8_native_filmsim_pho
                             abort_count_fail = 1;
                             goto abort_shot;
                         }
-                    } else {
-                        z8_fpt_inc(&fpt->nfsp_oob_direct_copy);
                     }
                     if (hrc == Z8_XM6_STILL_FALLBACK_CLEAN &&
                         xops->hw_ready(xm6, p->cfg.xm6_mode) &&
@@ -2852,25 +2607,18 @@ Z8_NFSP_NEW_PIPE_TEXT void z8_nfsp_worker_pair_pipe(struct z8_native_filmsim_pho
                         xops->check_iommu(xm6, d->uv_dma, 64u)) {
                         /* V71.7-r19 / V71.8 Source-OOB in-place retry: copy source -> shadow once,
                          * clean shadow, and execute XM6 in-place on IOMMU-mapped shadow! */
-                        uint64_t t_cp0 = nfsp_perf_now_us(p);
                         if (!copy_rows(p, d->y, d->source.y_address, d->source.y_stride, d->source.storage_height) ||
                             !copy_rows(p, d->uv, d->source.uv_address, d->source.uv_stride, uv_rows)) {
                             abort_reason = Z8_NFSP_CANCELLED;
                             abort_count_fail = 1;
                             goto abort_shot;
                         }
-                        copy_total_us += nfsp_perf_now_us(p) - t_cp0;
                         plane_copied[j] = 1u;
                         plane_cpu_dirty[j] = 1u;
-                        uint64_t t_cl0 = nfsp_perf_now_us(p);
                         int cl_ok = p->ops.clean(p->ops.context, d->y, d->y_bytes) &&
                                     p->ops.clean(p->ops.context, d->uv, d->uv_bytes);
-                        clean_total_us += nfsp_perf_now_us(p) - t_cl0;
                         if (cl_ok) {
                             plane_cpu_dirty[j] = 0u;
-                            if (j == main_idx) {
-                                main_fpt_flags |= Z8_FPT_FLAG_MAIN_COPY_RETRY;
-                            }
                             hrc = can_fuse
                                       ? xops->still_hdf_fused(xm6, p->cfg.xm6_mode,
                                                               d->y_dma, d->uv_dma,
@@ -2907,15 +2655,8 @@ Z8_NFSP_NEW_PIPE_TEXT void z8_nfsp_worker_pair_pipe(struct z8_native_filmsim_pho
                         plane_cpu_dirty[j] = 0u;
                         any_xm6_ok = 1;
                         xm6_total_us += dt_us;
-                        hdf_total_us += dt_us;
-                        if (j == main_idx) {
-                            main_fpt_flags |= Z8_FPT_FLAG_MAIN_HDF_XM6;
-                        }
                         if (can_fuse) {
                             plane_grain_done[j] = 1u;
-                            if (j == main_idx) {
-                                main_fpt_flags |= Z8_FPT_FLAG_MAIN_GRAIN_XM6 | Z8_FPT_FLAG_MAIN_FUSED;
-                            }
                         }
 
                         if (run_grain && !plane_grain_done[j]) {
@@ -2939,15 +2680,9 @@ Z8_NFSP_NEW_PIPE_TEXT void z8_nfsp_worker_pair_pipe(struct z8_native_filmsim_pho
                             if (grc == Z8_XM6_STILL_OK) {
                                 plane_grain_done[j] = 1u;
                                 xm6_total_us += dt_us;
-                                grain_total_us += dt_us;
-                                if (j == main_idx) {
-                                    main_fpt_flags |= Z8_FPT_FLAG_MAIN_GRAIN_XM6;
-                                }
                             } else if (grc == Z8_XM6_STILL_FALLBACK_CLEAN) {
                                 /* Shadow DRAM holds clean Stage 1 HDF; invalidate CPU cache before ARM Grain */
-                                uint64_t t_cl0 = nfsp_perf_now_us(p);
                                 (void)p->ops.clean(p->ops.context, d->y, d->y_bytes);
-                                clean_total_us += nfsp_perf_now_us(p) - t_cl0;
                             } else {
                                 /* Mid-execution timeout on Stage 2: source.dma is still 100% pristine */
                                 plane_copied[j] = 0u;
@@ -2981,30 +2716,21 @@ Z8_NFSP_NEW_PIPE_TEXT void z8_nfsp_worker_pair_pipe(struct z8_native_filmsim_pho
                             abort_count_fail = 1;
                             goto abort_shot;
                         }
-                    } else {
-                        z8_fpt_inc(&fpt->nfsp_oob_direct_copy);
                     }
                     if (grc == Z8_XM6_STILL_FALLBACK_CLEAN &&
                         xops->hw_ready(xm6, p->cfg.xm6_mode) &&
                         (!src_in_win || !xops->check_iommu(xm6, d->source.y_address, d->y_bytes)) &&
                         xops->check_iommu(xm6, d->y_dma, 64u)) {
-                        uint64_t t_cp0 = nfsp_perf_now_us(p);
                         if (!copy_rows(p, d->y, d->source.y_address, d->source.y_stride, d->source.storage_height)) {
                             abort_reason = Z8_NFSP_CANCELLED;
                             abort_count_fail = 1;
                             goto abort_shot;
                         }
-                        copy_total_us += nfsp_perf_now_us(p) - t_cp0;
                         plane_copied[j] = 1u;
                         plane_cpu_dirty[j] = 1u;
-                        uint64_t t_cl0 = nfsp_perf_now_us(p);
                         int cl_ok = p->ops.clean(p->ops.context, d->y, d->y_bytes);
-                        clean_total_us += nfsp_perf_now_us(p) - t_cl0;
                         if (cl_ok) {
                             plane_cpu_dirty[j] = 0u;
-                            if (j == main_idx) {
-                                main_fpt_flags |= Z8_FPT_FLAG_MAIN_COPY_RETRY;
-                            }
                             grc = xops->still_grain(xm6, p->cfg.xm6_mode,
                                                     d->y_dma, d->y_dma,
                                                     d->roi_w, d->roi_h,
@@ -3029,23 +2755,17 @@ Z8_NFSP_NEW_PIPE_TEXT void z8_nfsp_worker_pair_pipe(struct z8_native_filmsim_pho
                         plane_cpu_dirty[j] = 0u;
                         any_xm6_ok = 1;
                         xm6_total_us += dt_us;
-                        grain_total_us += dt_us;
-                        if (j == main_idx) {
-                            main_fpt_flags |= Z8_FPT_FLAG_MAIN_GRAIN_XM6;
-                        }
                     }
                 }
             } else {
                 /* Site 2: Cropped ROI / letterboxed thumbnail: preserve borders via copy_rows first,
                  * then chunked clean + in-place XM6 if ROI start lies inside Core 0 IOMMU. */
-                uint64_t t_cp0 = nfsp_perf_now_us(p);
                 if (!copy_rows(p, d->y, d->source.y_address, d->source.y_stride, d->source.storage_height) ||
                     (d->uv && !copy_rows(p, d->uv, d->source.uv_address, d->source.uv_stride, uv_rows))) {
                     abort_reason = Z8_NFSP_CANCELLED;
                     abort_count_fail = 1;
                     goto abort_shot;
                 }
-                copy_total_us += nfsp_perf_now_us(p) - t_cp0;
                 plane_copied[j] = 1u;
                 plane_cpu_dirty[j] = 1u;
 
@@ -3057,10 +2777,8 @@ Z8_NFSP_NEW_PIPE_TEXT void z8_nfsp_worker_pair_pipe(struct z8_native_filmsim_pho
                 int iommu_ok = xops->check_iommu(xm6, d->y_dma + yo, 64u) &&
                                (!want_hdf || xops->check_iommu(xm6, d->uv_dma + co, 64u));
                 if (iommu_ok) {
-                    uint64_t t_cl0 = nfsp_perf_now_us(p);
                     int cl_ok = p->ops.clean(p->ops.context, d->y, d->y_bytes) &&
                                 (!d->uv || p->ops.clean(p->ops.context, d->uv, d->uv_bytes));
-                    clean_total_us += nfsp_perf_now_us(p) - t_cl0;
                     if (cl_ok) {
                         plane_cpu_dirty[j] = 0u;
                         int dirty_abort = 0;
@@ -3091,18 +2809,11 @@ Z8_NFSP_NEW_PIPE_TEXT void z8_nfsp_worker_pair_pipe(struct z8_native_filmsim_pho
                             }
                             if (hrc == Z8_XM6_STILL_OK) {
                                 plane_hdf_done[j] = 1u;
-                                if (j == main_idx) {
-                                    main_fpt_flags |= Z8_FPT_FLAG_MAIN_HDF_XM6;
-                                }
                                 if (can_fuse) {
                                     plane_grain_done[j] = 1u;
-                                    if (j == main_idx) {
-                                        main_fpt_flags |= Z8_FPT_FLAG_MAIN_GRAIN_XM6 | Z8_FPT_FLAG_MAIN_FUSED;
-                                    }
                                 }
                                 any_xm6_ok = 1;
                                 xm6_total_us += dt_us;
-                                hdf_total_us += dt_us;
                             } else if (hrc == Z8_XM6_STILL_FALLBACK_DIRTY) {
                                 dirty_abort = 1;
                             }
@@ -3129,16 +2840,10 @@ Z8_NFSP_NEW_PIPE_TEXT void z8_nfsp_worker_pair_pipe(struct z8_native_filmsim_pho
                                 plane_grain_done[j] = 1u;
                                 any_xm6_ok = 1;
                                 xm6_total_us += dt_us;
-                                grain_total_us += dt_us;
-                                if (j == main_idx) {
-                                    main_fpt_flags |= Z8_FPT_FLAG_MAIN_GRAIN_XM6;
-                                }
                             } else if (grc == Z8_XM6_STILL_FALLBACK_DIRTY) {
                                 dirty_abort = 1;
                             } else if (plane_hdf_done[j]) {
-                                uint64_t t_cl1 = nfsp_perf_now_us(p);
                                 (void)p->ops.clean(p->ops.context, d->y, d->y_bytes);
-                                clean_total_us += nfsp_perf_now_us(p) - t_cl1;
                             }
                         }
                         if (dirty_abort) {
@@ -3160,7 +2865,7 @@ Z8_NFSP_NEW_PIPE_TEXT void z8_nfsp_worker_pair_pipe(struct z8_native_filmsim_pho
             struct nfsp_pipe_result pr;
             int prc = nfsp_try_pipe_lut_grain(p, j, lut_gen, lut_cache, &lut_cache_gen,
                                               table, xm6, xops, want_hdf,
-                                              assets.xm6_zf_raw_buf, &coproc_probe, &pr);
+                                              assets.xm6_zf_raw_buf, &pr);
             if (prc < 0) {
                 hung_dma_abort = (prc == -2 || prc == -3);
                 abort_reason = hung_dma_abort ? Z8_NFSP_TIMEOUT : Z8_NFSP_CANCELLED;
@@ -3173,12 +2878,7 @@ Z8_NFSP_NEW_PIPE_TEXT void z8_nfsp_worker_pair_pipe(struct z8_native_filmsim_pho
                 plane_lut_cleaned[j] = 0u;
                 lut_cache_cpu_dirty = 1;
                 any_xm6_ok = 1;
-                main_fpt_flags |= pr.flags;
-                arm_total_us += pr.lut_us;
-                lut_total_us += pr.lut_us;
                 xm6_total_us += pr.xm6_us;
-                grain_total_us += pr.xm6_us;
-                pipe_saved_us += pr.saved_us;
             }
         }
 
@@ -3193,12 +2893,8 @@ Z8_NFSP_NEW_PIPE_TEXT void z8_nfsp_worker_pair_pipe(struct z8_native_filmsim_pho
                              (!want_hdf || xops->check_iommu(xm6, d->uv_dma, 64u)) &&
                              d->source.y_stride == d->source.uv_stride &&
                              (d->source.y_stride & 63u) == 0u;
-            uint64_t t0 = nfsp_perf_now_us(p);
             int rc = nfsp_grade_native(p, j, lut_gen, lut_cache, &lut_cache_gen, table,
                                        publish, clean_rows, 0u, d->roi_h);
-            uint64_t lut_dt = nfsp_perf_now_us(p) - t0;
-            arm_total_us += lut_dt;
-            lut_total_us += lut_dt;
             if (rc < 0) {
                 hung_dma_abort = (rc == -2);
                 abort_reason = hung_dma_abort ? Z8_NFSP_TIMEOUT : Z8_NFSP_CANCELLED;
@@ -3210,23 +2906,16 @@ Z8_NFSP_NEW_PIPE_TEXT void z8_nfsp_worker_pair_pipe(struct z8_native_filmsim_pho
                 plane_cpu_dirty[j] = !publish;
                 plane_lut_cleaned[j] = (uint8_t)(clean_rows && !publish);
                 lut_cache_cpu_dirty = 1;
-                if (j == main_idx) {
-                    main_fpt_flags |= Z8_FPT_FLAG_MAIN_LUT_DIRECT;
-                    if (rc == 3) main_fpt_flags |= Z8_FPT_FLAG_MAIN_LUT_EXACT;
-                    if (rc == 5) main_fpt_flags |= Z8_FPT_FLAG_MAIN_LUT_SPARSE;
-                }
             }
         }
 #endif
         if (!plane_copied[j]) {
-            uint64_t t_cp0 = nfsp_perf_now_us(p);
             if (!copy_rows(p, d->y, d->source.y_address, d->source.y_stride, d->source.storage_height) ||
                 (d->uv && !copy_rows(p, d->uv, d->source.uv_address, d->source.uv_stride, uv_rows))) {
                 abort_reason = Z8_NFSP_CANCELLED;
                 abort_count_fail = 1;
                 goto abort_shot;
             }
-            copy_total_us += nfsp_perf_now_us(p) - t_cp0;
             plane_copied[j] = 1u;
             plane_cpu_dirty[j] = 1u;
         }
@@ -3269,16 +2958,12 @@ process_ready:
             struct z8_nfsp_plane *d = &p->planes[j];
             size_t yo = (size_t)d->roi_y * d->source.y_stride + d->roi_x;
             size_t co = (size_t)d->roi_y * d->source.uv_stride + d->roi_x;
-            uint64_t t_lut = nfsp_perf_now_us(p);
             int lrc = plane_lut_done[j] ? 1 :
                       nfsp_lut_apply_still_nv16(d->y + yo, d->uv + co,
                                                 d->roi_w, d->roi_h,
                                                 d->source.y_stride, d->source.uv_stride,
                                                 lut_cache,
                                                 &lut_cache_gen, table);
-            uint64_t lut_dt = plane_lut_done[j] ? 0u : (nfsp_perf_now_us(p) - t_lut);
-            arm_total_us += lut_dt;
-            lut_total_us += lut_dt;
             if (lut_cache) {
                 lut_cache_cpu_dirty = 1;
             }
@@ -3313,10 +2998,8 @@ process_ready:
                     if (plane_lut_cleaned[j]) {
                         plane_lut_cleaned[j] = 0u;
                     } else {
-                        uint64_t t_cl0 = nfsp_perf_now_us(p);
                         cl_ok = p->ops.clean(p->ops.context, d->y, d->y_bytes) &&
                                 p->ops.clean(p->ops.context, d->uv, d->uv_bytes);
-                        clean_total_us += nfsp_perf_now_us(p) - t_cl0;
                     }
                     if (cl_ok) {
                     uint8_t reduced_res = (j == main_idx) ? 0u : 1u;
@@ -3361,18 +3044,9 @@ process_ready:
                         hp.sp.c_stride = jp->c_stride;
                         hp.sp.format = Z8_FS_INT_FMT_NV16;
                         hp.sp.is_full_res = 1u;
-                        volatile Z8HfpProbe *hfp = z8_hfp_probe_telem();
-                        uint64_t t_outer0 = nfsp_perf_now_us(p);
-                        z8_hfp_begin(hfp, p->shot_seq);
-                        uint64_t t_prep = nfsp_perf_now_us(p);
                         int prc = z8_fs_stage_hdf_prepare(
                             hp.hdf_level, hp.shot_id, &hp.sp,
                             hp.workspace, hp.ws_bytes, cancelled_cb, p, 1);
-                        uint64_t prep_us = nfsp_perf_now_us(p) - t_prep;
-                        z8_hfp_set(&hfp->flags, Z8_HFP_FLAG_PIPE_USED | Z8_HFP_FLAG_ARM_HDF);
-                        z8_hfp_set(&hfp->hdf_prep_us, z8_hfp_clamp(prep_us));
-                        z8_hfp_set(&hfp->hdf_prep_rc, (uint32_t)(int32_t)prc);
-                        z8_hfp_set(&hfp->total_us, z8_hfp_clamp(prep_us));
                         if (prc == Z8_FS_INT_CANCELLED ||
                             prc == Z8_FS_INT_CANCELLED_DIRTY) {
                             p->kernel_result = Z8_FS_CANCELLED;
@@ -3388,23 +3062,6 @@ process_ready:
                                 p->cfg.zf_blur_mode, reduced_res,
                                 grain_seed, assets.xm6_zf_raw_buf,
                                 nfsp_hdf_grain_prep, &hp, &dt_us);
-                            uint64_t outer_us = nfsp_perf_now_us(p) - t_outer0;
-                            uint32_t hfp_flags = Z8_HFP_FLAG_PIPE_USED | Z8_HFP_FLAG_ARM_HDF;
-                            hfp_flags |= (grc == Z8_XM6_STILL_OK)
-                                             ? Z8_HFP_FLAG_XM6_OK
-                                             : Z8_HFP_FLAG_XM6_FALLBACK;
-                            z8_hfp_set(&hfp->flags, hfp_flags);
-                            z8_hfp_set(&hfp->total_us, z8_hfp_clamp(outer_us));
-                            z8_hfp_set(&hfp->hdf_comp_pre_us, z8_hfp_clamp(hp.comp_pre_us));
-                            z8_hfp_set(&hfp->hdf_comp_ovl_us, z8_hfp_clamp(hp.comp_ovl_us));
-                            z8_hfp_set(&hfp->hdf_clean_us, z8_hfp_clamp(hp.comp_clean_us));
-                            z8_hfp_set(&hfp->hdf_comp_pre_calls, hp.comp_pre_calls);
-                            z8_hfp_set(&hfp->hdf_comp_ovl_calls, hp.comp_ovl_calls);
-                            z8_hfp_set(&hfp->hdf_total_us,
-                                       z8_hfp_clamp(prep_us + hp.comp_pre_us + hp.comp_ovl_us));
-                            z8_hfp_set(&hfp->xm6_rc, (uint32_t)(int32_t)grc);
-                            z8_hfp_set(&hfp->t_ms,
-                                       (uint32_t)(nfsp_perf_now_us(p) / 1000u));
                             if (hp.rc == -2 || (cancelled_cb(p) && grc != Z8_XM6_STILL_OK)) {
                                 p->kernel_result = Z8_FS_CANCELLED;
                                 goto process_done;
@@ -3428,11 +3085,6 @@ process_ready:
                                 plane_grain_done[j] = 1u;
                                 any_xm6_ok = 1;
                                 xm6_total_us += dt_us;
-                                grain_total_us += dt_us;
-                                hdf_total_us += prep_us + hp.composite_us;
-                                main_fpt_flags |= Z8_FPT_FLAG_MAIN_HDF_ARM |
-                                                  Z8_FPT_FLAG_MAIN_GRAIN_XM6 |
-                                                  Z8_FPT_FLAG_MAIN_PIPE;
                                 ws_cpu_dirty = 1;
                                 main_arm_hdf_done = 1;
                             } else if (grc == Z8_XM6_STILL_FALLBACK_CLEAN && hp.rc > 0) {
@@ -3454,8 +3106,6 @@ process_ready:
                                 if (hp.rows_done == hp.height &&
                                     __atomic_load_n(&hp.rc, __ATOMIC_ACQUIRE) > 0) {
                                     plane_hdf_done[j] = 1u;
-                                    hdf_total_us += prep_us + hp.composite_us;
-                                    main_fpt_flags |= Z8_FPT_FLAG_MAIN_HDF_ARM;
                                     ws_cpu_dirty = 1;
                                     main_arm_hdf_done = 1;
                                 } else if (hp.rc == -2 || cancelled_cb(p)) {
@@ -3548,7 +3198,7 @@ process_ready:
                         if (nfsp_xm6_is_hung_dma(hrc, xm6)) {
 #if NFSP_HAS_V71R7_LUT
                             if (main_pipe_active) {
-                                (void)nfsp_pipe_finish(&main_pipe, &main_fpt_flags);
+                                (void)nfsp_pipe_finish(&main_pipe);
                                 main_pipe_active = 0;
                             }
 #endif
@@ -3559,22 +3209,15 @@ process_ready:
                         }
                         if (hrc == Z8_XM6_STILL_OK) {
                             plane_hdf_done[j] = 1u;
-                            if (j == main_idx) {
-                                main_fpt_flags |= Z8_FPT_FLAG_MAIN_HDF_XM6;
-                            }
                             if (can_fuse) {
                                 plane_grain_done[j] = 1u;
-                                if (j == main_idx) {
-                                    main_fpt_flags |= Z8_FPT_FLAG_MAIN_GRAIN_XM6 | Z8_FPT_FLAG_MAIN_FUSED;
-                                }
                             }
                             any_xm6_ok = 1;
                             xm6_total_us += dt_us;
-                            hdf_total_us += dt_us;
                         } else if (hrc == Z8_XM6_STILL_FALLBACK_DIRTY) {
 #if NFSP_HAS_V71R7_LUT
                             if (main_pipe_active) {
-                                (void)nfsp_pipe_finish(&main_pipe, &main_fpt_flags);
+                                (void)nfsp_pipe_finish(&main_pipe);
                                 main_pipe_active = 0;
                             }
 #endif
@@ -3612,7 +3255,7 @@ process_ready:
                         if (nfsp_xm6_is_hung_dma(grc, xm6)) {
 #if NFSP_HAS_V71R7_LUT
                             if (main_pipe_active) {
-                                (void)nfsp_pipe_finish(&main_pipe, &main_fpt_flags);
+                                (void)nfsp_pipe_finish(&main_pipe);
                                 main_pipe_active = 0;
                             }
 #endif
@@ -3625,31 +3268,22 @@ process_ready:
                             plane_grain_done[j] = 1u;
                             any_xm6_ok = 1;
                             xm6_total_us += dt_us;
-                            grain_total_us += dt_us;
-                            if (j == main_idx) {
-                                main_fpt_flags |= Z8_FPT_FLAG_MAIN_GRAIN_XM6;
-                            }
                         } else if (grc == Z8_XM6_STILL_FALLBACK_DIRTY) {
 #if NFSP_HAS_V71R7_LUT
                             if (main_pipe_active) {
-                                (void)nfsp_pipe_finish(&main_pipe, &main_fpt_flags);
+                                (void)nfsp_pipe_finish(&main_pipe);
                                 main_pipe_active = 0;
                             }
 #endif
                             p->kernel_result = Z8_FS_E_INTERNAL;
                             goto process_done;
                         } else if (plane_hdf_done[j]) {
-                            uint64_t t_cl1 = nfsp_perf_now_us(p);
                             (void)p->ops.clean(p->ops.context, d->y, d->y_bytes);
-                            clean_total_us += nfsp_perf_now_us(p) - t_cl1;
                         }
                     }
 #if NFSP_HAS_V71R7_LUT
                     if (main_pipe_active) {
-                        int frc = nfsp_pipe_finish(&main_pipe, &main_fpt_flags);
-                        if (main_pipe.prelut_hit && main_pipe.prelut_us) {
-                            pipe_saved_us += main_pipe.prelut_us;
-                        }
+                        int frc = nfsp_pipe_finish(&main_pipe);
                         main_pipe_active = 0;
                         if (frc < 0) {
                             hung_dma_abort = 1;
@@ -3731,18 +3365,10 @@ process_ready:
             }
         }
         if (!any_filmsim_xm6) {
-            uint64_t t_arm0 = nfsp_perf_now_us(p);
             /* Only the private NV16 shot arena supports delayed SMP cleanup.
              * The serial API remains in use for partial DSP completion. */
             p->kernel_result = z8_filmsim_apply_group_ex(&p->job, p->workspace, ws_bytes,
                                                          want_lut && want_hdf && !main_is_hif10);
-            uint64_t arm_dt = nfsp_perf_now_us(p) - t_arm0;
-            arm_total_us += arm_dt;
-            if (want_hdf && !run_grain && p->kernel_result == Z8_FS_OK) {
-                hdf_total_us += arm_dt;
-            } else if (!want_hdf && run_grain && p->kernel_result == Z8_FS_OK) {
-                grain_total_us += arm_dt;
-            }
             if (want_lut && p->kernel_result == Z8_FS_OK) {
                 p->last_stages_applied |= Z8_FS_STAGE_LUT;
             }
@@ -3789,13 +3415,7 @@ process_ready:
                 }
                 if (hjob.count > 0u) {
                     ws_cpu_dirty = 1;
-                    uint64_t t_arm0 = nfsp_perf_now_us(p);
                     rc = z8_filmsim_apply_group(&hjob, p->workspace, ws_bytes);
-                    uint64_t hdt = nfsp_perf_now_us(p) - t_arm0;
-                    arm_total_us += hdt;
-                    if (rc == Z8_FS_OK) {
-                        hdf_total_us += hdt;
-                    }
                     combined_stages |= hstages;
                 }
             }
@@ -3814,13 +3434,7 @@ process_ready:
                         gjob.stages_applied_out = &gstages;
                         ws_cpu_dirty = 1;
                         plane_cpu_dirty[j] = 1u;
-                        uint64_t t_arm0 = nfsp_perf_now_us(p);
                         rc = z8_filmsim_apply_group(&gjob, p->workspace, ws_bytes);
-                        uint64_t gdt = nfsp_perf_now_us(p) - t_arm0;
-                        arm_total_us += gdt;
-                        if (rc == Z8_FS_OK) {
-                            grain_total_us += gdt;
-                        }
                         combined_stages |= gstages;
                         if (rc != Z8_FS_OK) {
                             break;
@@ -3867,8 +3481,6 @@ process_done:
      * workspace, and LUT cache dirtied by CPU (planes processed 100% on XM6 in DRAM skip
      * the 90 MiB clean!), then tag blocks with Z8_NFSP_USED_CLEANED_BIT. */
     nfsp_hb_enter(FX_Z8_STAGE_JPEG_CACHE_MAINT, p->shot_seq, p->last_stages_applied);
-    nfsp_coproc_probe_sample(&coproc_probe);
-    uint64_t t_pub_cl0 = nfsp_perf_now_us(p);
     for (uint32_t j = 0u; j < p->count; ++j) {
         if (!plane_cpu_dirty[j]) {
             continue;
@@ -3901,7 +3513,6 @@ process_done:
         abort_count_fail = 1;
         goto abort_shot;
     }
-    clean_total_us += nfsp_perf_now_us(p) - t_pub_cl0;
     for (uint32_t i = 0u; i < p->block_count; ++i) {
         p->blocks[i].used |= Z8_NFSP_USED_CLEANED_BIT;
     }
@@ -3917,76 +3528,6 @@ process_done:
 
     if (p->ops.time_us) {
         p->finish_us = p->ops.time_us(p->ops.context);
-    }
-    nfsp_coproc_probe_finish(&coproc_probe, p->shot_seq);
-    {
-        int main_needs_xm6 = (want_hdf || run_grain) && !main_is_hif10;
-        int main_all_xm6 = (!want_hdf || plane_hdf_done[main_idx]) &&
-                           (!run_grain || plane_grain_done[main_idx]);
-        if (main_needs_xm6 && main_all_xm6 && (main_fpt_flags & (Z8_FPT_FLAG_MAIN_HDF_XM6 | Z8_FPT_FLAG_MAIN_GRAIN_XM6))) {
-            z8_fpt_inc(&fpt->nfsp_xm6_main_ok);
-            if (main_fpt_flags & Z8_FPT_FLAG_MAIN_FUSED) {
-                z8_fpt_inc(&fpt->nfsp_xm6_main_fused);
-            }
-        } else if (main_needs_xm6 && !main_all_xm6) {
-            main_fpt_flags |= Z8_FPT_FLAG_MAIN_ARM_FB;
-            z8_fpt_inc(&fpt->nfsp_arm_main_fb);
-        }
-        uint64_t shot_tot = (p->finish_us >= p->stage_start_us)
-                                ? (p->finish_us - p->stage_start_us)
-                                : 0u;
-        uint64_t queue_dt = (p->stage_start_us && worker_start_us >= p->stage_start_us)
-                                ? (worker_start_us - p->stage_start_us) : 0u;
-        uint64_t work_dt = (worker_start_us && p->finish_us >= worker_start_us)
-                               ? (p->finish_us - worker_start_us) : 0u;
-        uint64_t setup_dt = (worker_start_us && setup_done_us >= worker_start_us)
-                                ? (setup_done_us - worker_start_us) : 0u;
-        uint64_t pub_dt = (t_pub_cl0 && p->finish_us >= t_pub_cl0)
-                              ? (p->finish_us - t_pub_cl0) : 0u;
-        uint32_t shot_tot_u32 = z8_fpt_clamp_us(shot_tot);
-#if NFSP_HAS_V71R7_LUT
-        main_fpt_flags |= v71r7_lut_page_publish(p->shot_seq);
-#endif
-        z8_fpt_set(&fpt->nfsp_last_main_flags, main_fpt_flags);
-        z8_fpt_set(&fpt->nfsp_last_xm6_err, (xm6 && (main_fpt_flags & Z8_FPT_FLAG_MAIN_ARM_FB)) ? xm6->last_err : 0u);
-        z8_fpt_set(&fpt->nfsp_last_copy_us, z8_fpt_clamp_us(copy_total_us));
-        z8_fpt_set(&fpt->nfsp_last_clean_us, z8_fpt_clamp_us(clean_total_us));
-        z8_fpt_set(&fpt->nfsp_last_xm6_us, z8_fpt_clamp_us(xm6_total_us));
-        z8_fpt_set(&fpt->nfsp_last_hdf_us, z8_fpt_clamp_us(hdf_total_us));
-        z8_fpt_set(&fpt->nfsp_last_grain_us, z8_fpt_clamp_us(grain_total_us));
-        z8_fpt_set(&fpt->nfsp_last_arm_us, z8_fpt_clamp_us(arm_total_us));
-        z8_fpt_set(&fpt->nfsp_last_total_us, shot_tot_u32);
-        z8_fpt_max(&fpt->nfsp_max_total_us, shot_tot_u32);
-        z8_fpt_set(&fpt->nfsp_last_queue_us, z8_fpt_clamp_us(queue_dt));
-        z8_fpt_set(&fpt->nfsp_last_work_us, z8_fpt_clamp_us(work_dt));
-        z8_fpt_set(&fpt->nfsp_last_setup_us, z8_fpt_clamp_us(setup_dt));
-        z8_fpt_set(&fpt->nfsp_last_lut_us, z8_fpt_clamp_us(lut_total_us));
-        z8_fpt_set(&fpt->nfsp_last_arm_fb_us,
-                   z8_fpt_clamp_us(arm_total_us >= lut_total_us ? arm_total_us - lut_total_us : 0u));
-        z8_fpt_set(&fpt->nfsp_last_pub_us, z8_fpt_clamp_us(pub_dt));
-        z8_fpt_set(&fpt->nfsp_last_pipe_saved_us, z8_fpt_clamp_us(pipe_saved_us));
-        {
-            volatile Z8XgpProbe *xgp = z8_xgp_probe_telem();
-            uint32_t arm_fb = z8_fpt_clamp_us(
-                arm_total_us >= lut_total_us ? arm_total_us - lut_total_us : 0u);
-            xgp->version = Z8_XGP_PROBE_VERSION;
-            xgp->struct_bytes = (uint32_t)sizeof(Z8XgpProbe);
-            xgp->nfsp_flags = main_fpt_flags;
-            xgp->nfsp_hdf_us = z8_fpt_clamp_us(hdf_total_us);
-            xgp->nfsp_grain_us = z8_fpt_clamp_us(grain_total_us);
-            xgp->nfsp_xm6_us = z8_fpt_clamp_us(xm6_total_us);
-            xgp->nfsp_lut_us = z8_fpt_clamp_us(lut_total_us);
-            xgp->nfsp_arm_us = z8_fpt_clamp_us(arm_total_us);
-            xgp->nfsp_arm_fb_us = arm_fb;
-            xgp->nfsp_pipe_saved_us = z8_fpt_clamp_us(pipe_saved_us);
-            xgp->nfsp_total_us = shot_tot_u32;
-            xgp->nfsp_copy_us = z8_fpt_clamp_us(copy_total_us);
-            xgp->nfsp_clean_us = z8_fpt_clamp_us(clean_total_us);
-            xgp->nfsp_pub_us = z8_fpt_clamp_us(pub_dt);
-            xgp->nfsp_seq = p->shot_seq;
-            xgp->magic = Z8_XGP_PROBE_MAGIC;
-        }
-        z8_fpt_touch(fpt);
     }
     nfsp_flight(FX_Z8_FLIGHT_JPEG_GRADE_DONE, 0u, p->shot_seq,
                 p->last_stages_applied, (uint32_t)any_xm6_ok);
@@ -4414,57 +3955,7 @@ static NFSP_DONE_SEC int nfsp_retire_complete(struct z8_native_filmsim_photo *p,
 NFSP_RETIRE_SEC int z8_nfsp_retire_encoded_ex(struct z8_native_filmsim_photo *p, uint32_t next,
                                               const struct z8_xm6_bridge *idle)
 {
-    volatile Z8LutLifeProbe *lp = z8_lut_life_probe_telem();
-    if (p && phase_load(p) == Z8_NFSP_READY) {
-        uint32_t sm = 0u, rm = 0u;
-        for (uint32_t i = 0u; i < Z8_PHOTO_SOURCE_COUNT; ++i) {
-            if (p->snapshot.sources[i].present) sm |= 1u << i;
-            if (p->role_plane[i] != UINT8_MAX) rm |= 1u << i;
-        }
-        __atomic_store_n(&lp->nfsp_last_src_mask, sm, __ATOMIC_RELAXED);
-        __atomic_store_n(&lp->nfsp_last_role_mask, rm, __ATOMIC_RELAXED);
-        __atomic_store_n(&lp->nfsp_last_count, p->count, __ATOMIC_RELAXED);
-        __atomic_store_n(&lp->nfsp_last_hif_flags, p->hif_flags, __ATOMIC_RELAXED);
-    }
-    z8_lut_life_inc(&lp->nfsp_retire_try);
-    int ok = nfsp_retire_complete(p, next, idle, 0, 2u);
-    if (ok) {
-        z8_lut_life_inc(&lp->nfsp_retire_ok);
-    } else {
-        z8_lut_life_inc(&lp->nfsp_retire_fail);
-        uint32_t why = 0u;
-        if (p) {
-            if (phase_load(p) != Z8_NFSP_READY) {
-                why = 1u << 0;
-            } else {
-                if (!p->shot_seq || next <= p->shot_seq ||
-                    next - p->shot_seq < 2u) why |= 1u << 1;
-                if (p->count < 1u || p->count > Z8_PHOTO_SOURCE_COUNT) why |= 1u << 2;
-                if (!p->snapshot.output) why |= 1u << 3;
-                if (p->snapshot.quality == 0u) {
-                    if (p->role_plane[Z8_PHOTO_PREVIEW] != UINT8_MAX) why |= 1u << 4;
-                    if (p->role_plane[Z8_PHOTO_AUX] != UINT8_MAX) why |= 1u << 5;
-                }
-                if ((p->snapshot.quality != 0u && p->snapshot.quality != 3u) ||
-                    p->snapshot.container) why |= 1u << 6;
-                if (p->hevc_inflight) why |= 1u << 7;
-                uint8_t flags = p->hif_flags &
-                                (uint8_t)~(Z8_NFSP_FLAG_AUTO_CPU_ONLY |
-                                           Z8_NFSP_FLAG_LUT_WAITER |
-                                           Z8_NFSP_FLAG_REVIEW_PRIO);
-                uint32_t main_j = p->role_plane[Z8_PHOTO_MAIN];
-                if ((flags & (uint8_t)~Z8_NFSP_FLAG_JPEG_PLANES) != 0u ||
-                    (p->count == 4u &&
-                     (main_j >= 4u || (flags & (uint8_t)(2u << main_j)) == 0u))) why |= 1u << 8;
-                if (!nfsp_blocks_clean(p, 0)) why |= 1u << 9;
-                if (!nfsp_retire_stage_ready(p, idle)) why |= 1u << 10;
-                if (nfsp_job2_pending(p)) why |= 1u << 12;
-            }
-        }
-        if (why == 0u) why = 1u << 11;
-        __atomic_store_n(&lp->nfsp_retire_fail_mask, why, __ATOMIC_RELAXED);
-    }
-    return ok;
+    return nfsp_retire_complete(p, next, idle, 0, 2u);
 }
 
 NFSP_RETIRE_SEC int z8_nfsp_retire_encoded(struct z8_native_filmsim_photo *p, uint32_t next)
@@ -4769,8 +4260,6 @@ Z8_NFSP_COLD_SECT int z8_nfsp_engine_begin_ex(struct z8_native_filmsim_photo *p,
             goto unchanged;
         }
         p->committed = 1u;
-        __atomic_store_n(&z8_lut_life_probe_telem()->nfsp_last_commit_seq,
-                         p->shot_seq, __ATOMIC_RELAXED);
         if (engine_slot == Z8_NFSP_SLOT_DEFAULT && p->count == 4u &&
             p->last_stages_applied != 0u &&
             (p->last_stages_applied &
@@ -5155,9 +4644,6 @@ Z8_NFSP_CLEAN_SECT uint64_t z8_nfsp_cleanup_begin(struct z8_native_filmsim_photo
         g = gen_load(p);
         ++p->cleanup_active;
         if (!wait_worker) {
-            if (s == Z8_NFSP_CLAIM || s == Z8_NFSP_COLLECT) {
-                z8_fpt_inc(&z8_xgp_probe_telem()->fix_cleanup);
-            }
             p->retire = 1u;
             source_close(p);
             if (s != Z8_NFSP_READY) {

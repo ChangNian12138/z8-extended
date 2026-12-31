@@ -23,8 +23,7 @@ Every feature compiles directly into native EL1 firmware with **no external runt
 11. [Portrait Video (Persistent 9:16 Recording & Vertical OSD)](#11-portrait-video-persistent-916-recording--vertical-osd)
 12. [Diagnostics & Reset (`Z8 Extensions → Diagnostics & Reset`)](#12-diagnostics--reset-z8-extensions--diagnostics--reset)
 13. [Optional External Upstream NFP `v0.5.2` Composition (`--with-nfp`)](#13-optional-external-upstream-nfp-v052-composition---with-nfp)
-14. [Optional Read-Only USB Diagnostics (`--enable usb-diag`)](#14-optional-read-only-usb-diagnostics---enable-usb-diag)
-15. [Flashing, Safe Bypass & Stock Rollback Checklist](#15-flashing-safe-bypass--stock-rollback-checklist)
+14. [Flashing, Safe Bypass & Stock Rollback Checklist](#14-flashing-safe-bypass--stock-rollback-checklist)
 
 ---
 
@@ -37,7 +36,7 @@ Every feature compiles directly into native EL1 firmware with **no external runt
 | **Base Official Firmware** | Nikon Z8 **`C 3.11`** (`Z_8_0311.bin`, exact `99,051,117` bytes, SHA-256 `d67413c2ede6b9ce8887175f20700bd9fbad2a973a4820968c45503d15d80d96`) |
 | **Default Release Version / Tag** | **`C 4.71`** (`--version 04.71 --tag p3` → `Z_8_0471.BIN`) |
 | **Runtime Architecture** | **Self-contained Pure-EL1**: native compiled firmware modules; activated by an empty `FWEXT/` card folder (0-byte Safe Bypass when absent or with `SAFE.FLAG`) |
-| **Default USB PTP Hygiene** | **Zero USB PTP ROM hooks by default** — all lab HIL, USB Bulk write (`0x95E4`/`0x95E5`), `AFY1` frame telemetry, Core 2 timing, and `usb_unblock` hooks are permanently stripped. Strictly read-only `0x95E0..0x95E3` diagnostics (`usb-diag`) are opt-in via `--enable usb-diag`. |
+| **USB PTP Hygiene** | **Zero USB PTP ROM hooks** — all lab HIL, USB Bulk write (`0x95E4`/`0x95E5`), USB PTP diagnostics (`0x95E0..0x95E3`), `AFY1` frame telemetry, Core 2 timing, and `usb_unblock` hooks are removed. |
 | **Modular Profiles** | `--profile full` (all native modules) · `--profile core-no-lut` (disables `lut-3d`, links a zero-overhead scalar stub, frees `128 KiB` ROM, preserves 60 fps HDF + Grain) |
 | **External NFP Compatibility** | Non-fork dynamic relocator for official [`XinmiaoZhao/NikonFirmwarePatch`](https://github.com/XinmiaoZhao/NikonFirmwarePatch) **`v0.5.2`** (`b01d1a6`) via `--with-nfp` |
 | **ROM Safety Gates** | Zero-collision disjoint ROM banks including `+118.75 KiB` across 9 `reserve_*` banks (via CJK tail trim, 6 duplicate language table sharing `share_tables.py`, and C64 slot padding reclamation), relocated `.auto_hd_aux` (`0x401E1000..0x401E2000`) leaving `0x40B0E000..0x40B10000` 100% zero-guarded for NFP Log recording workspace, retired/zeroed legacy `.enroll_ux` (`0x40A06000..0x40A10000`), hard `.ai_ext < 0x4097F000` cap, dual-mode physical-alias collision scanner (`ALIAS_DELTA = 0x9CF600000`), Host C11 ASan/UBSan/TSan suites, and multi-phase QEMU verification |
@@ -470,7 +469,7 @@ Expands Photo & Video Custom Picture Controls from 9 stock slots (`C-1..C-9`) up
 | 1 | `Firmware: C 4.71r2 AI+S&Q EL1` | Confirms active `C 4.71` Pure-EL1 runtime (matches `Setup Menu → Firmware version`). |
 | 2 | `Config Saves: OK <n> ERR <n>` | Cumulative dual-slot `.CFG` persistence successes (`OK`) and failures (`ERR`). |
 | 3 | `LP:<tx> FS:<stills> XM6:<xm6_ok>` | Live Photo transactions (`LP`), graded stills (`FS`), and CEVA-XM6 hardware-accelerated stills (`XM6`). |
-| 4 | `LUT:<grades> C64:<slots> USB:<ON\|OFF>[(<reqs>)]` | LUT grades, populated C64 slots, and optional read-only USB responder state (`USB:OFF` in default public builds; `USB:ON` only when built with `--enable usb-diag`). |
+| 4 | `LUT:<grades> C64:<slots>` | LUT grades and populated C64 slots. |
 | 5 | `Reset All Defaults` | **Double-OK confirmation** (`Tap OK again to Reset!` → `Defaults Restored`): resets Live Photo, FilmSim/HDF, LUT (+ clears active LUT), Portrait, S&Q, Face Priority settings, AF Strategy settings, Preferred Card, and C64=64. Disabled in Safe Bypass. |
 
 ---
@@ -489,21 +488,7 @@ Expands Photo & Video Custom Picture Controls from 9 stock slots (`C-1..C-9`) up
 
 ---
 
-## 14. Optional Read-Only USB Diagnostics (`--enable usb-diag`)
-
-Default public builds install **zero USB PTP ROM hooks** (the stub reports `USB:OFF`). If you explicitly opt in via `--enable usb-diag`, `z8-extended` installs strictly read-only telemetry opcodes (`0x95E0..0x95E3`; firmware hard-rejects memory writes, card writes, MMIO, AT translation, and shell commands, and stays `0 B` dormant in Safe Bypass):
-
-```bash
-# Windows (native driver-free WPD: pip install comtypes)
-# macOS / Linux (pip3 install pyusb + libusb; on macOS run: killall -9 PTPCamera ptpcamerad 2>/dev/null || true)
-python3 modules/usb-diag/host/z8_nf_probe.py info
-python3 modules/usb-diag/host/z8_nf_probe.py selftest-ro
-python3 modules/usb-diag/host/z8_nf_probe.py snap --count 5 --interval 1.0 --out z8.json
-```
-
----
-
-## 15. Flashing, Safe Bypass & Stock Rollback Checklist
+## 14. Flashing, Safe Bypass & Stock Rollback Checklist
 
 1. **Verify before copying**: Confirm `verify.py --check-package <output>/Z_8_0471.BIN` (or `compat/nfp/packager.py --verify <output>/Z_8_0471.BIN`) passes with exact `99,051,117` bytes, valid CRC-16, and valid SHA-1.
 2. **Prepare card**: Copy `Z_8_0471.BIN` to the root of a CFexpress or SD card and create an empty `FWEXT/` folder at the card root (plus any optional EXPEED 7 models from `YCX81/expeed7-models`, `.cube` LUTs, or an optional custom `ZF_GRAIN.BIN` override — Film Grain already works out of the box without one). Safely eject the card.

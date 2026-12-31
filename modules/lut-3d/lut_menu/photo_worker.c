@@ -1401,28 +1401,6 @@ static void photo_worker_task_entry(void *arg) {
     }
 }
 
-#ifndef V71R7_HOST_TEST
-/* Identify the full-build image on the card independently of old rotating
- * PHOTO_PERF files, which may have been written by an earlier build. */
-static void photo_write_build_marker(PhotoMenuCtx *ctx) {
-    if (!ctx || v71r7_standby_quiesced()) return;
-    char path[PHOTO_PATH_BYTES];
-    photo_card_path(w_card_drive(ctx), "PHOTO_PERF_BUILD.TXT", path);
-    (void)w_card_remove(ctx, path);
-    int32_t fd = w_card_open(ctx, path, 0x101u, 0u);
-    if (fd < 0) return;
-    static const char marker[] =
-        "# Z8 PHOTO PERF BUILD=C178\n"
-        "# policy=PLAYBACK_DRAIN_ACTIVE\n"
-        "# shutdown=BOUNDED_SUSPEND\n"
-        "# logs=PHOTO_PERF+PHOTO_EVT\n"
-        "# probes=LKP1\n";
-    uint32_t put = 0u;
-    (void)w_card_write(ctx, fd, marker, (uint32_t)(sizeof(marker) - 1u), &put);
-    (void)w_card_close(ctx, fd);
-}
-#endif
-
 /* ============================================================================
  * 7. Lifecycle: Boot Once (ev==19), Card Change (ev==24), Pending & Shutdown
  * ============================================================================ */
@@ -1531,10 +1509,6 @@ static void boot_with_plat(PhotoMenuCtx *prealloc_or_null) {
 
     __atomic_store_n(&ctx->magic, PHOTO_MENU_CTX_MAGIC, __ATOMIC_RELEASE);
     __atomic_store_n(&a->menu_ctx, ctx, __ATOMIC_RELEASE);
-
-#ifndef V71R7_HOST_TEST
-    photo_write_build_marker(ctx);
-#endif
 
     if (!spawn_worker_task(ctx)) {
         uint64_t old = atomic_load(&ctx->worker.activity);

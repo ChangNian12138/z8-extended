@@ -7,7 +7,6 @@
  * v71r7_anchor()->layer0_ctx (DRAM 0xA11640000).
  */
 #include "layer0_provider.h"
-#include "z8_lut_life_probe.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -4599,7 +4598,6 @@ static __attribute__((noinline)) uint32_t make_frame(Layer0Ctx *s, int lut_activ
 V71R7_BANK2_COLD int v71r7_layer0_init(void)
 {
     v71r7_anchor_init_once();
-    z8_lut_life_touch(z8_lut_life_probe_telem());
     V71r7DramAnchor *anc = v71r7_anchor();
 
     Layer0Ctx *existing = layer0_ctx_get();
@@ -4805,9 +4803,6 @@ int v71r7_layer0_rebuild_preview_cache(uint32_t generation)
                     break;
                 }
             }
-            if (!drained) {
-                z8_lut_life_inc(&z8_lut_life_probe_telem()->pv_reader_timeout);
-            }
             if (drained) {
                 s->cache_lut_gen = 0U;
                 s->baked_lut_gen = 0U;
@@ -4822,17 +4817,11 @@ int v71r7_layer0_rebuild_preview_cache(uint32_t generation)
                     int gate_off = !fx_z8_lut_io_epoch(v71r7_io_gate());
                     if (susp || pclosing ||
                         atomic_load_explicit(&s->stop_lifecycle, memory_order_acquire) || gate_off) {
-                        volatile Z8LutLifeProbe *lp = z8_lut_life_probe_telem();
-                        z8_lut_life_inc(&lp->pv_rebuild_abort);
-                        if (susp || pclosing || gate_off) {
-                            z8_lut_life_inc(&lp->pv_power_abort);
-                        }
                         built = 0;
                         break;
                     }
                     if (v71r7_lut_build_direct_4mib_rows(cache, generation, cr, cr + 4U,
                                                          use_smp) <= 0) {
-                        z8_lut_life_inc(&z8_lut_life_probe_telem()->pv_rebuild_fail);
                         built = 0;
                         break;
                     }
@@ -4844,16 +4833,12 @@ int v71r7_layer0_rebuild_preview_cache(uint32_t generation)
                             !atomic_load_explicit(&s->power_closing, memory_order_acquire) &&
                             !atomic_load_explicit(&s->stop_lifecycle, memory_order_acquire) &&
                             fx_z8_lut_io_epoch(v71r7_io_gate()) != 0U;
-                    if (!built) {
-                        z8_lut_life_inc(&z8_lut_life_probe_telem()->pv_rebuild_fail);
-                    }
                 }
                 if (built) {
                     s->cache_lut_gen = generation;
                     s->cache_ready = 1U;
                     atomic_store_explicit(&s->cache_ready_gen, generation, memory_order_release);
                     atomic_store_explicit(&s->cache_invalidate_req, 0U, memory_order_release);
-                    z8_lut_life_inc(&z8_lut_life_probe_telem()->pv_rebuild_ok);
                     ok = 1;
                 }
             }

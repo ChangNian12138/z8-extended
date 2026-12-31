@@ -12,7 +12,6 @@
 #include "z8_filmsim_pipeline.h"
 #include "z8_hdf_async.h"
 #include "z8_native_filmsim_photo.h"
-#include "z8_photo_perf_telem.h"
 
 /* Production symbols under test in modules/filmsim-hdf/src/photo/photo_hooks.c */
 typedef struct {
@@ -900,11 +899,6 @@ static void test_v71_8_nfsp_primary_and_hda_overflow_routing(void)
     g_hook_play_seq = 0u;
     g_hook_clock_us = 10000000ULL;
 
-    volatile Z8PhotoPerfTelem *fpt = z8_photo_perf_telem();
-    uint32_t prev_jpg = fpt->route_nfsp_jpg_only;
-    uint32_t prev_rj  = fpt->route_nfsp_rawjpg_off;
-    uint32_t prev_ovf = fpt->route_hda_overflow;
-
     /* 1. Single-JPG (quality=3, container=0) with NFSP free -> NFSP-primary, 0 HDA1! */
     uint32_t q_jpg = 3u, cont_8 = 0u;
     memcpy(meta_buf + 0x294u, &q_jpg, 4u);
@@ -915,7 +909,6 @@ static void test_v71_8_nfsp_primary_and_hda_overflow_routing(void)
     g_nfsp_begin_calls = 0; g_nfsp_begin_ret = 1; g_hda_on_resize_calls = 0;
     assert(z8_np_hook_resize((uint64_t)(uintptr_t)ctx_buf) == (uint64_t)(uintptr_t)ctx_buf);
     assert(g_nfsp_begin_calls == 1 && g_hda_on_resize_calls == 0 && s0.photos_bypassed == 0u);
-    assert(fpt->route_nfsp_jpg_only == prev_jpg + 1u);
 
     /* 1b. If config turns dormant after NFSP claims a slot, cancel it without
      * falling through to HDA1 for the same shot. */
@@ -935,7 +928,6 @@ static void test_v71_8_nfsp_primary_and_hda_overflow_routing(void)
     g_nfsp_begin_calls = 0; g_hda_on_resize_calls = 0;
     assert(z8_np_hook_resize((uint64_t)(uintptr_t)ctx_buf) == (uint64_t)(uintptr_t)ctx_buf);
     assert(g_nfsp_begin_calls == 1 && g_hda_on_resize_calls == 0 && s0.photos_bypassed == 0u);
-    assert(fpt->route_nfsp_rawjpg_off == prev_rj + 1u);
 
     /* 3. NFSP saturated (COLLECT + QUARANTINE) on Single-JPG -> overflows cleanly to HDA1 with 0 bogus bypass! */
     memcpy(meta_buf + 0x294u, &q_jpg, 4u);
@@ -946,7 +938,6 @@ static void test_v71_8_nfsp_primary_and_hda_overflow_routing(void)
     assert(z8_np_hook_resize((uint64_t)(uintptr_t)ctx_buf) == (uint64_t)(uintptr_t)ctx_buf);
     assert(g_nfsp_begin_calls == 0 && g_hda_on_resize_calls == 0 &&
            g_hda_deferred_calls == 1 && s0.photos_bypassed == 0u);
-    assert(fpt->route_hda_overflow == prev_ovf + 1u);
 
     /* 4. NFSP saturated on RAW+JPG (raw_apply=OFF) -> also overflows cleanly to HDA1! */
     memcpy(meta_buf + 0x294u, &q_rj, 4u);
@@ -954,7 +945,6 @@ static void test_v71_8_nfsp_primary_and_hda_overflow_routing(void)
     assert(z8_np_hook_resize((uint64_t)(uintptr_t)ctx_buf) == (uint64_t)(uintptr_t)ctx_buf);
     assert(g_nfsp_begin_calls == 0 && g_hda_on_resize_calls == 0 &&
            g_hda_deferred_calls == 1 && s0.photos_bypassed == 0u);
-    assert(fpt->route_hda_overflow == prev_ovf + 2u);
 
     /* 4b. Both NFSP slots busy and self-draining -> HDA1 overflow immediately
      * (0 wait) so C20 burst frames cannot be dropped by a capture-hook stall. */
@@ -971,7 +961,6 @@ static void test_v71_8_nfsp_primary_and_hda_overflow_routing(void)
     assert(g_nfsp_begin_calls == 0 && g_hda_on_resize_calls == 0 &&
            g_hda_deferred_calls == 1);
     assert(g_hook_yield_ticks == 0 && s0.photos_bypassed == 0u);
-    assert(fpt->route_hda_overflow == prev_ovf + 3u);
 
     /* 4c. A retireable pure-LUT slot is handed off before overflowing to HDA1. */
     memcpy(meta_buf + 0x294u, &q_jpg, 4u);

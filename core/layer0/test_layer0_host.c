@@ -12,7 +12,6 @@
 #include "v71r7_lut_abi.h"
 #include "photo_workspace.h"
 #include "layer0_provider.h"
-#include "z8_lut_life_probe.h"
 
 /* Simulated 16 KiB DRAM Anchor + Flight Recorder region (0xA11640000..0xA11644000). */
 _Alignas(64) uint8_t v71r7_host_dram_region[0x4000];
@@ -7374,8 +7373,6 @@ static void test_suite26_menu_preview_cache_rebuild(void)
     assert(g_env.build_4mib_calls == 16U);
     assert(g_env.build_4mib_cr_mask == UINT64_MAX);
     assert(g_env.build_4mib_last_gen == 301U);
-    volatile Z8LutLifeProbe *lp = z8_lut_life_probe_telem();
-    assert(lp->pv_rebuild_ok == 1U);
 
     uint32_t c_ready = 0U, c_lut = 0U;
     v71r7_host_test_get_r11_state(NULL, NULL, NULL, NULL, NULL, NULL, &c_ready, &c_lut);
@@ -7422,7 +7419,6 @@ static void test_suite26_menu_preview_cache_rebuild(void)
     g_env.build_4mib_force_rc = -99;
     assert(v71r7_layer0_rebuild_preview_cache(303U) == 0);
     assert(g_env.build_4mib_calls == 1U);
-    assert(lp->pv_rebuild_fail == 1U);
     v71r7_host_test_get_r11_state(NULL, NULL, NULL, NULL, NULL, NULL, &c_ready, &c_lut);
     assert(c_ready == 0U && c_lut == 0U);
     g_env.build_4mib_force_rc = 0;
@@ -7449,7 +7445,6 @@ static void test_suite26_menu_preview_cache_rebuild(void)
         assert(g_env.build_4mib_calls == builds_before + (round + 1U) * 16U);
         assert(g_env.build_4mib_cr_mask == UINT64_MAX);
     }
-    assert(lp->pv_rebuild_ok == 19U);
 
     /* A reader that does not drain within the bounded wait is counted and
      * leaves the cache invalid until a retry succeeds. */
@@ -7462,12 +7457,10 @@ static void test_suite26_menu_preview_cache_rebuild(void)
     g_env.build_4mib_cr_mask = 0U;
     assert(v71r7_layer0_rebuild_preview_cache(304U) == 0);
     assert(g_env.build_4mib_calls == 0U);
-    assert(lp->pv_reader_timeout == 1U);
     v71r7_host_test_get_r11_state(NULL, NULL, NULL, NULL, NULL, NULL, &c_ready, &c_lut);
     assert(c_ready == 0U);
     v71r7_layer0_cache_release();
     assert(v71r7_layer0_rebuild_preview_cache(304U) == 1);
-    assert(lp->pv_rebuild_ok == 20U);
     assert(g_env.build_4mib_calls == 16U);
     assert(g_env.build_4mib_cr_mask == UINT64_MAX);
     v71r7_host_test_get_r11_state(NULL, NULL, NULL, NULL, NULL, NULL, &c_ready, &c_lut);
@@ -7484,8 +7477,6 @@ static void test_suite26_menu_preview_cache_rebuild(void)
     assert(v71r7_layer0_rebuild_preview_cache(330U) == 0);
     assert(g_env.build_4mib_calls == 3U); /* cr 0,4,8; abort before cr 12 */
     assert((v71r7_anchor()->flags & V71R7_ANCHOR_FLAG_POOL_SUSPENDED) != 0U);
-    assert(lp->pv_rebuild_abort == 1U);
-    assert(lp->pv_power_abort == 1U);
     v71r7_host_test_get_r11_state(NULL, NULL, NULL, NULL, NULL, NULL, &c_ready, &c_lut);
     assert(c_ready == 0U && c_lut == 0U);
     v71r7_anchor()->flags &= ~V71R7_ANCHOR_FLAG_POOL_SUSPENDED;
@@ -7493,7 +7484,6 @@ static void test_suite26_menu_preview_cache_rebuild(void)
     assert(v71r7_layer0_rebuild_preview_cache(330U) == 1);
     assert(g_env.build_4mib_calls == 19U); /* 3 aborted + 16 full rebuild */
     assert(g_env.build_4mib_cr_mask == UINT64_MAX);
-    assert(lp->pv_rebuild_ok == 21U);
     v71r7_host_test_get_r11_state(NULL, NULL, NULL, NULL, NULL, NULL, &c_ready, &c_lut);
     assert(c_ready == 330U && c_lut == 330U);
 

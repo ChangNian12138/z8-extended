@@ -46,7 +46,6 @@
 #include "lut_runtime.h"
 #include "z8_xm6_bridge.h"
 #include "z8_native_photo_platform.h"
-#include "z8_lut_life_probe.h"
 
 /* Host-emulated 16 KiB fixed DRAM region (0xA11640000..0xA11644000) */
 _Alignas(64) uint8_t v71r7_host_dram_region[0x4000];
@@ -2725,10 +2724,6 @@ static void test_m_complete_exact_table(void)
 static void test_n_exact_switch_and_release(void)
 {
     printf("[Test (n)] LUT switch stale-table guard + 64 MiB exact slab reclaim...\n");
-    volatile Z8LutLifeProbe *lp = z8_lut_life_probe_telem();
-    const uint32_t rel0 = z8_lut_life_load(&lp->exact_release_ok);
-    const uint32_t def0 = z8_lut_life_load(&lp->exact_release_deferred);
-    const uint32_t reuse0 = z8_lut_life_load(&lp->exact_reuse);
     enum { W = 64u, H = 64u, N = W * H };
     uint32_t len_a = 0u, len_b = 0u;
     uint8_t *buf_a = gen_cube_separable(17u, 0, &len_a);
@@ -2744,7 +2739,6 @@ static void test_n_exact_switch_and_release(void)
         assert(steps < 2000u);
     }
     assert(v71r7_lut_host_exact_slab_live() == 1);
-    assert(z8_lut_life_load(&lp->exact_reuse) == reuse0);
 
     /* Pin complete A table, commit B, then release A. B must never see A's data. */
     const struct V71r7StillTable *table = v71r7_lut_still_acquire(90u);
@@ -2759,7 +2753,6 @@ static void test_n_exact_switch_and_release(void)
         assert(steps < 2000u);
     }
     assert(v71r7_lut_host_exact_slab_live() == 1);
-    assert(z8_lut_life_load(&lp->exact_reuse) == reuse0 + 1U);
 
     /* Speed >10 fps (CH=1) bypasses effective grading but must not discard the
        prepared LUT, exact slab, or selection; S/CL restores it immediately. */
@@ -2802,10 +2795,8 @@ static void test_n_exact_switch_and_release(void)
        shot drops its pin, then the 64 MiB slab must be reclaimed immediately. */
     v71r7_lut_clear_active();
     assert(v71r7_lut_host_exact_slab_live() == 1);
-    assert(z8_lut_life_load(&lp->exact_release_deferred) == def0 + 1U);
     v71r7_lut_still_release(table);
     assert(v71r7_lut_host_exact_slab_live() == 0);
-    assert(z8_lut_life_load(&lp->exact_release_ok) == rel0 + 1U);
 
     /* Repeated full-table A<->B switches: the 64 MiB slab is reused in place
      * and never accumulates; clear_active returns the live-slab count to 0. */
@@ -2822,8 +2813,6 @@ static void test_n_exact_switch_and_release(void)
     }
     v71r7_lut_clear_active();
     assert(v71r7_lut_host_exact_slab_live() == 0);
-    assert(z8_lut_life_load(&lp->exact_reuse) == reuse0 + 8U);
-    assert(z8_lut_life_load(&lp->exact_release_ok) == rel0 + 2U);
 
     free(src_y); free(src_uv); free(dst_y); free(dst_uv); free(ref_y); free(ref_uv);
     free(cube_b); free(buf_a); free(buf_b);

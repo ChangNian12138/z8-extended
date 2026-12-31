@@ -15,9 +15,6 @@
 #include "layer0_color.h"
 #include "neon_sentinel.h"
 #include "z8_native_photo_platform.h"
-#include "z8_lut_page_probe.h"
-#include "z8_xgp_probe.h"
-#include "z8_lut_life_probe.h"
 
 #ifdef V71R7_HOST_TEST
 #include <stdlib.h>
@@ -58,7 +55,6 @@ typedef struct V71r7StillTable {
     uint32_t filled;      /* Sentinel-filled prefix of the slab, in bytes. */
 #if V71R7_LUT_PAGE_MIB > 0
     JpegPageCache page;   /* Runtime page-cache view when configured. */
-    JpegPageStats page_published; /* Last counters published to LPP1. */
 #endif
 } ExactTable;
 
@@ -236,7 +232,6 @@ static void lut_drain_retired_cubes(LutCoreCtx *ctx, int force)
         JpegCube *old = __atomic_exchange_n(&ctx->retired_cubes[i], (JpegCube *)0, __ATOMIC_ACQ_REL);
         if (old) {
             lut_cube_free(old);
-            z8_lut_life_inc(&z8_lut_life_probe_telem()->cube_defer_drain);
         }
     }
 }
@@ -258,7 +253,6 @@ static void lut_retire_cube(LutCoreCtx *ctx, JpegCube *old_cube)
             JpegCube *empty = 0;
             if (__atomic_compare_exchange_n(&ctx->retired_cubes[i], &empty, old_cube,
                                             0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
-                z8_lut_life_inc(&z8_lut_life_probe_telem()->cube_defer_enq);
                 return;
             }
         }
@@ -507,11 +501,6 @@ int v71r7_lut_stream_commit(void *stream_handle, const char *path, uint32_t gene
     /* P1 Cache Race Fix: clear Layer 0 cache_ready_gen & drain readers BEFORE advancing
      * LutCoreCtx->generation so ensure_cache_gen() never memsets concurrently with readers! */
     v71r7_layer0_cache_invalidate_before_swap();
-    {
-        volatile Z8XgpProbe *xp = z8_xgp_probe_telem();
-        uint32_t n = __atomic_load_n(&xp->fix_lut_cache, __ATOMIC_RELAXED) + 1u;
-        __atomic_store_n(&xp->fix_lut_cache, n, __ATOMIC_RELEASE);
-    }
 
     /* Every .cube executes as a 3D LUT, including channel-separable inputs. */
     rw_write_lock(ctx);
@@ -716,7 +705,6 @@ static EXACT_TEXT void exact_discard(ExactTable *table)
 #endif
         z8_fs_plat_release_class24(&table->slab);
 #endif
-        z8_lut_life_inc(&z8_lut_life_probe_telem()->exact_release_ok);
         memset(&table->slab, 0, sizeof(table->slab));
     }
     table->load = 0;
@@ -731,7 +719,6 @@ EXACT_TEXT int v71r7_lut_exact_release(void)
     if (!ctx) return 1;
     ExactTable *table = &ctx->exact;
     if (!exact_claim(table)) {
-        z8_lut_life_inc(&z8_lut_life_probe_telem()->exact_release_deferred);
         return 0;
     }
     exact_discard(table);
@@ -830,9 +817,6 @@ EXACT_TEXT int v71r7_lut_exact_step(void)
 #if V71R7_LUT_PAGE_MIB > 0
     int fresh = 0;
     if (table->load != ctx->load) {
-        if (!table->sparse && slab->handle) {
-            z8_lut_life_inc(&z8_lut_life_probe_telem()->exact_reuse);
-        }
         if (table->sparse) exact_discard(table);
         table->load = ctx->load;
         table->retry = 0;
@@ -870,7 +854,6 @@ EXACT_TEXT int v71r7_lut_exact_step(void)
         table->page.free_top = 0u;
         table->page.evict_cursor = 0u;
         memset(&table->page.stats, 0, sizeof(table->page.stats));
-        memset(&table->page_published, 0, sizeof(table->page_published));
 #ifndef V71R7_HOST_TEST
         if (!z8_fs_plat_clean_dcache(slab->cpu, V71R7_LUT_PAGE_PAGES_OFFSET)) {
             slab->used = V71R7_LUT_PAGE_SLAB_BYTES;
@@ -911,9 +894,6 @@ EXACT_TEXT int v71r7_lut_exact_step(void)
     ready = 0;
 #else
     if (table->load != ctx->load) {
-        if (!table->sparse && slab->handle) {
-            z8_lut_life_inc(&z8_lut_life_probe_telem()->exact_reuse);
-        }
         if (table->sparse) exact_discard(table);
         table->load = ctx->load;
         table->retry = 0;
@@ -1067,79 +1047,6 @@ LUT_PAGE_TEXT void v71r7_lut_still_prepare(const struct V71r7StillTable *table,
 #endif
 }
 
-LUT_PAGE_TEXT uint32_t v71r7_lut_page_publish(uint32_t shot_seq)
-{
-    volatile Z8LutPageProbe *out = z8_lut_page_probe_telem();
-    uint32_t flags = 0u, page_mib = 0u, page_count = 0u;
-    uint32_t used_slots = 0u, free_slots = 0u;
-    JpegPageStats d = {0};
-#if V71R7_LUT_PAGE_MIB > 0
-    page_mib = V71R7_LUT_PAGE_MIB;
-    page_count = V71R7_LUT_PAGE_COUNT;
-    LutCoreCtx *ctx = lut_ctx_get();
-    if (ctx && ctx->exact.slab.cpu) {
-        ExactTable *t = &ctx->exact;
-        JpegPageStats cur;
-#define PAGE_SNAP(field) cur.field = __atomic_load_n(&t->page.stats.field, __ATOMIC_RELAXED)
-        PAGE_SNAP(page_calls);
-        PAGE_SNAP(bands_built);
-        PAGE_SNAP(slow_blocks);
-        PAGE_SNAP(overflows);
-        PAGE_SNAP(evicted);
-        PAGE_SNAP(prepare_calls);
-        PAGE_SNAP(prepare_missing);
-        PAGE_SNAP(free_used);
-        PAGE_SNAP(allocations);
-        PAGE_SNAP(row_cycles);
-        PAGE_SNAP(row_calls);
-#undef PAGE_SNAP
-        JpegPageStats prev = t->page_published;
-#define PAGE_DELTA(field) d.field = cur.field - prev.field
-        PAGE_DELTA(page_calls);
-        PAGE_DELTA(bands_built);
-        PAGE_DELTA(slow_blocks);
-        PAGE_DELTA(overflows);
-        PAGE_DELTA(evicted);
-        PAGE_DELTA(prepare_calls);
-        PAGE_DELTA(prepare_missing);
-        PAGE_DELTA(free_used);
-        PAGE_DELTA(allocations);
-        PAGE_DELTA(row_cycles);
-        PAGE_DELTA(row_calls);
-#undef PAGE_DELTA
-        t->page_published = cur;
-        if (d.page_calls) flags |= Z8_FPT_FLAG_MAIN_LUT_PAGE;
-        if (d.slow_blocks) flags |= Z8_FPT_FLAG_MAIN_LUT_PAGE_PARTIAL;
-        if (d.evicted) flags |= Z8_FPT_FLAG_MAIN_LUT_PAGE_EVICT;
-        if (d.overflows) flags |= Z8_FPT_FLAG_MAIN_LUT_PAGE_OVERFLOW;
-        used_slots = __atomic_load_n(&t->tagged, __ATOMIC_RELAXED);
-        free_slots = __atomic_load_n(&t->page.free_top, __ATOMIC_RELAXED);
-    }
-#endif
-    out->magic = Z8_LUT_PAGE_PROBE_MAGIC;
-    out->version = Z8_LUT_PAGE_PROBE_VERSION;
-    out->struct_bytes = (uint32_t)sizeof(Z8LutPageProbe);
-    out->shot_seq = shot_seq;
-    out->page_mib = page_mib;
-    out->page_count = page_count;
-    out->flags = flags;
-    out->page_calls = d.page_calls;
-    out->bands_built = d.bands_built;
-    out->slow_blocks = d.slow_blocks;
-    out->overflows = d.overflows;
-    out->evicted = d.evicted;
-    out->prepare_calls = d.prepare_calls;
-    out->prepare_missing = d.prepare_missing;
-    out->free_used = d.free_used;
-    out->allocations = d.allocations;
-    out->used_slots = used_slots;
-    out->free_slots = free_slots;
-    out->row_cycles = d.row_cycles;
-    out->row_calls = d.row_calls;
-    for (unsigned i = 0u; i < sizeof(out->reserved) / sizeof(out->reserved[0]); ++i)
-        out->reserved[i] = 0u;
-    return flags;
-}
 
 /* ---- NV16 (Still) Stripe Worker Callback ---- */
 

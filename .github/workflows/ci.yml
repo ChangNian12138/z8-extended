@@ -24,5 +24,5 @@ jobs:
           python -B build.py --check-paths --profile core-no-lut
       - name: Run Python unit tests (stdlib-only)
         run: python -B -m unittest discover -s tests -v
-      - name: Run Host C11 ASan+UBSan tests (incl. LUT stub & USB PTP boundary)
+      - name: Run Host C11 ASan+UBSan tests
         run: bash tests/run_host_c_tests.sh

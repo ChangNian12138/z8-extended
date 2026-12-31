@@ -235,22 +235,7 @@ _Static_assert(offsetof(Z8CvThreshState, rules)          == 0x100u, "rules +0x10
 _Static_assert(offsetof(Z8CvThreshState, reserved_tail)  == 0x300u, "reserved_tail +0x300");
 
 /* ============================================================================
- * 5. HIL PTP Subop 13 (Z8_HIL_SUB_CV_THRESH) Command Codes
- * ============================================================================ */
-
-enum Z8CvtPtpCmd {
-    Z8_CVT_CMD_GET_STATUS  = 0u, /* 0 B args -> 96 B live CVT1 telemetry & named summary */
-    Z8_CVT_CMD_SET_CTRL    = 1u, /* 8 B args: u32 enabled, u32 flags                     */
-    Z8_CVT_CMD_SET_NAMED   = 2u, /* 8 B args: u32 slot (0..23), i32 value (-1 or 0..1002)*/
-    Z8_CVT_CMD_SET_RULE    = 3u, /* 16 B args: u8 slot(0..31), u8 stage_mask, u8 tbl_id,
-                                  *   u8 row, u8 subj_mode, u8 part, u8 idx, u8 afon,
-                                  *   u8 track, u8 pad, i16 abs, i16 bias, u16 pad       */
-    Z8_CVT_CMD_RESET_ALL   = 4u, /* 0 B args: clear all named(-1)/rules(0)/counters, en=0*/
-    Z8_CVT_CMD_RESET_STATS = 5u  /* 0 B args: zero counters only (keep config/rules)     */
-};
-
-/* ============================================================================
- * 6. Public EL1 & Host Entry Points
+ * 5. Public EL1 & Host Entry Points
  * ============================================================================ */
 
 volatile Z8CvThreshState *z8_cv_thresh_state(void);
@@ -262,8 +247,6 @@ int32_t  z8_cv_thresh_eval_s1(int32_t stock_th, uint32_t packed_meta, uint32_t p
                               const void *det_subcls_ptr, uint64_t cv_state_va, int32_t score);
 int32_t  z8_cv_thresh_eval_s2(int32_t stock_th, uint64_t rom_entry_va, uint32_t part_type,
                               const void *det, const void *ctx_arg);
-
-uint32_t z8_cv_thresh_ptp_handle(const uint8_t *pay, uint32_t plen, uint8_t *out, uint32_t *count);
 
 #ifdef Z8_CV_THRESH_HOST_TEST
 void z8_cv_thresh_host_set_state(Z8CvThreshState *st);

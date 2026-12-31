@@ -14,7 +14,7 @@
 请严格按照 https://github.com/YCX81/z8-extended/blob/main/docs/ai-build-prompt.zh-CN.md 的步骤，使用我本机的尼康官方固件 /path/to/Z_8_0311.bin，拉取外部原版 XinmiaoZhao/NikonFirmwarePatch v0.5.2 并与 z8-extended C 4.71（04.71.p3，--profile full）自动重定位合体打包，跑完所有校验后生成 Z_8_0471.bin，并把成品路径、SHA-256 和存卡目录清单告诉我。
 ```
 
-> 需要纯净版（不含 NFP）、`--profile core-no-lut`（移除 3D LUT 保 60 fps 稳帧）、可选 `--enable usb-diag`，或使用原生 macOS SwiftUI **`Z8 Extended Packager.app`**？详见 [AI 一句话打包提示词与完整执行指引](docs/ai-build-prompt.zh-CN.md) 或 [macOS 图形打包器说明](compat/nfp/macos/README.zh-CN.md)。
+> 需要纯净版（不含 NFP）、`--profile core-no-lut`（移除 3D LUT 保 60 fps 稳帧），或使用原生 macOS SwiftUI **`Z8 Extended Packager.app`**？详见 [AI 一句话打包提示词与完整执行指引](docs/ai-build-prompt.zh-CN.md) 或 [macOS 图形打包器说明](compat/nfp/macos/README.zh-CN.md)。
 
 ---
 
@@ -26,7 +26,7 @@
   - **照片 `f2` 自定义控制**：`注册人脸优先`（`Page 0x1D1` / `0x221` 第 119 行，支持 A–D 拍摄库 × 16 颗按键 — 短按一键开/关，长按 `600 ms` 直达全屏 2×4 头像网格）
   - **视频拍摄菜单第 45 行**：`慢动作与快动作 (S&Q)`（`Page 0x551`，13 档速率），同步接入 **`g2` 自定义控制第 94 行**与 **`g1` 视频 `i` 菜单第 39 行**
   - **照片拍摄菜单第 47 行** *（可选 `lut-3d`）*：`选择 LUT`（`Page 0x5D6`）
-- **公开版零 USB Hook 规范**：全部实验室 HIL、USB Bulk 写接口（`0x95E4` / `0x95E5`）、`AFY1` 帧遥测、Core 2 计时与 `usb_unblock` 钩子已彻底清除。`modules/usb-diag`（严格只读 `0x95E0..0x95E3`）**默认关闭**（链接零开销空桩，安装 **0 个 USB PTP ROM Hook**）；仅在显式指定 `--enable usb-diag` 时启用。
+- **公开版零 USB Hook 规范**：全部实验室 HIL、USB Bulk 写接口（`0x95E4` / `0x95E5`）、USB PTP 诊断（`0x95E0..0x95E3`）、`AFY1` 帧遥测、Core 2 计时与 `usb_unblock` 钩子已彻底移除。所有构建均安装 **0 个 USB PTP ROM Hook**。
 - **非 Fork 外部 `NikonFirmwarePatch v0.5.2` 兼容（`compat/nfp/`）**：本仓库不 Fork、不内置任何上游 `NikonFirmwarePatch` 源码或成品。传入 `--with-nfp /path/to/NikonFirmwarePatch` 即可动态重定位外部未修改原版 [`XinmiaoZhao/NikonFirmwarePatch`](https://github.com/XinmiaoZhao/NikonFirmwarePatch) **`v0.5.2`**（`b01d1a6`）至 `0x40B50000` 以下（原生 `.fp_f2_menu` 位于 `0x40B6B000..0x40B70000` 完整避让 NFP `precapture` + `FAIL_PAGE`；自动剔除 `About NFP` 保留设定菜单第 0 行；6 处共享 Hook 全部协调串联）。
 - **零跨仓编译依赖**：内置纯 Python 标准库 `.bin` 封包编解码器（`core/package/z8_package.py`）、原生 macOS SwiftUI 打包器（`compat/nfp/macos/`）及独立 C64/竖屏工具链，单仓即可独立完成构建。
 
@@ -60,7 +60,6 @@
 | **`modules/live-photo`** | 必选 | **连续实况照片**：12 Mbps HEVC 环形缓存（`DCIM/100LIVE_` 原生兼容苹果 iOS / macOS 实况导入）、`PAIRQ.BIN/.BAK` 掉电续传、AF-S `EV_C0` 真实曝光门控、实时取景双角标共存并在菜单/覆盖层自动隐藏、`REC` 键机内直播桥。 |
 | **`modules/c64-slots`** | 必选 | **64 槽位自定义优化校准**：`[FC]C-10..C-64` 双卡持久化、拍摄库 A/B/C/D 切换隔离、独立轮询防抖与关机前同步落盘（切换优化校准后立刻关机也不丢槽位）、`i` 菜单摘要与 `Fn` + 拨盘快切。 |
 | **`modules/portrait-video`** | 必选 | **9:16 竖屏视频**：持久化竖拍录制、原生竖排 OSD/直方图布局、MP4 `tkhd` 旋转标记与兼容 NFP 的回放比例修正。 |
-| **`modules/usb-diag`** | **可选（默认关闭）** | 严格只读 USB PTP 诊断（仅 `0x95E0..0x95E3`，零写操作/HIL 指令）+ 主机探针 [`z8_nf_probe.py`](modules/usb-diag/host/z8_nf_probe.py)。默认构建安装 **0 个 USB PTP ROM Hook**；需显式传 `--enable usb-diag` 启用。 |
 | **`compat/nfp`** | **可选（外部）** | 非 Fork 外部重定位适配器，兼容原版 [`XinmiaoZhao/NikonFirmwarePatch`](https://github.com/XinmiaoZhao/NikonFirmwarePatch) **`v0.5.2`**（`b01d1a6`）：Open-Gate 8.3K/4.1K 3:2 N-RAW、S-Log3/Log3G10、SDR HEIF（含机内 HEIF 润饰与视频角标）、4:3/2.39:1/65:24 裁切画幅（含不裁切 FX RAW、HLG 显影、实时遮罩、标记线、润饰剪裁、C120 剪裁）、像素位移合成、C15/C30 RAW 预拍。 |
 
 ---
@@ -197,18 +196,6 @@ open "out/macos/Z8 Extended Packager.app"
 │   └── SAFE.FLAG            # [可选] 空文件触发 0 字节安全旁路
 ├── DCIM/100LIVE_/           # 苹果 iOS / macOS 原生直导实况照片（.JPG/.HIF + .MOV）
 └── LIVEDATA/                # 机内实况配对清单与 PAIRQ.BIN/.BAK 掉电续传队列
-```
-
----
-
-## 可选只读 USB 诊断（`--enable usb-diag`）
-
-默认公开构建安装 **0 个 USB PTP ROM Hook**。仅当你显式传入 `--enable usb-diag` 编译时，才会启用严格只读遥测指令（`0x95E0..0x95E3`），配合 [`modules/usb-diag/host/z8_nf_probe.py`](modules/usb-diag/host/z8_nf_probe.py) 查询运行态：
-
-```bash
-python3 modules/usb-diag/host/z8_nf_probe.py info
-python3 modules/usb-diag/host/z8_nf_probe.py selftest-ro
-python3 modules/usb-diag/host/z8_nf_probe.py snap --count 5 --interval 1.0 --out z8.json
 ```
 
 ---

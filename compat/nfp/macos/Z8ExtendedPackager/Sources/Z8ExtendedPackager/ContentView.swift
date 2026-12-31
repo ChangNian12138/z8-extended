@@ -177,16 +177,6 @@ struct ContentView: View {
 
                 Divider()
 
-                Toggle(isOn: $vm.enableUsbDiag) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Read-only USB Diagnostics (--enable usb-diag)")
-                            .font(.subheadline.weight(.medium))
-                        Text("Default OFF (zero USB ROM hooks). Strictly read-only PTP 0x95E0..0x95E3 when opted in.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
                 Toggle(isOn: $vm.includeCjkFont) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Include Stage 3 CJK Font Overlay")

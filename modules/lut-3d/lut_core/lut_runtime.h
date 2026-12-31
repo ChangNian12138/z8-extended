@@ -28,8 +28,6 @@ void v71r7_lut_still_release(const struct V71r7StillTable *table);
 void v71r7_lut_still_prepare(const struct V71r7StillTable *table,
                              const uint8_t *sc, uint32_t width,
                              uint32_t height, uint32_t stride);
-/* Publish per-shot page-cache counters to LPP1 and return matching FPT flags. */
-uint32_t v71r7_lut_page_publish(uint32_t shot_seq);
 /* completed is a private, aligned counter in the shot arena. It must stay
  * allocated if an overdue stripe makes the shot enter quarantine. */
 int v71r7_lut_still_inplace(const struct V71r7StillTable *table, uint8_t *y, uint8_t *uv,

@@ -16,10 +16,6 @@
 #include "z8_native_filmsim_photo.h"
 #include "z8_hdf_async.h"
 #include "filmsim_runtime.h"
-#include "z8_photo_perf_telem.h"
-#include "z8_xgp_probe.h"
-#include "z8_lut_life_probe.h"
-#include "z8_play_diag.h"
 #include <string.h>
 
 #ifndef FILMSIM_PHOTO_TIMEOUT_US
@@ -41,6 +37,7 @@
 #ifdef FILMSIM_HOST_TEST
 extern uint64_t filmsim_host_jpeg_engine(uint64_t engine, void *params);
 #define Z8_NP_CALL_JPEG_ENGINE(eng, p) filmsim_host_jpeg_engine((eng), (p))
+__attribute__((weak)) void filmsim_runtime_note_photo_activity(void) {}
 __attribute__((weak)) struct z8_hdf_async_engine *filmsim_runtime_async_hdf(void) { return 0; }
 __attribute__((weak)) int filmsim_runtime_still_lut_active(void) { return 0; }
 __attribute__((weak)) uint64_t z8_nfsp_lut_waiter(struct z8_native_filmsim_photo *p, uint64_t withdraw)
@@ -64,13 +61,6 @@ __attribute__((weak)) void filmsim_host_hevc_finish(void *params)
 { (void)params; }
 __attribute__((weak)) uint64_t filmsim_host_hevc_sync(void *params)
 { (void)params; return 1u; }
-__attribute__((weak)) void z8_hdf_async_diag_route(
-    Z8HdfAsyncEngine *eng, const struct z8_native_filmsim_photo *s0,
-    const struct z8_native_filmsim_photo *s1, uint32_t shot_seq,
-    uint32_t flags, uint32_t wait_us)
-{
-    (void)eng; (void)s0; (void)s1; (void)shot_seq; (void)flags; (void)wait_us;
-}
 static inline void z8_np_sleep_1ms(struct z8_native_filmsim_photo *p)
 {
     if (p && p->ops.yield) {
@@ -198,36 +188,13 @@ __attribute__((section(".reserve_slot_a.lut_wait"),noinline,minsize))
 static int z8_np_begin_nfsp(struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_COUNT],
                             uint64_t ctx, const Z8FilmSimConfig *cfg, uint32_t seq,
                             int allow_hda_overflow, int no_wait_when_busy,
-                            int allow_lut_handoff, int combo)
+                            int allow_lut_handoff)
 {
     struct z8_native_filmsim_photo *chosen = 0;
     int begun = 0;
     int any_tried = 0;
     uint64_t waiting[Z8_NFSP_SLOT_COUNT] = {0};
     uint64_t t0 = filmsim_runtime_time_us();
-    volatile Z8LutLifeProbe *lp = z8_lut_life_probe_telem();
-    uint32_t phases = 0u;
-    for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
-        uint32_t q = slots[i]
-                         ? __atomic_load_n(&slots[i]->phase, __ATOMIC_ACQUIRE)
-                         : 0xFFu;
-        phases |= (q & 0xFFu) << (i * 8u);
-    }
-    if (Z8_NFSP_SLOT_COUNT < 4u) {
-        phases |= 0xFFu << (Z8_NFSP_SLOT_COUNT * 8u);
-    }
-    uint32_t skip_why = 0u; /* 1=no waitable slot, 2=timeout, 3=claim rejected */
-    __atomic_store_n(&lp->nfsp_last_begin_phases, phases, __ATOMIC_RELAXED);
-    z8_play_diag_slot_begin((struct z8_native_filmsim_photo **)slots,
-                            seq, phases,
-                            (allow_lut_handoff ? 1u : 0u) | (combo ? 2u : 0u));
-#if FILMSIM_HDA_ENABLED
-    Z8HdfAsyncEngine *route_eng = filmsim_runtime_async_hdf();
-    uint32_t route_flags =
-        (allow_hda_overflow ? Z8_HDA_ROUTE_F_HDA_OK : 0u) |
-        (allow_lut_handoff ? Z8_HDA_ROUTE_F_PURE_LUT : 0u) |
-        (combo ? Z8_HDA_ROUTE_F_COMBO : 0u);
-#endif
     /* Bounded wait for an NFSP slot. Firmware waits long enough to process every
      * burst frame (C20 throttles); test/HDA builds keep 1.5s. Any in-flight slot
      * is waitable; QUARANTINE is the only state that never drains. */
@@ -251,7 +218,6 @@ static int z8_np_begin_nfsp(struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_C
             break;
         }
         if (any_tried) {
-            skip_why = 3u;
             break;
         }
         /* PLAY can delay cleanup after all seven JPEG calls have
@@ -271,11 +237,9 @@ static int z8_np_begin_nfsp(struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_C
         /* JPEG/RAW+JPEG overflow must not park the capture hook for 1.5 s.
          * With HDA removed this frame simply falls back to the stock write. */
         if (allow_hda_overflow || no_wait_when_busy) {
-            skip_why = 1u;
             break;
         }
         if (wait_i >= Z8_NP_SLOT_WAIT_MS) {
-            skip_why = 2u;
             break;
         }
         int any_waitable = 0;
@@ -286,17 +250,14 @@ static int z8_np_begin_nfsp(struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_C
             }
         }
         if (!any_waitable) {
-            skip_why = 1u;
             break;
         }
         Z8FilmSimConfig check;
         if (!filmsim_runtime_photo_config(&check, 0)) {
-            skip_why = 3u;
             break;
         }
         uint64_t now = filmsim_runtime_time_us();
         if (t0 && now >= t0 && (now - t0) >= Z8_NP_SLOT_WAIT_US) {
-            skip_why = 2u;
             break;
         }
         if (allow_lut_handoff) {
@@ -313,59 +274,19 @@ static int z8_np_begin_nfsp(struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_C
             (void)z8_nfsp_lut_waiter(slots[i], waiting[i]);
         }
     }
-    uint64_t t_end = filmsim_runtime_time_us();
-    uint32_t wait_us = 0u;
-    if (t0 && t_end >= t0) {
-        volatile Z8PhotoPerfTelem *fpt = z8_photo_perf_telem();
-        wait_us = z8_fpt_clamp_us(t_end - t0);
-        z8_fpt_set(&fpt->nfsp_last_wait_begin_us, wait_us);
-        z8_fpt_max(&fpt->nfsp_max_wait_begin_us, wait_us);
-    }
-    z8_play_diag_slot_end((struct z8_native_filmsim_photo **)slots,
-                          chosen, wait_us, skip_why);
     if (begun && chosen) {
         Z8FilmSimConfig check;
         if (!filmsim_runtime_photo_config(&check, 0)) {
             z8_nfsp_cancel(chosen);
-            z8_fpt_inc(&z8_xgp_probe_telem()->fix_route_cancel);
-#if FILMSIM_HDA_ENABLED
-            z8_hdf_async_diag_route(route_eng, slots[0], slots[1], seq,
-                                    route_flags | Z8_HDA_ROUTE_F_CANCEL,
-                                    wait_us);
-#endif
             return -1;
         }
-#if FILMSIM_HDA_ENABLED
-        z8_hdf_async_diag_route(route_eng, slots[0], slots[1], seq,
-                                route_flags | Z8_HDA_ROUTE_F_NFSP,
-                                wait_us);
-#endif
         return 1;
     }
     if (!allow_hda_overflow) {
         if (!any_tried && slots[0]) {
             __atomic_fetch_add(&slots[0]->photos_bypassed, 1u, __ATOMIC_RELAXED);
         }
-        if (skip_why == 2u) {
-            z8_lut_life_inc(&lp->nfsp_skip_timeout);
-        } else if (skip_why == 3u) {
-            z8_lut_life_inc(&lp->nfsp_skip_begin);
-        } else {
-            z8_lut_life_inc(&lp->nfsp_skip_no_slot);
-        }
-        uint32_t skip_phases = 0u;
-        for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
-            uint32_t q = slots[i] ? __atomic_load_n(&slots[i]->phase, __ATOMIC_ACQUIRE) : 0xFFu;
-            skip_phases |= (q & 0xFFu) << (i * 8u);
-        }
-        if (Z8_NFSP_SLOT_COUNT < 4u) {
-            skip_phases |= 0xFFu << (Z8_NFSP_SLOT_COUNT * 8u);
-        }
-        __atomic_store_n(&lp->nfsp_last_skip_phases, skip_phases, __ATOMIC_RELAXED);
     }
-#if FILMSIM_HDA_ENABLED
-    z8_hdf_async_diag_route(route_eng, slots[0], slots[1], seq, route_flags, wait_us);
-#endif
     return 0;
 }
 
@@ -374,10 +295,6 @@ static void z8_np_wait_nfsp(struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_C
                             struct z8_native_filmsim_photo *p,
                             uint64_t g, uint64_t start_us)
 {
-    uint32_t diag_seq = p ? __atomic_load_n(&p->shot_seq, __ATOMIC_ACQUIRE) : 0u;
-    uint32_t diag_phase = p ? __atomic_load_n(&p->phase, __ATOMIC_ACQUIRE) : 0xFFu;
-    z8_play_diag_photo(Z8_PDG_PHOTO_THUMB_WAIT_ENTER, diag_seq, diag_phase,
-                       z8_play_diag_phases8((struct z8_native_filmsim_photo **)slots));
     while (!z8_nfsp_poll_generation(p, g)) {
         uint64_t elapsed = filmsim_runtime_time_us() - start_us;
         if (__atomic_load_n(&p->phase, __ATOMIC_ACQUIRE) == Z8_NFSP_PENDING) {
@@ -401,20 +318,6 @@ static void z8_np_wait_nfsp(struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_C
         }
         Z8_NP_SLEEP_1MS(p);
     }
-    uint64_t t_end = filmsim_runtime_time_us();
-    if (start_us && t_end >= start_us) {
-        volatile Z8PhotoPerfTelem *fpt = z8_photo_perf_telem();
-        uint32_t wait_us = z8_fpt_clamp_us(t_end - start_us);
-        z8_fpt_set(&fpt->nfsp_last_thumb_wait_us, wait_us);
-        z8_fpt_max(&fpt->nfsp_max_thumb_wait_us, wait_us);
-        z8_fpt_touch(fpt);
-        z8_fpt_log_arm(fpt, (uint32_t)t_end, 150000u);
-    }
-    uint32_t diag_wait_us = (start_us && t_end >= start_us)
-                                ? z8_fpt_clamp_us(t_end - start_us)
-                                : 0u;
-    z8_play_diag_photo(Z8_PDG_PHOTO_THUMB_WAIT_EXIT, diag_seq, diag_wait_us,
-                       z8_play_diag_phases8((struct z8_native_filmsim_photo **)slots));
 }
 
 uint64_t z8_np_hook_resize(uint64_t ctx)
@@ -437,19 +340,6 @@ uint64_t z8_np_hook_resize(uint64_t ctx)
 
     uint32_t quality = 3u, container = 0u;
     int m_ok = z8_np_probe_meta(s0, eng, ctx, &quality, &container);
-    uint32_t resize_flags = (active ? 1u : 0u) |
-                            (want_lut ? 2u : 0u) |
-                            (want_hdf ? 4u : 0u) |
-                            (want_grain ? 8u : 0u) |
-                            (m_ok ? 16u : 0u) |
-                            ((quality & 3u) << 20) |
-                            ((container & 3u) << 24);
-    volatile Z8PlayDiag *resize_diag = z8_play_diag_telem();
-    if (resize_diag) {
-        (void)z8_play_diag_inc(&resize_diag->photo_resize);
-    }
-    z8_play_diag_photo(Z8_PDG_PHOTO_RESIZE_ENTER, seq, resize_flags,
-                       z8_play_diag_state4((struct z8_native_filmsim_photo **)slots));
 
     if (!active && !want_lut) {
 #if FILMSIM_HDA_ENABLED
@@ -468,8 +358,6 @@ uint64_t z8_np_hook_resize(uint64_t ctx)
         }
 #endif
         uint64_t result = z8_np_original_resize(ctx);
-        z8_play_diag_photo(Z8_PDG_PHOTO_RESIZE_EXIT, seq, 1u,
-                           z8_play_diag_state4((struct z8_native_filmsim_photo **)slots));
         return result;
     }
     filmsim_runtime_note_photo_activity();
@@ -485,12 +373,7 @@ uint64_t z8_np_hook_resize(uint64_t ctx)
                                   (quality == 0u && cfg.raw_apply != Z8_RAW_APPLY_OFF));
     int nfsp_only = (!eng) || meta_nfsp_only;
     int can_hda_overflow = (!nfsp_only && eng != 0);
-#if FILMSIM_HDA_ENABLED
     int no_wait_when_busy = 0;
-#else
-    int no_wait_when_busy = 0;
-#endif
-    volatile Z8PhotoPerfTelem *fpt = z8_photo_perf_telem();
 
 #if FILMSIM_HDA_ENABLED
     if (eng) {
@@ -508,8 +391,6 @@ uint64_t z8_np_hook_resize(uint64_t ctx)
             }
             uint64_t result = z8_np_original_resize(ctx);
             filmsim_runtime_note_photo_activity();
-            z8_play_diag_photo(Z8_PDG_PHOTO_RESIZE_EXIT, seq, 2u,
-                               z8_play_diag_state4((struct z8_native_filmsim_photo **)slots));
             return result;
         }
     }
@@ -517,44 +398,24 @@ uint64_t z8_np_hook_resize(uint64_t ctx)
     int pure_lut = m_ok && active && want_lut && !want_hdf && !want_grain &&
                    container == 0u && (quality == 0u || quality == 3u) &&
                    cfg.raw_apply == Z8_RAW_APPLY_OFF;
-    int combo = m_ok && quality == 0u && container == 0u && want_lut &&
-                want_hdf && want_grain && cfg.raw_apply == Z8_RAW_APPLY_OFF;
 #if FILMSIM_HDA_ENABLED
     int hda_busy = can_hda_overflow && eng && z8_hdf_async_worker_active(eng) &&
                    __atomic_load_n(&eng->defer_count, __ATOMIC_ACQUIRE) != 0u;
 #else
     int hda_busy = 0;
 #endif
-    int begun = (!hda_busy && slots[0])
-                    ? z8_np_begin_nfsp(slots, ctx, &cfg, seq,
-                                       can_hda_overflow, no_wait_when_busy,
-                                       pure_lut, combo)
-                    : 0;
-    if (begun > 0) {
-        if (!nfsp_only && m_ok && quality == 0u) {
-            z8_fpt_inc(&fpt->route_nfsp_rawjpg_off);
-        } else if (!nfsp_only) {
-            z8_fpt_inc(&fpt->route_nfsp_jpg_only);
-        } else {
-            z8_fpt_inc(&fpt->route_nfsp_other);
-        }
-        z8_fpt_touch(fpt);
+    int begun = 0;
+    if (!hda_busy && slots[0]) {
+        begun = z8_np_begin_nfsp(slots, ctx, &cfg, seq,
+                                 can_hda_overflow, no_wait_when_busy, pure_lut);
     }
 #if FILMSIM_HDA_ENABLED
-    else if (!begun && can_hda_overflow) {
-        z8_fpt_inc(&fpt->route_hda_overflow);
-        z8_fpt_touch(fpt);
+    if (!begun && can_hda_overflow) {
         z8_hdf_async_on_resize_deferred(eng, ctx, &cfg, seq, want_lut, want_hdf, want_grain);
     }
 #endif
+    (void)begun;
     uint64_t result = z8_np_original_resize(ctx);
-    uint32_t route = (begun > 0 ? 3u : (begun < 0 ? 5u : 4u)) |
-                     (pure_lut ? (1u << 8) : 0u) |
-                     (combo ? (1u << 9) : 0u) |
-                     (can_hda_overflow ? (1u << 10) : 0u) |
-                     (hda_busy ? (1u << 11) : 0u);
-    z8_play_diag_photo(Z8_PDG_PHOTO_RESIZE_EXIT, seq, route,
-                       z8_play_diag_state4((struct z8_native_filmsim_photo **)slots));
     filmsim_runtime_note_photo_activity();
     return result;
 }
@@ -607,10 +468,6 @@ uint64_t z8_np_hook_cleanup(uint64_t outer)
     filmsim_runtime_note_photo_activity();
     struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_COUNT];
     z8_np_load_slots(slots);
-    uint32_t outer32 = (uint32_t)outer;
-    z8_play_diag_photo(Z8_PDG_PHOTO_CLEANUP_ENTER, outer32,
-                       z8_play_diag_state4((struct z8_native_filmsim_photo **)slots),
-                       0xFFu);
     struct z8_native_filmsim_photo *p = 0;
     uint64_t g = 0u;
     for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
@@ -632,41 +489,14 @@ uint64_t z8_np_hook_cleanup(uint64_t outer)
         }
     }
     uint64_t cleanup_t0 = filmsim_runtime_time_us();
-    int cleanup_cancelled = 0;
     while (p && !z8_nfsp_cleanup_poll(p, g)) {
         uint64_t now = filmsim_runtime_time_us();
         if (cleanup_t0 && now >= cleanup_t0 && now - cleanup_t0 >= UINT64_C(5000000) &&
             __atomic_load_n(&p->generation, __ATOMIC_ACQUIRE) == g) {
             z8_nfsp_cancel(p);
-            cleanup_cancelled = 1;
-            z8_fpt_inc(&z8_xgp_probe_telem()->fix_cleanup_cancel);
         }
         Z8_NP_SLEEP_1MS(p);
     }
-    uint64_t cleanup_t1 = filmsim_runtime_time_us();
-    uint32_t cleanup_us = z8_fpt_clamp_us(cleanup_t1 >= cleanup_t0 ? cleanup_t1 - cleanup_t0 : 0u);
-    volatile Z8XgpProbe *xgp_cleanup = z8_xgp_probe_telem();
-    __atomic_store_n(&xgp_cleanup->cleanup_wait_us, cleanup_us, __ATOMIC_RELAXED);
-    if (cleanup_us >= 2000u) {
-        z8_xgp_event(xgp_cleanup, Z8_XGP_EVT_CLEANUP_WAIT);
-        z8_fpt_log_arm(z8_photo_perf_telem(), (uint32_t)cleanup_t1, 0u);
-    }
-    unsigned matched_idx = 0xFFu;
-    for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
-        if (slots[i] == p) {
-            matched_idx = i;
-            break;
-        }
-    }
-    volatile Z8PlayDiag *pd = z8_play_diag_telem();
-    if (pd) {
-        (void)z8_play_diag_inc(&pd->photo_cleanup);
-    }
-    z8_play_diag_photo(Z8_PDG_PHOTO_CLEANUP_EXIT, outer32,
-                       cleanup_us | (cleanup_cancelled ? (1u << 31) : 0u),
-                       (matched_idx & 0xFFu) |
-                           ((z8_play_diag_state4((struct z8_native_filmsim_photo **)slots) &
-                             0xFFFFFFu) << 8));
 #if FILMSIM_HDA_ENABLED
     Z8HdfAsyncEngine *eng = filmsim_runtime_async_hdf();
     if (eng) {
@@ -756,7 +586,6 @@ uint64_t z8_np_hook_engine_ex(uint64_t engine, void *params, uint64_t outer,
         }
         if (waitp) {
             uint64_t t0 = filmsim_runtime_time_us();
-            uint64_t t_probe = t0;
             for (;;) {
                 uint32_t ph = __atomic_load_n(&waitp->phase, __ATOMIC_ACQUIRE);
                 if (ph != Z8_NFSP_PENDING && ph != Z8_NFSP_COPY &&
@@ -772,15 +601,6 @@ uint64_t z8_np_hook_engine_ex(uint64_t engine, void *params, uint64_t outer,
                     break;
                 }
                 Z8_NP_SLEEP_1MS(waitp);
-            }
-            if (t_probe) {
-                uint64_t t1 = filmsim_runtime_time_us();
-                if (t1 >= t_probe) {
-                    volatile Z8LutLifeProbe *lp = z8_lut_life_probe_telem();
-                    z8_lut_life_inc(&lp->nfsp_engine_waits);
-                    __atomic_store_n(&lp->nfsp_engine_wait_us,
-                                     z8_fpt_clamp_us(t1 - t_probe), __ATOMIC_RELAXED);
-                }
             }
             for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
                 if (slots[i] &&
@@ -851,7 +671,6 @@ uint64_t z8_np_hook_engine_ex(uint64_t engine, void *params, uint64_t outer,
         }
         z8_nfsp_engine_end(owner, result);
     }
-    filmsim_runtime_note_photo_activity();
 #if FILMSIM_HDA_ENABLED
     else if (want_hda_cap && result == 1u) {
         /* Strictly non-blocking capture of stock HW JPEG params + coding-stream digest
@@ -859,6 +678,7 @@ uint64_t z8_np_hook_engine_ex(uint64_t engine, void *params, uint64_t outer,
         z8_hdf_async_on_engine_capture(eng, outer, (uint32_t)engine, pre_params, engine_slot);
     }
 #endif
+    filmsim_runtime_note_photo_activity();
     return result;
 }
 
@@ -873,12 +693,6 @@ void z8_np_review_wait(struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_COUNT]
                        Z8HdfAsyncEngine *eng, uint64_t outer)
 {
     (void)eng;
-    volatile Z8PhotoPerfTelem *fpt = z8_photo_perf_telem();
-    z8_fpt_set(&fpt->review_last_flags, 0u);
-    z8_fpt_set(&fpt->review_last_wait_us, 0u);
-    z8_fpt_set(&fpt->review_last_scaler_us, 0u);
-    z8_fpt_set(&fpt->review_last_post_us, 0u);
-    z8_fpt_set(&fpt->review_last_render_us, 0u);
     for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
         if (slots[i]) {
             z8_nfsp_review_mark_priority(slots[i], outer);
@@ -905,8 +719,6 @@ void z8_np_review_wait(struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_COUNT]
         return;
     }
     uint64_t t0 = filmsim_runtime_time_us();
-    z8_fpt_flag_or(&fpt->review_last_flags, Z8_FPT_RV_FLAG_WAIT);
-    z8_fpt_inc(&fpt->review_wait_count);
     for (unsigned w = 0u; w < 3000u; ++w) {
         struct z8_native_filmsim_photo *wait_slot = 0;
         for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
@@ -938,12 +750,6 @@ void z8_np_review_wait(struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_COUNT]
             Z8_NP_SLEEP_1MS(slots[0]);
         }
     }
-    uint64_t t_end = filmsim_runtime_time_us();
-    if (t0 && t_end >= t0) {
-        uint32_t w_us = z8_fpt_clamp_us(t_end - t0);
-        z8_fpt_set(&fpt->review_last_wait_us, w_us);
-    }
-    z8_fpt_touch(fpt);
 }
 
 uint64_t z8_np_hook_review_scaler(void *params, uint64_t outer)
@@ -955,13 +761,10 @@ uint64_t z8_np_hook_review_scaler(void *params, uint64_t outer)
 #else
     Z8HdfAsyncEngine *eng = 0;
 #endif
-    uint64_t t_hook0 = filmsim_runtime_time_us();
-    volatile Z8PhotoPerfTelem *fpt = z8_photo_perf_telem();
     /* Bounded deadlock-free wait (<= 3000 ms) ONLY while CPU2 photo_worker owns this
      * exact shot in NFSP (PENDING/COPY/PROCESS) or HDA1 (RAM slot grading), prioritizing
      * the reviewed shot ahead of all queued burst work! */
     z8_np_review_wait(slots, eng, outer);
-    z8_fpt_flag_or(&fpt->review_last_flags, Z8_FPT_RV_FLAG_SCALER);
     struct z8_native_filmsim_photo *owner = 0;
 #if FILMSIM_HDA_ENABLED
     uint32_t hda_jidx = UINT32_C(0xFFFFFFFF);
@@ -985,14 +788,6 @@ uint64_t z8_np_hook_review_scaler(void *params, uint64_t outer)
         z8_hdf_async_review_note_scaler_swap(eng);
     }
 #endif
-    if (owner) {
-        z8_fpt_flag_or(&fpt->review_last_flags, Z8_FPT_RV_FLAG_SWAP_NFSP);
-    }
-#if FILMSIM_HDA_ENABLED
-    else if (hda_swapped) {
-        z8_fpt_flag_or(&fpt->review_last_flags, Z8_FPT_RV_FLAG_SWAP_HDA);
-    }
-#endif
     uint64_t result = Z8_NP_CALL_REVIEW_SCALER(swapped ? local : params);
     if (owner) {
         z8_nfsp_review_end(owner);
@@ -1002,12 +797,6 @@ uint64_t z8_np_hook_review_scaler(void *params, uint64_t outer)
         z8_hdf_async_review_end(eng, hda_jidx);
     }
 #endif
-    uint64_t t_hook1 = filmsim_runtime_time_us();
-    if (t_hook0 && t_hook1 >= t_hook0) {
-        z8_fpt_set(&fpt->review_last_scaler_us, z8_fpt_clamp_us(t_hook1 - t_hook0));
-        z8_fpt_touch(fpt);
-        z8_fpt_log_arm(fpt, (uint32_t)t_hook1, 120000u);
-    }
     return result;
 }
 
@@ -1051,23 +840,8 @@ static Z8_NP_LOG_SECT uint64_t z8_np_review_func_body(uint64_t ctx)
     if (!cfg_ok || (!want_hdf && !want_grain && !want_lut)) {
         return result;
     }
-    uint64_t tp0 = filmsim_runtime_time_us();
     int post_ok = z8_hdf_async_review_post_grade(eng, ctx, &cfg, want_hdf, want_grain);
-    uint64_t tp1 = filmsim_runtime_time_us();
-    volatile Z8PhotoPerfTelem *fpt = z8_photo_perf_telem();
-    z8_fpt_flag_or(&fpt->review_last_flags, Z8_FPT_RV_FLAG_POST_RAN);
-    if (post_ok) {
-        z8_fpt_flag_or(&fpt->review_last_flags, Z8_FPT_RV_FLAG_POST_OK);
-        z8_fpt_inc(&fpt->review_fast_ok);
-    } else {
-        z8_fpt_inc(&fpt->review_fast_fail);
-    }
-    if (tp0 && tp1 >= tp0) {
-        uint32_t post_us = z8_fpt_clamp_us(tp1 - tp0);
-        z8_fpt_set(&fpt->review_last_post_us, post_us);
-        z8_fpt_max(&fpt->review_fast_max_us, post_us);
-        z8_fpt_touch(fpt);
-    }
+    (void)post_ok;
     return result;
 #else
     (void)ctx;
@@ -1077,21 +851,7 @@ static Z8_NP_LOG_SECT uint64_t z8_np_review_func_body(uint64_t ctx)
 
 uint64_t z8_np_hook_review_func(uint64_t ctx)
 {
-    uint64_t t0 = filmsim_runtime_time_us();
-    volatile Z8PhotoPerfTelem *fpt = z8_photo_perf_telem();
-    z8_fpt_set(&fpt->review_last_flags, 0u);
-    z8_fpt_set(&fpt->review_last_func_us, 0u);
-    z8_fpt_set(&fpt->review_last_post_us, 0u);
-    z8_fpt_set(&fpt->review_last_render_us, 0u);
-    uint64_t result = z8_np_review_func_body(ctx);
-    uint64_t t1 = filmsim_runtime_time_us();
-    z8_fpt_flag_or(&fpt->review_last_flags, Z8_FPT_RV_FLAG_FUNC);
-    if (t0 && t1 >= t0) {
-        z8_fpt_set(&fpt->review_last_func_us, z8_fpt_clamp_us(t1 - t0));
-        z8_fpt_touch(fpt);
-        z8_fpt_log_arm(fpt, (uint32_t)t1, 120000u);
-    }
-    return result;
+    return z8_np_review_func_body(ctx);
 }
 
 /* Issue #3 HIF 10-bit 4:2:0 HEVC Still Encoder Hooks:

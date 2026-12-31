@@ -26,8 +26,6 @@ extern int v71nf_ext_menu_lookup_text(int32_t language, uint32_t text_id,
                                       const uint16_t **text_out, uint32_t *bytes_out);
 extern void v71nf_ext_cfg_on_card_change(void);
 extern void v71nf_ext_cfg_c64_pre_shutdown_flush(void);
-extern void z8_nf_ptp_poll(void);
-extern void z8_nf_ptp_quiesce(void);
 extern uint32_t z8_sq_osd_status(void);
 extern uint32_t z8_sq_effective_orient(void);
 extern uint32_t z8_sq_osd_pose_rot(uint32_t vw, uint32_t vh);
@@ -187,7 +185,6 @@ uint64_t live_ui_system_dispatch(void *message,uint32_t sync) {
      * C64 NP3 slots, swap to safe stock proxy BEFORE Phase-1 NOR Save, then dispatch
      * straight into stock system_dispatch (via pb_system_entry at 0x40d60ecc). */
     if(u&&event==7u) {
-        z8_nf_ptp_quiesce();
         v71nf_ext_cfg_c64_pre_shutdown_flush();
         live_runtime_power_off_sync();
         u->c64_saved_photo_pc=*(volatile uint32_t *)(uintptr_t)UINT64_C(0xa02983cf8);
@@ -840,10 +837,9 @@ void live_ui_evf_flush(struct live_runtime *r) {
 __attribute__((minsize))
 void live_ui_poll(void) {
     UiState *u=ui();if(!u)return;
-    if(atomic_load(&u->shutdown)){z8_nf_ptp_quiesce();hide(u);filmsim_runtime_on_stop();return;}
+    if(atomic_load(&u->shutdown)){hide(u);filmsim_runtime_on_stop();return;}
     if(atomic_load(&u->standby_pause)){hide(u);return;}
     photo_ui_sync_parent_gate();
-    z8_nf_ptp_poll();
     /* FilmSim MUST ALWAYS be polled unconditionally, independent of livephoto.wlm! */
     filmsim_runtime_ui_poll();
     int lp_en=livephoto_is_module_loaded();
