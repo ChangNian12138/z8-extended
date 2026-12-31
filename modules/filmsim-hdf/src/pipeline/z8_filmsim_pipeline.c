@@ -9,9 +9,9 @@
 #if !defined(FILMSIM_HOST_TEST) && !defined(V71R7_HOST_TEST) && \
     __has_include("v71r7_lut_abi.h")
 #include "v71r7_lut_abi.h"
-#define FS_GRAIN_SPEED_GATE 1
+#define FS_EFFECT_SPEED_GATE 1
 #else
-#define FS_GRAIN_SPEED_GATE 0
+#define FS_EFFECT_SPEED_GATE 0
 #endif
 
 static void fs_zero(void *dst, size_t n)
@@ -161,6 +161,11 @@ void z8_filmsim_cfg_normalize(Z8FilmSimConfig *cfg)
 
 int z8_filmsim_cfg_needs_hdf(const Z8FilmSimConfig *cfg)
 {
+#if FS_EFFECT_SPEED_GATE
+    if (!v71r7_lut_cont_speed_allowed()) {
+        return 0;
+    }
+#endif
     return cfg && cfg->hdf_level >= Z8_HDF_WEAK && cfg->hdf_level <= Z8_HDF_STRONG;
 }
 
@@ -169,7 +174,7 @@ int z8_filmsim_cfg_needs_grain(const Z8FilmSimConfig *cfg)
     if (!cfg) {
         return 0;
     }
-#if FS_GRAIN_SPEED_GATE
+#if FS_EFFECT_SPEED_GATE
     if (!v71r7_lut_cont_speed_allowed()) {
         return 0;
     }

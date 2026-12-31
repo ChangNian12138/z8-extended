@@ -446,7 +446,7 @@ __attribute__((always_inline)) static inline int ext_speed_disabled_row(uint32_t
         return !safe_bypass && row == 2u;
     }
     if (view == VIEW_FILMSIM) {
-        return row >= 1u && row <= 4u;
+        return row >= 1u && row <= 6u;
     }
     if (view == VIEW_LUT) {
         return row >= 1u && row <= 6u;
@@ -854,7 +854,7 @@ static void format_row(const ExtUiCtx *u, const ExtSnapshot *s, uint32_t row, ui
         else if (row == 1u) {
             int grain_on = (s->fs_cfg.film_style == Z8_STYLE_NIKON_ZF &&
                             s->fs_cfg.zf_intensity > 0u);
-            int fs_on = (s->fs_cfg.hdf_level > 0u) || (speed_ok && grain_on);
+            int fs_on = speed_ok && ((s->fs_cfg.hdf_level > 0u) || grain_on);
             wb_kv_lbl(b, &k_r_filmsim, fs_on ? &k_on : &k_off, lang);
         } else if (row == 2u) {
             int lut_on = speed_ok && s->lut_state.master_on;
@@ -935,7 +935,8 @@ static void format_row(const ExtUiCtx *u, const ExtSnapshot *s, uint32_t row, ui
             wb_kv_lbl(b, &k_fs_size, sz, lang);
         } else if (row == 4u) wb_kv_lbl(b, &k_fs_blur, s->fs_cfg.zf_blur_mode ? &k_sharp : &k_zf_exact, lang);
         else if (row == 5u) {
-            const ExtLabel4 *hl = (s->fs_cfg.hdf_level == 1u) ? &k_weak :
+            const ExtLabel4 *hl = (!speed_ok || s->fs_cfg.hdf_level == 0u) ? &k_off :
+                                  (s->fs_cfg.hdf_level == 1u) ? &k_weak :
                                   (s->fs_cfg.hdf_level == 2u) ? &k_medium :
                                   (s->fs_cfg.hdf_level == 3u) ? &k_strong : &k_off;
             wb_kv_lbl(b, &k_fs_hdf, hl, lang);
@@ -1322,8 +1323,7 @@ static void render_view(ExtUiCtx *u, uint8_t *page, int relayout, int restore_ro
             int gray = (u->view == VIEW_AF_OPT && af_row(u->view, i) == 2u &&
                         snap.af_follow_subject) ||
                        ext_speed_disabled_row(u->view, i, snap.safe_bypass ? 1 : 0);
-            if (!gray && !snap.safe_bypass && u->view == VIEW_ROOT && i == 1u && !speed_ok &&
-                snap.fs_cfg.hdf_level == 0u) {
+            if (!gray && !snap.safe_bypass && u->view == VIEW_ROOT && i == 1u && !speed_ok) {
                 gray = 1;
             }
             ROM_ITEM_GRAY(page, EXT_ROW_BASE_ITEM + i, gray);
