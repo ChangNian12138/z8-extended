@@ -16,6 +16,7 @@
 #include "photo_menu.h"
 #include "lut_runtime.h"
 #include "layer0_provider.h"
+#include "photo_service.h"
 
 #define FN(address, type) ((type)(uintptr_t)UINT64_C(address))
 #define ROM_CARD_OPEN   FN(0x402dd4f8, int32_t  (*)(const char *, uint32_t, uint32_t))
@@ -972,15 +973,17 @@ static int step_job(PhotoMenuCtx *ctx) {
     switch (w->job) {
     case JOB_DRAIN:
         release_cube_stream(ctx);
-        deactivate_lut_core(ctx);
         if (w->name[0]) {
+            /* Keep the previous LUT live while streaming the next .cube; JOB_PREPARE
+             * swaps atomically and fail_job/JOB_CLEAN_ERROR deactivates on any error. */
             w->job = JOB_OPEN_CUBE;
             publish_status(ctx, PHOTO_READING, FX_OK, 0u, 0u);
-        } else {
-            w->job = w->restore ? JOB_NONE : JOB_SAVE;
-            if (w->restore) publish_status(ctx, PHOTO_NO_LUT, FX_OK, 0u, 0u);
+            return 1;
         }
-        break;
+        deactivate_lut_core(ctx);
+        w->job = w->restore ? JOB_NONE : JOB_SAVE;
+        if (w->restore) publish_status(ctx, PHOTO_NO_LUT, FX_OK, 0u, 0u);
+        return w->job != JOB_NONE ? 1 : 0;
 
     case JOB_OPEN_CUBE: {
         char full_path[PHOTO_PATH_BYTES];
@@ -1013,7 +1016,7 @@ static int step_job(PhotoMenuCtx *ctx) {
         }
         w->job = JOB_READ_CUBE;
         publish_status(ctx, PHOTO_READING, FX_OK, 0u, 0u);
-        break;
+        return 1;
     }
 
     case JOB_READ_CUBE: {
@@ -1069,7 +1072,7 @@ static int step_job(PhotoMenuCtx *ctx) {
             }
             w->job = JOB_PREPARE;
             publish_status(ctx, PHOTO_PREPARING, FX_OK, 0u, w->cube_bytes);
-            break;
+            return 1;
         }
         if (probing_overflow) {
             fail_job(ctx, FX_BOUNDS);
@@ -1085,7 +1088,7 @@ static int step_job(PhotoMenuCtx *ctx) {
         }
         w->cube_bytes += got;
         publish_status(ctx, PHOTO_READING, FX_OK, w->cube_bytes, 0u);
-        break;
+        return 1;
     }
 
     case JOB_PREPARE: {
@@ -1211,6 +1214,35 @@ static void update_drive_mode(PhotoMenuCtx *ctx, char drive) {
 
 static int lut_worker_enabled(void) {
     return v71r7_lut_is_module_loaded() && (v71r7_lut_effective_master_on() != 0u);
+}
+
+/* photo_service.h: used by other modules */
+_Static_assert(PHOTO_SERVICE_NAMES == PHOTO_FILES_PER_PAGE && PHOTO_SERVICE_NAME_BYTES == FX_Z8_LUT_NAME_BYTES &&
+               PHOTO_SERVICE_PATH_BYTES == FX_Z8_LUT_PATH_BYTES, "photo_service.h repeats these sizes");
+
+int photo_service_enabled(void) {
+    return lut_worker_enabled();
+}
+
+uint32_t photo_service_state(void) {
+    uint32_t phase = photo_lut_status().phase;
+    if (phase == PHOTO_NO_LUT || phase == PHOTO_MODULE_DISABLED) return PHOTO_SERVICE_NONE;
+    if (phase == PHOTO_READY) return PHOTO_SERVICE_ACTIVE;
+    return phase == PHOTO_QUEUED || phase == PHOTO_READING || phase == PHOTO_PREPARING || phase == PHOTO_CLEAR_RETIRING
+               ? PHOTO_SERVICE_BUSY : PHOTO_SERVICE_ERROR;
+}
+
+int photo_service_scan(const char *folder, const char *after,
+                       char names[PHOTO_SERVICE_NAMES][PHOTO_SERVICE_NAME_BYTES], int *more) {
+    PhotoMenuCtx *ctx = photo_menu_ctx();
+    PhotoPage page;
+    if (!ctx || !lut_worker_enabled() || !io_admit(ctx, 0)) return -1;
+    int ok = photo_catalog_scan_directory(folder, after[0] != 0, after, &page);
+    fx_z8_lut_io_drop(v71r7_io_gate());
+    if (!ok) return -1;
+    memcpy(names, page.names, sizeof(page.names));
+    *more = page.next != 0u;
+    return (int)page.count;
 }
 
 static uint32_t lut_anchor_enable_epoch(void) {

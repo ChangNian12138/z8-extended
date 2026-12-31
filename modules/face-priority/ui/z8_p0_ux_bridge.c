@@ -144,7 +144,7 @@ void z8_p0_grid_open_source_pick_slot(uint8_t target_slot, uint8_t replace_pose_
     st.mode                = (uint8_t)P0_GRID_MODE_SOURCE_PICK;
     st.source_cursor       = (uint8_t)P0_SRC_PHOTO_CAPTURE;
     st.source_target_slot  = (int8_t)slot;
-    st.source_from_actions = 0u;
+    st.ui_flags           &= (uint8_t)~P0_GRID_FLAG_SRC_FROM_ACT;
     st.source_replace_pose = (replace_pose_1based <= 4u) ? replace_pose_1based : 0u;
     gv->c0.grid       = st;
     gv->c0.sub_mode   = st.mode;
@@ -230,6 +230,7 @@ void z8_p0_grid_build_slots(P0GridPersonSlot out_slots[P0_GRID_SLOTS],
     }
 }
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 void z8_p0_grid_render_into_buf(const Z8FaceVault *vault,
                                 uint64_t           now_us,
                                 uint8_t           *rgba_600x380) {
@@ -265,6 +266,7 @@ void z8_p0_grid_render_into_buf(const Z8FaceVault *vault,
     gv->c0.active_person_mask = mask;
     gv->c0.vault_gen_seen     = vgen1;
 }
+#endif /* !Z8_UI_LVGL */
 
 int z8_p0_grid_handle_keys(int               in_any_lv,
                            const uint8_t    *raw_body,
@@ -284,7 +286,7 @@ int z8_p0_grid_handle_keys(int               in_any_lv,
     P0GridPersonSlot slots[P0_GRID_SLOTS];
     z8_p0_grid_build_slots(slots, vault);
 
-    uint8_t cur_mask = p0_face_grid_decode_hw_keys(raw_body, decoded_words, 1);
+    uint16_t cur_mask = p0_face_grid_decode_hw_keys(raw_body, decoded_words, 1);
     P0FaceGridState st = gv->c0.grid;
     uint8_t repl_pose = (st.source_replace_pose <= 4u) ? st.source_replace_pose : 0u;
     P0GridEvent ev;
@@ -890,15 +892,15 @@ P0_UX_DIR_SEC int z8_p0_direct_handle_keys(const uint8_t *raw_body, uint32_t *de
         }
     }
 
-    uint8_t cur_mask = p0_face_grid_decode_hw_keys(raw_body, decoded_words, 1);
-    /* Strictly strip all navigation/OK/MENU/PLAY/S2 bits so nothing leaks to LiveView or Menu */
+    uint16_t cur_mask = p0_face_grid_decode_hw_keys(raw_body, decoded_words, 1);
+    /* Strictly strip all navigation/OK/MENU/PLAY/DELETE/S2 bits so nothing leaks to LiveView or Menu */
     decoded_words[0] &= ~UINT32_C(0x400080F0);
-    decoded_words[1] &= ~UINT32_C(0x00008003);
+    decoded_words[1] &= ~UINT32_C(0x0000C003);
     decoded_words[2] &= ~UINT32_C(0x00108000);
 
-    uint8_t prev = (uint8_t)(gv->dir_c0.nav_prev & 0xFFu);
+    uint16_t prev = (uint16_t)(gv->dir_c0.nav_prev & 0xFFFFu);
     gv->dir_c0.nav_prev = (uint32_t)cur_mask;
-    uint8_t edge = (uint8_t)(cur_mask & (uint8_t)(~prev));
+    uint16_t edge = (uint16_t)(cur_mask & (uint16_t)(~prev));
     if (edge == 0u) return 1;
 
     /* Never allow cancellation while card write is in flight */
@@ -1283,9 +1285,24 @@ P0_UX_DIR_SEC int z8_p0_direct_poll(Z8Pbf *p, uint64_t now_us, int paused, char 
         if (job == PBJ_REPLY) { PBF_SET(p->job, PBJ_IDLE); job = PBJ_IDLE; }
         if (job != PBJ_IDLE) return 1;
 
-        /* Wait 50 ms after DCF finalize+close for FAT directory flush certainty */
+        /* Wait for physical S2 release + DCF quiesce before card read / NPU:
+         *  - Single-shot (burst_extra_cnt == 0): 50 ms after DCF finalize+close (unchanged).
+         *  - Burst shot (s2_phys_down == 1 or burst_extra_cnt > 0): stay in IDLE while S2 is
+         *    physically held (with an 8 s + 500 ms DCF-silence safety cap), then wait 250 ms
+         *    after the latest photo DCF activity so all burst frames finish flushing cleanly. */
         uint64_t cus = dc->dcf.closed_us;
-        if (cus != 0u && now_us >= cus && (now_us - cus) < UINT64_C(50000)) return 1;
+        uint64_t aus = P0_LDAR(dc->dcf.last_activity_us);
+        uint64_t quiet_ref = (aus > cus) ? aus : cus;
+        uint32_t burst_n = P0_LDAR(dc->dcf.burst_extra_cnt);
+        uint64_t wait_us = (burst_n != 0u) ? UINT64_C(250000) : UINT64_C(50000);
+        uint8_t  s2_down = __atomic_load_n(&sh->key_filter.s2_phys_down, __ATOMIC_ACQUIRE);
+        if (s2_down != 0u) {
+            int stale_s2 = (cus != 0u && now_us >= cus && (now_us - cus) >= UINT64_C(8000000) &&
+                            quiet_ref != 0u && now_us >= quiet_ref &&
+                            (now_us - quiet_ref) >= UINT64_C(500000)) ? 1 : 0;
+            if (!stale_s2) return 1;
+        }
+        if (quiet_ref != 0u && now_us >= quiet_ref && (now_us - quiet_ref) < wait_us) return 1;
 
         if (out_path) {
             for (uint32_t i = 0u; i < 31u; ++i) {

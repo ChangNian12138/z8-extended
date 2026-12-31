@@ -153,10 +153,6 @@ static uint32_t vfs_read_common(int32_t fd, void *dst, uint32_t n, uint32_t *got
     conc_vfs_fd_t *f = &g_conc.vfs_fds[fd];
     conc_vfs_file_t *vf = &g_conc.vfs_files[f->file_idx];
     uint32_t rnum = __atomic_add_fetch(&g_conc.ldr_card_reads_total, 1u, __ATOMIC_SEQ_CST);
-    uint32_t flip_r = __atomic_load_n(&g_conc.ldr_flip_ipu_busy_on_read, __ATOMIC_ACQUIRE);
-    if (flip_r != 0u && rnum == flip_r) {
-        __atomic_store_n(&g_conc.ipu_busy_mask, 1u, __ATOMIC_SEQ_CST);
-    }
     void (*cb)(uint32_t, const char *) = __atomic_load_n(&g_conc.on_card_read, __ATOMIC_ACQUIRE);
     char path_copy[96];
     strncpy(path_copy, vf->path, sizeof(path_copy) - 1u);
@@ -217,7 +213,7 @@ static int ldr_dcache_civac(void *u, void *addr, uint32_t bytes) {
     uintptr_t ip = (uintptr_t)g_conc.ipu_target;
     int is_live_slot3 = (a >= s3 && a < s3 + CONC_SLOT3_ARENA_SZ);
     int is_live_cpu   = (a >= a1 && a < a1 + 262144u) || (a >= l5 && a < l5 + 131072u);
-    int is_live_ipu   = (a >= ip && a < ip + CONC_L744_TARGET_SZ);
+    int is_live_ipu   = (a >= ip && a < ip + CONC_IPU_SLOT_SZ);
     if (is_live_slot3 || is_live_cpu || is_live_ipu) {
         __atomic_add_fetch(&g_conc.ldr_live_civac_hits, 1u, __ATOMIC_SEQ_CST);
         if (is_live_slot3 && __atomic_load_n(&g_conc.slot3_reader_now, __ATOMIC_SEQ_CST) != 0u) {
@@ -265,21 +261,6 @@ static void ldr_c2_hw_status(void *u, uint32_t *st, uint8_t *fw2, uint8_t *flt) 
 static int ldr_ipu_reboot(void *u) {
     (void)u;
     __atomic_add_fetch(&g_conc.ldr_ipu_reboot_calls, 1u, __ATOMIC_SEQ_CST);
-    if (__atomic_load_n(&g_conc.ldr_fail_ipu_reboot, __ATOMIC_ACQUIRE) != 0u) {
-        if (__atomic_load_n(&g_conc.ldr_flip_busy_on_reboot_fail, __ATOMIC_ACQUIRE) != 0u) {
-            __atomic_store_n(&g_conc.ipu_busy_mask, 1u, __ATOMIC_SEQ_CST);
-        }
-        return 0; /* 0 = reboot failed */
-    }
-    volatile Z8IpuL744LockBlock *blk =
-        (volatile Z8IpuL744LockBlock *)(uintptr_t)&g_conc.hub.reserved_tail[0];
-    if (blk->magic == Z8_IPU_L744_LOCK_MAGIC && blk->active == 1u) {
-        blk->reapply_count++;
-        g_conc.ipu_dir6_entry = ((uint64_t)blk->locked_size << 32) | (uint64_t)blk->locked_off;
-    } else {
-        g_conc.ipu_dir6_entry = ((uint64_t)Z8_IPU_PCNNP744_SLOT_BYTES << 32) |
-                                (uint64_t)Z8_IPU_PCNNP744_DRAM_OFFSET;
-    }
     __atomic_store_n(&g_conc.ipu_ready_flag, 1u, __ATOMIC_RELEASE);
     return 1; /* 1 = reboot succeeded */
 }
@@ -294,7 +275,7 @@ static int ldr_resolve_slot_mem(
 ) {
     (void)u;
     *out_t = 0ULL; *out_s = 0ULL; *out_b = 0ULL; *out_bsz = 0u;
-    if (sid == Z8_AI_SLOT_FACENP || sid == Z8_AI_SLOT_BIRDNP) {
+    if (sid == Z8_AI_SLOT_FACENP) {
         *out_t = (uint64_t)(uintptr_t)g_conc.slot3_arena;
         *out_s = (uint64_t)(uintptr_t)g_conc.slot3_staging;
         return 1;
@@ -597,72 +578,10 @@ int z8_facenp_infer_e2e_v2(
     return Z8_FACENP_OK;
 }
 
-int z8_birdnp_validate_header_fast(const void *buf, uint32_t bytes) {
-    if (!buf || bytes < (uint32_t)sizeof(Z8BirdNpHeader)) return -1;
-    const Z8BirdNpHeader *h = (const Z8BirdNpHeader *)buf;
-    return (h->magic == Z8_BIRDNP_MAGIC) ? Z8_BIRDNP_OK : -1;
-}
-
-int z8_birdnp_validate_container(const void *buf, uint32_t bytes) {
-    return z8_birdnp_validate_header_fast(buf, bytes);
-}
-
 int z8_facenp_validate_container(const void *buf, uint32_t bytes) {
     if (!buf || bytes < (uint32_t)sizeof(Z8FaceNpHeader)) return -1;
     const Z8FaceNpHeader *h = (const Z8FaceNpHeader *)buf;
     return (h->magic == Z8_FACENP_MAGIC) ? Z8_FACENP_OK : -1;
-}
-
-
-int z8_birdnp_crop_96x64_nv12(
-    const z8_nv12_frame_t *f, int32_t x0, int32_t y0, int32_t x1, int32_t y1,
-    int32_t ex, z8_birdnp_crop_box_t *box, int8_t *out
-) {
-    (void)f; (void)ex;
-    if (box) {
-        box->x0_q8 = x0 << 8; box->y0_q8 = y0 << 8;
-        box->w_q8  = ((x1 > x0) ? (x1 - x0) : 32) << 8;
-        box->h_q8  = ((y1 > y0) ? (y1 - y0) : 32) << 8;
-    }
-    if (out) memset(out, 10, 96u * 64u * 3u);
-    return Z8_BIRDNP_OK;
-}
-
-int z8_birdnp_crop_nv12(
-    const z8_nv12_frame_t *f, int32_t x0, int32_t y0, int32_t x1, int32_t y1,
-    int32_t ex, uint32_t iw, uint32_t ih, z8_birdnp_crop_box_t *box, int8_t *out
-) {
-    (void)iw; (void)ih;
-    return z8_birdnp_crop_96x64_nv12(f, x0, y0, x1, y1, ex, box, out);
-}
-
-int z8_birdnp_infer_e2e(
-    const void *b, uint32_t nb, uint32_t dv, const int8_t *in,
-    int8_t *sc, uint32_t sb, void *ar, uint32_t ad,
-    const z8_facenp_dsp_ops_t *ops, Z8BirdNpResult *res
-) {
-    (void)b; (void)nb; (void)dv; (void)in; (void)sc; (void)sb; (void)ar; (void)ad;
-    conc_ws_enter(Z8_AI_RFLAG_SLOT3);
-    __atomic_add_fetch(&g_conc.bird_infer_calls, 1u, __ATOMIC_RELAXED);
-    if (__atomic_load_n(&g_conc.c2_route_worker_to_real_dispatch, __ATOMIC_ACQUIRE) && ops && ops->run_registry) {
-        int drc = ops->run_registry(ops->user, 1u, dv + 0x1000u, ad + 0x1000u, ad + 0x13000u,
-                                    (const uint8_t *)b, nb, NULL, 0u, NULL, 0u);
-        if (drc != 0) {
-            conc_ws_leave(Z8_AI_RFLAG_SLOT3);
-            return -20;
-        }
-    }
-    if (res) {
-        memset(res, 0, sizeof(*res));
-        res->is_bird = 1;
-        res->bird_logit_q12 = 8192;
-        res->re_visible = 1;
-        res->re_vis_logit_q12 = 6000;
-        res->re_x_q15 = 16384;
-        res->re_y_q15 = 16384;
-    }
-    conc_ws_leave(Z8_AI_RFLAG_SLOT3);
-    return Z8_BIRDNP_OK;
 }
 
 /* ============================================================================
@@ -719,22 +638,6 @@ uint8_t *conc_make_z8m1_facenp(uint32_t *out_sz, uint32_t tag_byte) {
     return wrapped;
 }
 
-uint8_t *conc_make_z8m1_birdnp(uint32_t *out_sz, uint32_t tag_byte) {
-    const uint32_t pay_sz = 4096u;
-    uint8_t *pay = (uint8_t *)calloc(1u, pay_sz);
-    assert(pay != NULL);
-    Z8BirdNpHeader *h = (Z8BirdNpHeader *)pay;
-    h->magic = Z8_BIRDNP_MAGIC;
-    h->version = 1u;
-    h->total_bytes = pay_sz;
-    h->in_w = 96u;
-    h->in_h = 64u;
-    pay[256] = (uint8_t)(tag_byte & 0xFFu);
-    uint8_t *wrapped = wrap_z8m1(Z8_AI_SLOT_BIRDNP, Z8_AI_MAGIC_BIRDNP, pay, pay_sz, out_sz);
-    free(pay);
-    return wrapped;
-}
-
 uint8_t *conc_make_z8m1_a1a(uint32_t *out_sz, uint32_t tag_byte) {
     const uint32_t pay_sz = (uint32_t)sizeof(z8_a1a_model_t);
     uint8_t *pay = (uint8_t *)calloc(1u, pay_sz);
@@ -743,6 +646,7 @@ uint8_t *conc_make_z8m1_a1a(uint32_t *out_sz, uint32_t tag_byte) {
     m->magic = Z8_A1A_MODEL_MAGIC;
     m->version = Z8_A1A_MODEL_VERSION;
     m->total_bytes = pay_sz;
+    m->model_fingerprint = 0xA1A00000u | (tag_byte & 0xFFu);
     pay[256] = (uint8_t)(tag_byte & 0xFFu);
     uint8_t *wrapped = wrap_z8m1(Z8_AI_SLOT_FACE_A1A, Z8_A1A_MODEL_MAGIC, pay, pay_sz, out_sz);
     free(pay);
@@ -757,13 +661,15 @@ uint8_t *conc_make_z8m1_land5(uint32_t *out_sz, uint32_t tag_byte) {
     m->magic = Z8_LAND5_MAGIC;
     m->version = Z8_LAND5_VERSION;
     m->total_bytes = pay_sz;
+    m->model_fingerprint = 0x1A5D0000u | (tag_byte & 0xFFu);
     pay[256] = (uint8_t)(tag_byte & 0xFFu);
     uint8_t *wrapped = wrap_z8m1(Z8_AI_SLOT_FACE_LAND5, Z8_LAND5_MAGIC, pay, pay_sz, out_sz);
     free(pay);
     return wrapped;
 }
 
-uint8_t *conc_make_z8m1_l744(uint32_t *out_sz, uint32_t payload_sz, uint32_t tag_byte) {
+uint8_t *conc_make_z8m1_bird744(uint32_t *out_sz, uint32_t tag_byte) {
+    const uint32_t payload_sz = Z8_IPU_PCNNP744_TOTAL_BYTES;
     uint8_t *pay = (uint8_t *)calloc(1u, payload_sz);
     assert(pay != NULL);
     uint32_t pm_lo = Z8_AI_MAGIC_PCNNP_LO;
@@ -849,9 +755,9 @@ void conc_env_init(void) {
     g_conc.a1a_staging   = (uint8_t *)calloc(1u, (uint32_t)sizeof(z8_a1a_model_t) + 65536u);
     g_conc.land5_target  = (uint8_t *)calloc(1u, (uint32_t)sizeof(z8_land5_model_t) + 65536u);
     g_conc.land5_staging = (uint8_t *)calloc(1u, (uint32_t)sizeof(z8_land5_model_t) + 65536u);
-    g_conc.ipu_target    = (uint8_t *)calloc(1u, CONC_L744_TARGET_SZ);
-    g_conc.ipu_staging   = (uint8_t *)calloc(1u, CONC_L744_TARGET_SZ);
-    g_conc.ipu_rom_bak   = (uint8_t *)calloc(1u, CONC_L744_TARGET_SZ);
+    g_conc.ipu_target    = (uint8_t *)calloc(1u, CONC_IPU_SLOT_SZ);
+    g_conc.ipu_staging   = (uint8_t *)calloc(1u, CONC_IPU_SLOT_SZ);
+    g_conc.ipu_rom_bak   = (uint8_t *)calloc(1u, CONC_IPU_SLOT_SZ);
     g_conc.m1_dsp_pool   = (uint8_t *)calloc(1u, CONC_M1_POOL_SZ);
     g_conc.lv_y          = (uint8_t *)calloc(1u, 384u * 256u);
     g_conc.lv_uv         = (uint8_t *)calloc(1u, 384u * 128u);
@@ -906,8 +812,8 @@ void conc_env_reset(void) {
     memset(g_conc.slot3_arena, 0, CONC_SLOT3_ARENA_SZ);
     memset(g_conc.a1a_target, 0, sizeof(z8_a1a_model_t) + 65536u);
     memset(g_conc.land5_target, 0, sizeof(z8_land5_model_t) + 65536u);
-    memset(g_conc.ipu_target, 0, CONC_L744_TARGET_SZ);
-    memset(g_conc.ipu_rom_bak, 0x5A, CONC_L744_TARGET_SZ);
+    memset(g_conc.ipu_target, 0, CONC_IPU_SLOT_SZ);
+    memset(g_conc.ipu_rom_bak, 0x5A, CONC_IPU_SLOT_SZ);
     memset(g_conc.m1_mgr_buf, 0, sizeof(g_conc.m1_mgr_buf));
 
     /* Fill high-contrast NV12 LiveView texture for sharpness gates */
@@ -924,7 +830,6 @@ void conc_env_reset(void) {
     conc_set_c2_mailbox_idle(1);
     g_conc.ipu_busy_mask = 0u;
     g_conc.ipu_ready_flag = 1u;
-    g_conc.ipu_dir6_entry = 0ULL;
     g_conc.safe_bypass_flag = 0u;
     g_conc.standby_quiesce = 0u;
     g_conc.photo_video_sw = 0u;
@@ -941,12 +846,9 @@ void conc_env_reset(void) {
     g_conc.ldr_c2_probe_count = 0u;
     g_conc.ldr_flip_ipu_busy_on_probe = 0u;
     g_conc.ldr_flip_c2_busy_on_probe = 0u;
-    g_conc.ldr_flip_ipu_busy_on_read = 0u;
     g_conc.ldr_card_reads_total = 0u;
     g_conc.ldr_live_civac_hits = 0u;
     g_conc.ldr_ipu_reboot_calls = 0u;
-    g_conc.ldr_fail_ipu_reboot = 0u;
-    g_conc.ldr_flip_busy_on_reboot_fail = 0u;
     g_conc.ws_active_now = 0u;
     g_conc.ws_max_overlap = 0u;
     g_conc.ws_overlap_violations = 0u;
@@ -958,7 +860,6 @@ void conc_env_reset(void) {
     g_conc.loader_vs_reader_violations = 0u;
     g_conc.c2_inflight_overlap_violations = 0u;
     g_conc.heap_alloc_calls = 0u;
-    g_conc.bird_infer_calls = 0u;
     g_conc.facenp_infer_calls = 0u;
     g_conc.a1a_infer_calls = 0u;
     g_conc.land5_infer_calls = 0u;
@@ -985,7 +886,6 @@ void conc_env_reset(void) {
     g_conc.ldr_ops.resolve_slot_mem   = ldr_resolve_slot_mem;
     g_conc.ldr_ops.ext_slots          = &g_conc.ext_slots;
     g_conc.ldr_ops.ipu_ready_flag     = &g_conc.ipu_ready_flag;
-    g_conc.ldr_ops.ipu_dir6_entry     = &g_conc.ipu_dir6_entry;
 
     /* Wire NF control & AFB1 */
     g_conc.nf_ctrl.magic        = Z8_NF_CTRL_MAGIC;
@@ -1065,7 +965,7 @@ void conc_env_reset(void) {
     g_conc.fp_state.magic               = Z8_FACEPRIO_STATE_MAGIC;
     g_conc.fp_state.version             = 1u;
     g_conc.fp_state.mode                = Z8_FP_MODE_REID;
-    g_conc.fp_state.flags               = Z8_FP_FLAG_FACENP_V2_TAP | Z8_FP_FLAG_BIRDNP_TAP;
+    g_conc.fp_state.flags               = Z8_FP_FLAG_FACENP_V2_TAP;
     g_conc.fp_state.hyst_active_gid     = -1;
     g_conc.fp_state.reid_out.matched_gid = -1;
     g_conc.fp_state.reid_out.matched_person = -1;
@@ -1188,33 +1088,4 @@ void conc_setup_live_face_scene(int with_vip_gal) {
         z8_conc_host_setup_gal_v2(&gv2);
         g_conc.fp_state.gallery_persons = 1u;
     }
-}
-
-void conc_setup_live_bird_scene(void) {
-    memset(&g_conc.subject_db, 0, sizeof(g_conc.subject_db));
-    g_conc.subject_db.frame_id = 200u;
-    g_conc.subject_db.detector_flags[2] = 1u; /* Animal/Bird */
-    for (uint32_t i = 0u; i < Z8_MAX_GROUPS; ++i) g_conc.subject_db.groups[i].group_id = -1;
-
-    z8_subject_group_t *g = &g_conc.subject_db.groups[0];
-    g->state             = Z8_SUBJ_STATE_ACTIVE;
-    g->group_id          = 7;
-    g->generation_id     = 3u;
-    g->selected_part_cat = Z8_CAT_ANIMAL_HEAD;
-    for (uint32_t c = 0u; c < Z8_NUM_CATEGORIES; ++c) g->part_slot[c] = -1;
-    g->part_slot[Z8_CAT_ANIMAL_HEAD] = 0;
-    g_conc.subject_db.group_count = 1u;
-
-    z8_subject_part_t *p = &g_conc.subject_db.banks[Z8_CAT_ANIMAL_HEAD].parts[0];
-    p->state            = Z8_SUBJ_STATE_ACTIVE;
-    p->confidence_score = 900;
-    p->pos_src_mode     = Z8_COORD_SRC_DETECTED;
-    p->size_src_mode    = Z8_COORD_SRC_DETECTED;
-    p->det_cx = p->trk_cx = 192; p->det_cy = p->trk_cy = 128;
-    p->det_w  = p->trk_w  = 56;  p->det_h  = p->trk_h  = 56;
-    p->det_valid        = 1u;
-    p->group_id         = 7;
-    p->category_id      = Z8_CAT_ANIMAL_HEAD;
-    p->child_slot_a = p->child_slot_b = p->child_slot_c = -1;
-    g_conc.subject_db.banks[Z8_CAT_ANIMAL_HEAD].active_count = 1u;
 }

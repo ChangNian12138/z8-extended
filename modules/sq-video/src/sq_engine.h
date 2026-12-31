@@ -100,7 +100,7 @@
 #define Z8_SQ_G1_SETTING_BASE      UINT32_C(0x00001777)
 #define Z8_SQ_G1_DISABLE_VAL       38u
 
-#define Z8_SQ_BANK_SETTING_ID      UINT32_C(0x06001700) /* Custom Settings Bank 0..3 (A..D) */
+#define Z8_SQ_BANK_SETTING_ID      UINT32_C(0x02001613) /* Custom Settings Bank 0..3 (A..D) */
 #define Z8_SQ_F6_SETTING_ID        UINT32_C(0x02001775) /* f6 Release button to use dial (0/1) */
 #define Z8_SQ_F6_TIMEOUT_TICKS     100u                 /* ~5.0s @ 50ms per tick */
 
@@ -207,7 +207,7 @@ typedef struct {
     uint32_t master_on;          /* +0x90: 0=Off (dormant), 1=On (default) */
     uint32_t g1_slot_mask;       /* +0x94: bitmask of Video i-menu slots 0..11 bound via g1 */
     uint32_t g2_btn_mask[4];     /* +0x98..+0xA7: per-bank (A/B/C/D) bitmask of 16 g2 buttons */
-    uint32_t active_bank;        /* +0xA8: cached Custom Settings Bank (0..3) from 0x06001700 */
+    uint32_t active_bank;        /* +0xA8: cached Custom Settings Bank (0..3) from 0x02001613 */
     uint32_t f6_on;              /* +0xAC: cached f6 Release button to use dial (0/1) from 0x02001775 */
     uint32_t dial_ui_active;     /* +0xB0: 1 while g2 btn held OR f6 latched (shows yellow OSD/OFF pill) */
     uint32_t f6_latch_active;    /* +0xB4: 1 while f6 release-to-use-dial latch is armed */
@@ -290,13 +290,15 @@ uint32_t sq_pb_group_resolve(uint32_t stock_group, uint32_t safe_bypass,
                              uint32_t mp4_ctts_state);
 uint32_t sq_on_pb_group_fix(uint32_t stock_group);
 uint32_t sq_pb_ring_bytes(const uint32_t plan[4], uint32_t stock_bytes);
+int32_t  sq_pb_prores_1080p_fps(uint32_t fps_id);
 
-/* Video i-menu (Page 0x5D8 / 0x61F) Hooks 7..11, 23 + REC UI Orient Lock Hook 12 + g2/g1 Hooks 17..18 */
+/* Video i-menu (Page 0x5D8 / 0x61F) Hooks 7..11, 23, 25 + REC UI Orient Lock Hook 12 + g2/g1 Hooks 17..18 */
 int            z8_sq_is_imenu_page_id(uint32_t page_id);
 uint32_t       sq_imenu_override_disable(uint32_t orig_disable, uint32_t mode_id, uint32_t slot_idx);
 uint32_t       sq_imenu_override_tile_bmp(uint32_t slot_idx);
 uint32_t       sq_imenu_override_banner_text(uint32_t orig_text_id, void *banner_widget);
 uint32_t       sq_imenu_on_activate(void);
+uint32_t       sq_imenu_on_release(uint32_t type, uint32_t slot);
 const uint8_t *sq_bmp_lookup(uint32_t bmp_id, uint32_t *size_out);
 uint32_t       sq_on_ui_pose_update_block(void);
 uint32_t       sq_g2_override_focus_text(uint32_t orig_text_id, uint32_t btn_row_idx);

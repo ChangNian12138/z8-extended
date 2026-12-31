@@ -307,12 +307,40 @@ static inline int z8_fp_recording(void) {
 }
 #define Z8_DRAM_VIDEO_SUBJ_DETECT_VA   0x0A03D5C25CULL /* u32: 0=Off,1=Auto,2=People,3..6   */
 
+/* What can put another subject in the place of the setting (C3.11) */
+#define Z8_DRAM_RECALL_HELD_VA         0x0A03B99170ULL /* u32: Recall shooting functions is on */
+#define Z8_DRAM_RECALL_WHAT_VA         0x0A03D6CA10ULL /* u32: bit 8 = it recalls a subject */
+#define Z8_DRAM_RECALL_SUBJECT_VA      0x0A03D6DADCULL /* u32: that subject, as in the setting */
+#define Z8_DRAM_AUTO_CAPTURE_VA        0x0A03B99188ULL /* u32: auto capture is on */
+#define Z8_DRAM_AUTO_CAPTURE_BY_VA     0x0A03D7D3ACULL /* u32: bit 2 = it waits for a subject */
+#define Z8_DRAM_AUTO_CAPTURE_SUBJ_VA   0x0A03B98FECULL /* u32: that subject, 1..6 */
+#define Z8_DRAM_AUTO_CAPTURE_LIST_VA   0x0A02A28AE0ULL /* u32[6]: the same as in the setting */
+
+/* The subject in effect, in the order of the camera (0x40F18554): what auto capture waits for,
+ * what a button recalls while it holds, the setting of photo or video. */
+static inline uint32_t z8_subject_in_effect(void) {
+    const volatile uint32_t *subject = (const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_SUBJ_DETECT_VA;
+    if (*(const volatile uint32_t *)(uintptr_t)Z8_DRAM_AUTO_CAPTURE_VA != 0u &&
+        (*(const volatile uint32_t *)(uintptr_t)Z8_DRAM_AUTO_CAPTURE_BY_VA & (1u << 2)) != 0u) {
+        uint32_t kind = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_AUTO_CAPTURE_SUBJ_VA - 1u;
+        return kind < 6u ? ((const volatile uint32_t *)(uintptr_t)Z8_DRAM_AUTO_CAPTURE_LIST_VA)[kind] & 0x0Fu : 1u;
+    }
+    if (*(const volatile uint32_t *)(uintptr_t)Z8_DRAM_RECALL_HELD_VA != 0u &&
+        (*(const volatile uint32_t *)(uintptr_t)Z8_DRAM_RECALL_WHAT_VA & (1u << 8)) != 0u) {
+        subject = (const volatile uint32_t *)(uintptr_t)Z8_DRAM_RECALL_SUBJECT_VA;
+    } else if (*(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_VIDEO_SW_VA != 0u) {
+        subject = (const volatile uint32_t *)(uintptr_t)Z8_DRAM_VIDEO_SUBJ_DETECT_VA;
+    }
+    return *subject & 0x0Fu;
+}
+
 /* Silicon-verified Nikon Z8 C3.11 / C4.37 Photo AF-Area Mode SettingDB (PTP 0xD05D)
  * Verified via 0x943A AF-S/AF-C diff + 0x9203 LiveView box geometry + live DRAM readback:
  *   0x8017 -> 0 (Pinpoint), 0x8010 -> 1 (Single), 0x0002/0x8013/0x8014 -> 2 (Dynamic S/M/L),
  *   0x8018 -> 3 (Wide-S), 0x8019 -> 4 (Wide-L), 0x8012 -> 5 (3D-tracking),
  *   0x8011 -> 6 (Auto-Area AF), 0x801E -> 12 (Wide-C1), 0x801F -> 13 (Wide-C2). */
 #define Z8_DRAM_PHOTO_AF_AREA_MODE_VA  0x0A03D484A0ULL /* u32: Photo AF-Area enum           */
+#define Z8_DRAM_PHOTO_AF_AREA_NOW_VA   0x0A03D7C96CULL /* u32: the area in effect, also one that a button puts in its place (0x40EE4854) */
 #define Z8_DRAM_PHOTO_DYN_AF_SIZE_VA   0x0A03D48524ULL /* u32: 0=Dyn-S, 1=Dyn-M, 2=Dyn-L    */
 
 #define Z8_SETDB_AF_AREA_PINPOINT      0u   /* PTP 0x8017 (AF-S only, LV 2.0% x 3.2%)       */
@@ -458,20 +486,16 @@ _Static_assert(offsetof(z8_nf_ctrl_view_t, reserved) == 0x64u, "reserved +0x64")
  * 4. Runtime State & Telemetry Block (256 B @ 0x0A1171B900, readable via USB!)
  * ============================================================================ */
 
-/*
- * Lock-free Layer 0 NV12 frame descriptor written in ~20 ns at 0x40E9A540
- * using seqlock discipline (seq odd = writing, seq even = committed).
- */
 typedef struct z8_l0_tap_slot {
-    uint32_t seq;              /* +0x00: even when stable, odd while writer updates */
-    uint32_t route;            /* +0x04: 0=LCD (1024x682), 3=EVF (1280x852)         */
-    uint64_t y_raw;            /* +0x08: uncached DMA Y plane VA                    */
-    uint64_t uv_raw;           /* +0x10: uncached DMA UV plane VA (y_raw+0x12C000)  */
-    uint16_t width;            /* +0x18: active width (1024 or 1280)                */
-    uint16_t height;           /* +0x1A: active height (682 or 852)                 */
-    uint16_t y_stride;         /* +0x1C: bytes per Y row                            */
-    uint16_t uv_stride;        /* +0x1E: bytes per UV row                           */
+    uint32_t seq;
+    uint32_t completed_ms;
+    uint64_t y_raw;
+    uint64_t uv_raw;
+    uint16_t width, height;
+    uint16_t y_stride, uv_stride;
 } z8_l0_tap_slot_t;
+
+static inline uint32_t z8_l0_tap_seq_of(uint32_t picture_number) { return picture_number * 2u; }
 
 _Static_assert(sizeof(z8_l0_tap_slot_t) == 32u, "z8_l0_tap_slot_t must be 32 B");
 
@@ -583,7 +607,6 @@ _Static_assert(sizeof(((z8_faceprio_state_t *)0)->reserved) == 64u, "reserved 16
 #define Z8_FP_FLAG_STANDALONE_NO_NF    (1u << 0) /* Skip Z8NfControlState check (for pure PoC) */
 #define Z8_FP_FLAG_SYNC_SS_CACHE       (1u << 1) /* Mirror primary into 0x0A04842B00 caches    */
 #define Z8_FP_FLAG_RESPECT_MANUAL      (1u << 2) /* Yield immediately on manual L/R override   */
-#define Z8_FP_FLAG_BIRDNP_TAP          (1u << 4) /* r10: Layer 0 tap + CPU1 worker for BIRDNP  */
 #define Z8_FP_FLAG_FACENP_V2_TAP       (1u << 5) /* r10: Layer 0 tap + CPU1 worker for FN96    */
 #define Z8_FP_FLAG_M1_AUTO_HD_TAP      (1u << 6) /* Auto HD M1U480 v5 independent Layer 0 tap  */
 #define Z8_FP_FLAG_DEFAULT_MASK        (Z8_FP_FLAG_SYNC_SS_CACHE | Z8_FP_FLAG_RESPECT_MANUAL)

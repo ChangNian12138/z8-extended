@@ -6,9 +6,24 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from core.pipeline.zone import ZONE, load_manifests, zone_limits
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_PATH = REPO_ROOT / 'modules/registry.json'
 NFP_MANIFEST_PATH = REPO_ROOT / 'compat/nfp/manifest.json'
+
+# Upstream NFP v0.5.2 unrelocated code/data/RAM regions that must remain free
+# whenever --with-nfp is active.
+NFP_V052_UNRELOCATED_BANKS: tuple[tuple[str, int, int], ...] = (
+    ('nfp_prores',        0x408C0000, 0x408C6000),
+    ('nfp_anamorphic_hi', 0x40974000, 0x40976000),
+    ('nfp_ap_state',      0x4097F000, 0x40980000),
+    ('nfp_pixelshift',    0x40990000, 0x409B0000),
+    ('nfp_quality_png',   0x40A20000, 0x40A24000),
+    ('nfp_video_menu',    0x40A30000, 0x40A32000),
+    ('nfp_log_workspace', 0x40B0E000, 0x40B10000),
+    ('nfp_log_icons',     0x40B20000, 0x40B45000),
+)
 
 
 @dataclass(frozen=True)
@@ -72,6 +87,11 @@ def resolve_selection(
             for dep in all_modules[mod].get('depends', []):
                 if dep == 'core':
                     continue
+                if dep in (disable or []) and mod not in (enable or []) and all_modules[mod].get('optional', False):
+                    # --disable of a module also leaves out the optional ones of the profile that need it.
+                    selected.discard(mod)
+                    changed = True
+                    break
                 if dep not in selected:
                     raise ValueError(f'Enabled module {mod!r} requires disabled module {dep!r}')
 
@@ -79,7 +99,8 @@ def resolve_selection(
     return [m for m in all_modules if m in selected]
 
 
-def collect_banks(registry: dict, enabled_modules: list[str], *, include_nfp: bool = False) -> list[BankSpan]:
+def collect_banks(registry: dict, enabled_modules: list[str], *, include_nfp: bool = False,
+                  include_spaf: bool = False) -> list[BankSpan]:
     """Collect all ROM bank spans for core + enabled modules (+ optional NFP compat)."""
     spans: list[BankSpan] = []
     for b in registry['core']['banks']:
@@ -94,6 +115,10 @@ def collect_banks(registry: dict, enabled_modules: list[str], *, include_nfp: bo
         nfp = registry['compat_adapters']['nfp']
         for b in nfp.get('relocated_banks', []):
             spans.append(BankSpan('compat:nfp', b['name'], int(b['lo'], 16), int(b['hi'], 16)))
+    if include_spaf:
+        spaf = registry['compat_adapters']['spaf']
+        for b in spaf.get('relocated_banks', []):
+            spans.append(BankSpan('compat:spaf', b['name'], int(b['lo'], 16), int(b['hi'], 16)))
 
     return sorted(spans, key=lambda s: (s.lo, s.hi))
 
@@ -113,20 +138,36 @@ def audit_bank_overlaps(spans: list[BankSpan]) -> list[tuple[BankSpan, BankSpan]
     return overlaps
 
 
+VALID_UI_BACKENDS: tuple[str, ...] = ('scene', 'lvgl')
 def build_plan(
     *,
     profile: str = 'full',
     enable: list[str] | None = None,
     disable: list[str] | None = None,
     with_nfp: bool = False,
+    with_spaf: bool = False,
+    bird_spaf_gates: bool = False,
     no_xm6: bool = False,
     skip_fontzh: bool = False,
+    zone_start: int | None = None,
+    ui_backend: str = 'scene',
 ) -> dict:
     """Produce a deterministic, overlap-checked build plan dictionary."""
+    if ui_backend not in VALID_UI_BACKENDS:
+        raise ValueError(f'Unknown UI backend {ui_backend!r}; available: {list(VALID_UI_BACKENDS)}')
     registry = load_registry()
     enabled = resolve_selection(registry, profile=profile, enable=enable, disable=disable)
+    # A module with requires_compat exists only when each adapter it names is
+    # active in this build. It moves from enabled to disabled.
+    active_compat = ({'nfp'} if with_nfp else set()) | ({'spaf'} if with_spaf else set())
+    enabled = [m for m in enabled
+               if set(registry['modules'][m].get('requires_compat', ())) <= active_compat]
     disabled = [m for m in registry['modules'] if m not in enabled]
-    spans = collect_banks(registry, enabled, include_nfp=with_nfp)
+    lut_3d_enabled = 'lut-3d' in enabled
+    bird_af_enabled = 'bird-af' in enabled
+    start, _ = zone_limits(ZONE[0] if zone_start is None else zone_start)
+    automatic = load_manifests(REPO_ROOT)
+    spans = collect_banks(registry, enabled, include_nfp=with_nfp, include_spaf=with_spaf)
     overlaps = audit_bank_overlaps(spans)
     if overlaps:
         a, b = overlaps[0]
@@ -134,15 +175,32 @@ def build_plan(
             f'ROM bank collision between {a.owner}/{a.name} ({a.lo:#x}..{a.hi:#x}) '
             f'and {b.owner}/{b.name} ({b.lo:#x}..{b.hi:#x})'
         )
+    if with_nfp:
+        for s in spans:
+            for gname, glo, ghi in NFP_V052_UNRELOCATED_BANKS:
+                if s.lo < ghi and glo < s.hi:
+                    raise ValueError(
+                        f'ROM bank collision between {s.owner}/{s.name} ({s.lo:#x}..{s.hi:#x}) '
+                        f'and upstream NFP v0.5.2 {gname} ({glo:#x}..{ghi:#x})'
+                    )
     return {
         'schema': 'z8-extended.build-plan/v1',
         'profile': profile,
         'enabled_modules': enabled,
         'disabled_modules': disabled,
-        'lut_3d_enabled': 'lut-3d' in enabled,
+        'lut_3d_enabled': lut_3d_enabled,
+        'bird_af_enabled': bird_af_enabled,
+        # Modules that the linker places, and where it starts.
+        'zone_modules': [m for m in enabled if m in automatic],
+        'zone_start': start,
         'compat_nfp_enabled': with_nfp,
+        'compat_spaf_enabled': with_spaf,
+        'bird_spaf_gates': bool(bird_spaf_gates),
         'xm6_dsp_enabled': not no_xm6,
         'font_cjk_enabled': not skip_fontzh,
+        'ui_backend': ui_backend,
+        'ui_direct_paint': ui_backend == 'lvgl',
+        'ui_zone_placed': ui_backend == 'lvgl',
         'total_bank_bytes': sum(s.size for s in spans),
         'banks': [
             {

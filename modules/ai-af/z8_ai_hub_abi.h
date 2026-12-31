@@ -150,11 +150,8 @@ extern "C" {
 #define Z8_IPU_FN_SEND_REBOOT_VA         0x40C99D14ULL   /* Posts event 0x40 -> clean reboot*/
 #define Z8_IPU_DIR_PTR_VA                0x0A02E901A0ULL /* Pointer to live IPU_DIR struct  */
 #define Z8_IPU_READY_FLAG_VA             0x0A02E8D8ECULL /* 1-byte IPU ready flag (0/1)     */
-#define Z8_IPU_STATUS_754_LOADED_VA      0x0A02E90188ULL /* 754 loaded status word          */
 #define Z8_IPU_REBOOT_TIMEOUT_US         1500000ULL      /* 1500 ms bounded reboot poll     */
-#define Z8_IPU_PCNNP744_LARGE_MAX_BYTES  0x00480000u     /* 4.50 MiB (0x500000..0x980000)   */
-#define Z8_IPU_L744_LOCK_MAGIC           0x3434374Cu     /* 'L744'                          */
-#define Z8_IPU_L744_MAX_END_OFFSET       0x00980000u     /* 0x0A0166C000 (keeps IPS1 safe)  */
+#define Z8_IPU_GATE_MAGIC                0x3434374Cu     /* 'L744'                          */
 #define Z8_ROM_FN_HEAP_ALLOC_VA          0x40D2C408ULL   /* RTOS Pool 0 alloc(size, flags)  */
 #define Z8_ROM_FN_HEAP_FREE_VA           0x40D2C448ULL   /* RTOS Pool 0 free(ptr)           */
 #define Z8_ROM_FN_FW_CLEAN_VA            0x40D2B8B8ULL   /* FW_CLEAN(p, n) (<= 0x88000)    */
@@ -204,7 +201,6 @@ extern "C" {
 #define Z8_AI_MAGIC_PCNNP_HI             0x00000050u     /* "P\0\0\0"                      */
 #define Z8_AI_MAGIC_NEUPRO_REG           0x5AA5A55Au     /* NeuPro-S registry magic +0x3C  */
 #define Z8_AI_MAGIC_FACENP               0x504E385Au     /* 'Z8NP' FACENP.BIN container    */
-#define Z8_AI_MAGIC_BIRDNP               0x4E42385Au     /* 'Z8BN' BIRDNP.BIN container    */
 #define Z8_AI_MAGIC_FACE_A1A             0x4146385Au     /* 'Z8FA' FACEMDL_A1A.BIN         */
 #define Z8_AI_MAGIC_FACE_R3              0x4D46385Au     /* 'Z8FM' legacy r3 FACEMDL.BIN   */
 #define Z8_AI_MAGIC_LAND5                0x354C385Au     /* 'Z8L5' LAND5MDL.BIN            */
@@ -214,7 +210,7 @@ extern "C" {
  * ============================================================================ */
 
 typedef enum z8_ai_slot_id {
-    Z8_AI_SLOT_BIRD744      = 0u, /* PCNNP744.BIN (Bird,     IPU idx 6) */
+    Z8_AI_SLOT_BIRD744      = 0u, /* BIRDFIND.BIN (Bird,     IPU idx 6) */
     Z8_AI_SLOT_FACENP       = 1u, /* FACENP.BIN   (NeuPro-XL Face Re-ID)*/
     Z8_AI_SLOT_FACE_A1A     = 2u, /* FACEMDL_A1A.BIN / FACEA1A.BIN      */
     Z8_AI_SLOT_FACE_LAND5   = 3u, /* LAND5MDL.BIN (5-pt Aligner)        */
@@ -223,62 +219,37 @@ typedef enum z8_ai_slot_id {
     Z8_AI_SLOT_PEOPLE700    = 5u, /* PCNNP700.BIN (People,   IPU idx 0) */
     Z8_AI_SLOT_ANIMAL740    = 6u, /* PCNNP740.BIN (Animal,   IPU idx 3) */
     Z8_AI_SLOT_VEHICLE750   = 7u, /* PCNNP750.BIN (Vehicle,  IPU idx 4) */
-    Z8_AI_SLOT_COUNT        = 8u, /* Total canonical AI Hub slots 0..7  */
-    Z8_AI_SLOT_BIRDNP       = 8u, /* Wave 2 BIRDNP.BIN (shares Slot 3!) */
-    Z8_AI_SLOT_MAX_ID       = 9u  /* 0..7 canonical + 8 Wave 2 BIRDNP   */
+    Z8_AI_SLOT_COUNT        = 8u  /* Total canonical AI Hub slots 0..7  */
 } z8_ai_slot_id_t;
 
-/* r135: Dedicated 64 B uncached DRAM block for Wave 2 & Slot 3 Hot-Swap Telemetry
+/* r135: Dedicated 64 B uncached DRAM block for Wave 2 & Slot 3 Telemetry
  * @ 0x0A1171E800..0x0A1171E83F (immediately after M1B1 0x0A1171E400..0x0A1171E7FF).
  * Strictly disjoint from Z8AfB1State.reserved[0..7] which is exclusively owned by
  * z8_hook_b1_af_roi.c (motion-lead / low-SNR damper / depth tracker)! */
 #define Z8_B1_SLOT3_TELEM_VA             0x0A1171E800ULL
-#if defined(__aarch64__) && !defined(Z8_AI_HUB_HOST_TEST) && !defined(Z8_FACEPRIO_HOST_TEST) && !defined(Z8_BIRDNP_HOST_TEST) && !defined(Z8_FACENP_HOST_TEST)
+#if defined(__aarch64__) && !defined(Z8_AI_HUB_HOST_TEST) && !defined(Z8_FACEPRIO_HOST_TEST) && !defined(Z8_FACENP_HOST_TEST)
 #define Z8_B1_SLOT3_RES(afb1_ptr)        ((volatile uint32_t *)(uintptr_t)Z8_B1_SLOT3_TELEM_VA)
 #else
 #define Z8_B1_SLOT3_RES(afb1_ptr)        ((afb1_ptr)->reserved)
 #endif
 
-#define Z8_B1_RES_SLOT3_MAGIC            0u /* +0x00: 0 / 'Z8NP' / 'Z8BN' active at +0x050000 */
-#define Z8_B1_RES_SLOT3_SWAPS            1u /* +0x04: completed FACENP<->BIRDNP hot-swaps     */
-#define Z8_B1_RES_BIRDNP_INFERS          2u /* +0x08: total BirdNP Core 2 inferences          */
-#define Z8_B1_RES_BIRDNP_LAST_LOGIT      3u /* +0x0C: last bird_logit_q12 (int32 as uint32)   */
+#define Z8_B1_RES_SLOT3_MAGIC            0u /* +0x00: 0 / 'Z8NP' active at +0x050000 */
 #define Z8_B1_RES_FACENP_V2_EYE_PUBS     4u /* +0x10: total FACENP_V2 'FN96' eye publishes    */
-#define Z8_B1_RES_SWAP_META              5u /* +0x14: [15:0]=cd, [16]=has_fnp, [17]=has_bnp, [31:24]=bird_hold */
-#define Z8_B1_RES_BIRDNP_LAST_ERR        6u /* +0x18: last BirdNP worker / swap status code   */
-#define Z8_B1_RES_BIRDNP_BYTES           7u /* +0x1C: committed BIRDNP payload bytes          */
+#define Z8_B1_RES_SWAP_META              5u /* +0x14: [15:0]=cd, [16]=has_fnp, [31:24] reserved */
 
 #define Z8_B1_SWAP_META_HAS_FACENP       (1u << 16)
-#define Z8_B1_SWAP_META_HAS_BIRDNP       (1u << 17)
-#define Z8_B1_SWAP_META_LAST_FACENP      (1u << 18)
-#define Z8_B1_SWAP_META_LAST_BIRDNP      (1u << 19)
 #define Z8_B1_SWAP_META_HAS_FACE_A1A     (1u << 20)
 #define Z8_B1_SWAP_META_HAS_FACE_LAND5   (1u << 21)
 
 /* r139: Lock-free 64 B Layer0 <-> SubjectDb frame sync sidecar @ 0x0A1171E840..0x0A1171E87F */
 #define Z8_L0_TAP_SYNC_VA                0x0A1171E840ULL
 #define Z8_L0_SYNC_MAGIC                 0x3153304Cu /* 'L0S1' */
-#define Z8_L0_SYNC_FLAG_HAS_STAMP        (1u << 0)
-#define Z8_L0_SYNC_FLAG_HAS_CV_FID       (1u << 1)
-#define Z8_L0_SYNC_FLAG_STAMP_MONO       (1u << 2)
-#define Z8_L0_SYNC_FLAG_ROUTE_CHANGED    (1u << 3)
 
 typedef struct z8_l0_tap_sync {
     uint32_t seq;
     uint32_t magic;
-    uint32_t tap_seq;
-    uint32_t route;
-    uint64_t source_stamp;
-    uint64_t enqueue_us;
-    uint32_t cv_frame_id_enq;
-    uint32_t det_frame_id_enq;
-    uint32_t y_raw_lo32;
-    uint32_t delta_us;
-    uint32_t flags;
-    uint32_t enqueue_count;
-    uint32_t reserved[2];
+    uint32_t cv_frame_id;
 } z8_l0_tap_sync_t;
-_Static_assert(sizeof(z8_l0_tap_sync_t) == 64u, "z8_l0_tap_sync_t must be 64 B");
 
 /* r139: Zero-LL/SC Dekker Slot-3/Core2 quiesce words in Z8AiHubState.router_reserved[0..3] */
 #define Z8_AI_ROUTER_RES_WORKER_LEASE    0u /* written by CPU1 worker (0/1)  */
@@ -314,9 +285,7 @@ typedef enum z8_ai_loader_state {
     Z8_AI_LDR_OPENING              = 1u,
     Z8_AI_LDR_STREAMING            = 2u,
     Z8_AI_LDR_WAIT_QUIESCE_COMMIT  = 3u,
-    Z8_AI_LDR_WAIT_QUIESCE_ROLLBACK= 4u,
-    Z8_AI_LDR_WAIT_QUIESCE_L744    = 5u,
-    Z8_AI_LDR_STREAMING_L744_WRITE = 6u
+    Z8_AI_LDR_WAIT_QUIESCE_ROLLBACK= 4u
 } z8_ai_loader_state_t;
 
 /* Per-slot & manifest flags */
@@ -327,26 +296,17 @@ typedef enum z8_ai_loader_state {
 #define Z8_AI_SFLAG_REBOOT_IPU_ON_COMMIT (1u << 4)
 #define Z8_AI_SFLAG_FULL_PCNNP_CONTAINER (1u << 5)
 #define Z8_AI_SFLAG_REQUIRE_CRC          (1u << 6)
-#define Z8_AI_SFLAG_ALLOW_LARGE744       (1u << 7) /* Opt-in via \FENESTRA\LARGE744.REQ          */
-#define Z8_AI_SFLAG_LARGE744_ACTIVE      (1u << 8) /* Committed exclusive Large-744 (> 0x180000) */
 
-/* Master hub_flags (+0x7C) */
-#define Z8_AI_HUB_FLAG_LARGE744_LOCKED   (1u << 0) /* Exclusive owner of 0x0A011EC000..0x0A0166C000 */
-
-/* 32-byte IPU Directory Lock & Submit Exclusion Control Block at Z8AiHubState.reserved_tail[0..7] (0x0A11724F60) */
-typedef struct z8_ipu_l744_lock_block {
+/* 32-byte IPU Submit Gate at Z8AiHubState.reserved_tail[0..7] (0x0A11724F60), read by z8_hook_ipu_is_ready */
+typedef struct z8_ipu_gate_block {
     uint32_t magic;              /* +0x00: 'L744' (0x3434374C)                         */
-    uint32_t active;             /* +0x04: 1=locked, 0=stock                           */
-    uint32_t locked_off;         /* +0x08: 0x00500000                                  */
-    uint32_t locked_size;        /* +0x0C: 32B-aligned <= 0x480000                     */
-    uint32_t reapply_count;      /* +0x10: incremented by z8_hook_ipu_init_dir_tail    */
-    uint32_t gdma_skip_cnt;      /* +0x14: incremented by GDMA suppression hooks       */
-    uint32_t reject_count;       /* +0x18: incremented on OOB/alignment rejection      */
+    uint32_t reserved[6];        /* +0x04                                              */
     uint16_t commit_in_progress; /* +0x1C: 1=IPU submit gated during commit/rollback   */
     uint16_t blocked_submits;    /* +0x1E: count of IPU submits cleanly rejected       */
-} Z8IpuL744LockBlock;
+} Z8IpuGateBlock;
 
-_Static_assert(sizeof(Z8IpuL744LockBlock) == 32u, "Z8IpuL744LockBlock must be exact 32 B");
+_Static_assert(sizeof(Z8IpuGateBlock) == 32u, "Z8IpuGateBlock must be exact 32 B");
+_Static_assert(offsetof(Z8IpuGateBlock, commit_in_progress) == 0x1Cu, "commit_in_progress +0x1C");
 
 typedef enum z8_ai_err_code {
     Z8_AI_ERR_OK               = 0u,
@@ -491,7 +451,7 @@ typedef struct z8_ai_hub_state {
     uint32_t last_err;
     uint32_t last_quiesce_mask;
     uint32_t safe_rollback_latched;
-    uint32_t hub_flags;
+    uint32_t hub_flags;                /* +0x07C: reserved */
 
     /* 0x080..0x0BF (64 B) */
     uint32_t router_last_backend;
@@ -537,7 +497,7 @@ typedef struct z8_ai_hub_state {
     /* 0x300..0x33F (64 B) */
     char cur_path[64];
 
-    /* 0x340..0x3FF (192 B): Geometry v2 + reserved_tail[0..7]=L744 lock, [8..39]=Z8Xm6C2AsyncSlot */
+    /* 0x340..0x3FF (192 B): Geometry v2 + reserved_tail[0..7]=Z8IpuGateBlock, [8..39]=Z8Xm6C2AsyncSlot */
     uint64_t gallery_v2_va;
     uint32_t geom_head_dual_hits;
     uint32_t geom_face_fallback_hits;

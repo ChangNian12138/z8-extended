@@ -25,6 +25,7 @@
 #include "z8_p0_mbox_abi.h"
 #include "z8_ai_ui_abi.h"
 #include "z8_enroll_hud_card.h"
+#include "z8_bird_af.h"
 
 #if defined(__aarch64__) && defined(__ELF__) && !defined(Z8_FACEPRIO_HOST_TEST)
 #define FP_R110_SECTION        __attribute__((section(".face_vault.r110"), noinline))
@@ -381,7 +382,7 @@ static inline __attribute__((always_inline)) uint32_t fp_read_photo_af_area_setd
     if (*(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_VIDEO_SW_VA != 0u) {
         return Z8_SETDB_AF_AREA_UNSET;
     }
-    uint32_t m = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_AF_AREA_MODE_VA;
+    uint32_t m = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_AF_AREA_NOW_VA;
     return z8_setdb_af_area_is_valid(m) ? m : Z8_SETDB_AF_AREA_UNSET;
 }
 static inline const volatile int16_t *fp_af_area_q12_rect(void) {
@@ -1408,10 +1409,7 @@ FP_R110_SECTION static int fp_det_mode_changed(z8_fp_a0_state_t *a0, const z8_su
          * detector_flags[] rotation into c_mask (that caused 7-9 Hz blue<->white/yellow
          * flicker in Auto mode by repeatedly calling fp_reset_reid_hyst_and_epoch!). */
         (void)db;
-        uint32_t pv  = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_VIDEO_SW_VA;
-        uintptr_t mva = (pv != 0u) ? (uintptr_t)Z8_DRAM_VIDEO_SUBJ_DETECT_VA
-                                   : (uintptr_t)Z8_DRAM_PHOTO_SUBJ_DETECT_VA;
-        uint32_t md  = *(const volatile uint32_t *)mva & 0x0Fu;
+        uint32_t md  = z8_subject_in_effect();
         uint32_t sen = *(const volatile uint8_t *)(uintptr_t)Z8_DRAM_SS_SUBJ_DET_ENABLE ? 0x10u : 0u;
         uint32_t cur_bm = 0x80u | sen | md;
         if ((bm_reg & 0x80u) != 0u && bm_reg != cur_bm) {
@@ -2603,10 +2601,10 @@ static FP_P0_REID_HOOK_SEC uint64_t fp_call_ss_cb_sanitized(
                     masked[n_masked].cat  = ecats[k];
                     masked[n_masked].slot = esls[k];
                     n_masked++;
+                    /* ONLY transiently unlink during 0x04160009 (AF + OSD) and restore immediately!
+                     * NEVER mutate ep->expired_flag or ep->last_hit_ts (corrupts native KLT tracker!). */
+                    grp->part_slot[ecats[k]] = -1;
                 }
-                /* ONLY transiently unlink during 0x04160009 (AF + OSD) and restore immediately!
-                 * NEVER mutate ep->expired_flag or ep->last_hit_ts (corrupts native KLT tracker!). */
-                grp->part_slot[ecats[k]] = -1;
             }
         }
         if (any_rejected) {
@@ -3402,159 +3400,90 @@ void z8_faceprio_a1_pre_c(z8_commit_ctx_t *ctx) {
     st->promotions++;
 }
 
-/* ============================================================================
- * Exported Layer 0 NV12 Lock-Free Tap (~20 ns, called at 0x40E9A540 entry
- * BEFORE layer0_is_dormant_fast so Re-ID works even when FilmSim/LUT are OFF)
- * ============================================================================ */
+#if defined(__aarch64__) && !defined(Z8_FACEPRIO_HOST_TEST)
+uint64_t z8_live_picture_stock(uintptr_t step);
 
-void z8_faceprio_layer0_tap_c(uint32_t route, const void *pkt) {
-    volatile z8_faceprio_state_t *st = fp_state();
-    if (!st || !pkt) {
-        return;
-    }
-    if (st->magic != Z8_FACEPRIO_STATE_MAGIC) {
-        return;
-    }
-    if ((st->flags & Z8_FP_FLAG_M1_AUTO_HD_TAP) != 0u) {
-        volatile z8_nf_ctrl_view_t *ctrl = fp_nf_ctrl();
-        if (ctrl && ctrl->magic == Z8_NF_CTRL_MAGIC && ctrl->safe_bypass != 0u) {
-            return;
-        }
-    } else {
-        volatile z8_nf_ctrl_view_t *ctrl = fp_nf_ctrl();
-        uint32_t c2_cm = (ctrl && ctrl->magic == Z8_NF_CTRL_MAGIC && ctrl->safe_bypass == 0u)
-                       ? (__atomic_load_n(&ctrl->reserved[2], __ATOMIC_ACQUIRE) & 0x0Fu)
-                       : 0u;
-        if (c2_cm == 0u) {
-            if (!fp_nf_allowed_tap(st)) {
-                return;
-            }
-            if (st->mode != Z8_FP_MODE_REID &&
-                (st->flags & (Z8_FP_FLAG_BIRDNP_TAP | Z8_FP_FLAG_FACENP_V2_TAP)) == 0u &&
-                st->reserved[Z8_FP_RES_ENROLL_ACTIVE_FLAG] == 0u) {
-                return;
-            }
-        }
-    }
+struct live_planes {
+    uint8_t  head[0x38];
+    uint16_t y_stride, uv_stride;
+    uint32_t kind;
+    uint16_t width, height;
+    uint32_t turn;
+    uint64_t y, uv;
+};
+_Static_assert(offsetof(struct live_planes, width) == 0x40u && offsetof(struct live_planes, uv) == 0x50u, "planes of a live-view picture in C 3.11");
 
-    /* Read Layer 0 enqueue pkt fields strictly aligned (layer0_provider.c:1161-1168) */
-    const uint8_t  *b = (const uint8_t *)pkt;
-    uint8_t fmt = b[0];
-    if (fmt != 1u) { /* 1 = NV12 */
-        return;
-    }
-    uint16_t y_stride  = *(const uint16_t *)(b + 0x10u);
-    uint16_t uv_stride = *(const uint16_t *)(b + 0x12u);
-    uint16_t width     = *(const uint16_t *)(b + 0x18u);
-    uint16_t height    = *(const uint16_t *)(b + 0x1Au);
-    uint64_t y_raw     = *(const uint64_t *)(b + 0x20u);
-    uint64_t uv_raw    = *(const uint64_t *)(b + 0x28u);
+enum { STEP_FAILED = 0x04, STEP_PICTURE = 0x10 };
+enum { PICTURE_NUMBER = 0x08, PICTURE_ON_CAMERA = 0xC0, PICTURE_OUTSIDE = 0xC8, PICTURE_SETTINGS = 0x9E0 };
+enum { SHOWN_ON = 0x198, ON_CAMERA = 3, OUTSIDE = 4 };
 
-    if (width == 0u || height == 0u || y_stride < width || uv_stride < width ||
-        y_raw == 0u || uv_raw == 0u) {
+static int fp_tap_wanted(volatile const z8_faceprio_state_t *st) {
+    const volatile z8_nf_ctrl_view_t *ctrl = fp_nf_ctrl();
+    const int known = ctrl && ctrl->magic == Z8_NF_CTRL_MAGIC;
+
+    if (st->magic != Z8_FACEPRIO_STATE_MAGIC) return 0;
+    if ((st->flags & Z8_FP_FLAG_M1_AUTO_HD_TAP) != 0u) return !(known && ctrl->safe_bypass != 0u);
+    if (known && ctrl->safe_bypass == 0u && (__atomic_load_n(&ctrl->reserved[2], __ATOMIC_ACQUIRE) & 0x0Fu) != 0u) return 1;
+    if (z8_bird_af_on()) return 1;
+    return fp_nf_allowed_tap(st) &&
+           (st->mode == Z8_FP_MODE_REID ||
+            (st->flags & Z8_FP_FLAG_FACENP_V2_TAP) != 0u ||
+            st->reserved[Z8_FP_RES_ENROLL_ACTIVE_FLAG] != 0u);
+}
+
+static uint32_t fp_tap_ms(void) {
+    uint64_t ticks, hz;
+
+    __asm__ volatile("mrs %0, cntvct_el0\n\tmrs %1, cntfrq_el0" : "=r"(ticks), "=r"(hz));
+    return (uint32_t)(ticks / ((hz ? hz : 24000000u) / 1000u));
+}
+
+static void fp_tap_picture(volatile z8_faceprio_state_t *st, uint32_t seq, const volatile struct live_planes *p) {
+    volatile z8_l0_tap_sync_t *sync = (volatile z8_l0_tap_sync_t *)(uintptr_t)Z8_L0_TAP_SYNC_VA;
+    volatile Z8EnrollSharedBlock *en = z8_enroll_shared_state();
+    const volatile z8_subject_db_t *db = fp_read_subject_db();
+    const uint32_t cv_frame = db && db->frame_id != 0u ? db->frame_id : 0u;
+
+    if (p->width == 0u || p->height == 0u || p->y_stride < p->width || p->uv_stride < p->width || p->y == 0u || p->uv == 0u) {
         st->tap_drops++;
         return;
     }
-
-    /* Seqlock write: odd -> store payload -> dmb ishst -> even */
-    uint32_t seq = st->l0_tap.seq;
-    st->l0_tap.seq = (seq + 1u) | 1u;
+    st->l0_tap.seq = seq - 1u;
+    sync->seq = seq - 1u;
     fp_dmb_ishst();
-
-    volatile Z8EnrollSharedBlock *en = z8_enroll_shared_state();
-    if (en->magic == Z8_ENROLL_SHARED_MAGIC &&
-        (st->reserved[Z8_FP_RES_ENROLL_ACTIVE_FLAG] || en->check_result==1u)) {
-        const volatile z8_subject_db_t *db = fp_read_subject_db();
-        en->tap_db_frame = db ? db->frame_id : 0u;
-    } else if (en->magic == Z8_ENROLL_SHARED_MAGIC) {
-        en->tap_db_frame = 0u;
+    if (en->magic == Z8_ENROLL_SHARED_MAGIC) {
+        en->tap_db_frame = st->reserved[Z8_FP_RES_ENROLL_ACTIVE_FLAG] != 0u || en->check_result == 1u ? cv_frame : 0u;
     }
-    st->l0_tap.route     = route;
-    st->l0_tap.y_raw     = y_raw;
-    st->l0_tap.uv_raw    = uv_raw;
-    st->l0_tap.width     = width;
-    st->l0_tap.height    = height;
-    st->l0_tap.y_stride  = y_stride;
-    st->l0_tap.uv_stride = uv_stride;
-
+    st->l0_tap.completed_ms = fp_tap_ms();
+    st->l0_tap.y_raw        = p->y;
+    st->l0_tap.uv_raw       = p->uv;
+    st->l0_tap.width        = p->width;
+    st->l0_tap.height       = p->height;
+    st->l0_tap.y_stride     = p->y_stride;
+    st->l0_tap.uv_stride    = p->uv_stride;
+    sync->magic             = Z8_L0_SYNC_MAGIC;
+    sync->cv_frame_id       = cv_frame;
     fp_dmb_ishst();
-    st->l0_tap.seq = (seq + 2u) & ~1u;
+    sync->seq = seq;
+    st->l0_tap.seq = seq;
     st->tap_frames++;
 }
 
-#if defined(__aarch64__) && !defined(Z8_FACEPRIO_HOST_TEST) && !defined(V71R7_HOST_TEST)
-__attribute__((section(".face_vault")))
-#endif
-void z8_faceprio_layer0_tap_sync_c(uint32_t route, const void *pkt,
-                                   int has_stamp, uint64_t source_stamp,
-                                   uint64_t enqueue_us) {
-#if defined(__aarch64__) && !defined(Z8_FACEPRIO_HOST_TEST)
+uint64_t z8_live_picture(uintptr_t step) {
     volatile z8_faceprio_state_t *st = fp_state();
-    if (!st || !pkt || st->magic != Z8_FACEPRIO_STATE_MAGIC) {
-        return;
-    }
-    uint32_t tap_seq = st->l0_tap.seq;
-    if (tap_seq == 0u || (tap_seq & 1u) != 0u) {
-        return;
-    }
-    volatile z8_l0_tap_sync_t *sync = (volatile z8_l0_tap_sync_t *)(uintptr_t)Z8_L0_TAP_SYNC_VA;
-    uint64_t prev_enq_us = sync->enqueue_us;
-    uint64_t prev_stamp  = sync->source_stamp;
-    uint32_t prev_route  = sync->route;
-    uint32_t prev_count  = sync->enqueue_count;
+    const uint64_t result = z8_live_picture_stock(step);
+    uintptr_t picture;
+    uint32_t shown_on;
 
-    uint32_t cv_fid = st->last_frame_id;
-    uintptr_t db_va = *(const volatile uintptr_t *)(uintptr_t)Z8_DRAM_SUBJECT_DB_PTR;
-    const z8_subject_db_t *db = (db_va >= 0x0A00000000ULL && (db_va & 7ULL) == 0ULL)
-        ? (const z8_subject_db_t *)db_va : (const z8_subject_db_t *)0;
-    int has_cv = 0;
-    if (db) {
-        uint32_t df = db->frame_id;
-        if (df != 0u) {
-            cv_fid = df;
-            has_cv = 1;
-        }
-    }
-    uint32_t flags = 0u;
-    if (has_stamp) {
-        flags |= Z8_L0_SYNC_FLAG_HAS_STAMP;
-        if (prev_count == 0u || source_stamp >= prev_stamp) {
-            flags |= Z8_L0_SYNC_FLAG_STAMP_MONO;
-        }
-    }
-    if (has_cv) {
-        flags |= Z8_L0_SYNC_FLAG_HAS_CV_FID;
-    }
-    if (prev_count > 0u && prev_route != route) {
-        flags |= Z8_L0_SYNC_FLAG_ROUTE_CHANGED;
-    }
-    uint32_t delta_us = 0u;
-    if (prev_count > 0u && prev_route == route && enqueue_us >= prev_enq_us) {
-        uint64_t d = enqueue_us - prev_enq_us;
-        delta_us = (d > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : (uint32_t)d;
-    }
-    uint32_t s = __atomic_load_n(&sync->seq, __ATOMIC_RELAXED);
-    __atomic_store_n(&sync->seq, (s + 1u) | 1u, __ATOMIC_RELEASE);
-    fp_dmb_ishst();
-    sync->magic            = Z8_L0_SYNC_MAGIC;
-    sync->tap_seq          = tap_seq;
-    sync->route            = route;
-    sync->source_stamp     = has_stamp ? source_stamp : 0ULL;
-    sync->enqueue_us       = enqueue_us;
-    sync->cv_frame_id_enq  = cv_fid;
-    sync->det_frame_id_enq = cv_fid;
-    sync->y_raw_lo32       = (uint32_t)(st->l0_tap.y_raw & 0xFFFFFFFFULL);
-    sync->delta_us         = delta_us;
-    sync->flags            = flags;
-    sync->enqueue_count    = prev_count + 1u;
-    sync->reserved[0]      = 0u;
-    sync->reserved[1]      = 0u;
-    fp_dmb_ishst();
-    __atomic_store_n(&sync->seq, (s + 2u) & ~1u, __ATOMIC_RELEASE);
-#else
-    (void)route; (void)pkt; (void)has_stamp; (void)source_stamp; (void)enqueue_us;
-#endif
+    if (*(const volatile uint8_t *)(step + STEP_FAILED) != 0u || !fp_tap_wanted(st)) return result;
+    picture = *(const volatile uintptr_t *)(step + STEP_PICTURE);
+    shown_on = *(const volatile uint32_t *)(*(const volatile uintptr_t *)(picture + PICTURE_SETTINGS) + SHOWN_ON);
+    if ((shown_on & (ON_CAMERA | OUTSIDE)) == 0u) return result;
+    fp_tap_picture(st, z8_l0_tap_seq_of(*(const volatile uint32_t *)(picture + PICTURE_NUMBER)),
+                   *(const volatile struct live_planes *const volatile *)(picture + ((shown_on & ON_CAMERA) != 0u ? PICTURE_ON_CAMERA : PICTURE_OUTSIDE)));
+    return result;
 }
+#endif
 
 /* ============================================================================
  * j10 Video Core 2 Conditional Unlock & Slot 31/32 Masking (0x40FEBC68 / 88)

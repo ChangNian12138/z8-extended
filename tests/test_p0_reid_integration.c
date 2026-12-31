@@ -18,6 +18,7 @@
  */
 #include "fp_worker_harness.h"
 #include "z8_af_b1_abi.h"
+#include "z8_p0_dcf_cap.h"
 
 extern void z8_b1_test_set_pre_override_ptrs(const void *, const void *, const void *, const void *);
 extern void z8_faceprio_worker_set_host_rot_mode(uint8_t rot_mode);
@@ -822,13 +823,24 @@ static void test_wide_plane3(void) {
         check_wide_draw(7, 2, 2, 2, 2);
     }
     dv.miss_streak = 0;
-    z8_ai_bluebox_set_host_af_area(Z8_SETDB_AF_AREA_3D, 2);
     uint32_t frame[24] = { [0]=7, [3]=(512u<<16)|768u, [8]=1 };
+    /* Button temporary AF-area override: Auto -> 3D -> released back to Auto. */
+    z8_ai_bluebox_set_host_af_area(Z8_SETDB_AF_AREA_AUTO, 2);
+    assert(z8_test_dv_overlay(frame));
+    z8_ai_bluebox_set_host_af_area(Z8_SETDB_AF_AREA_3D, 2);
     assert(!z8_test_dv_overlay(frame));
     z8_ai_bluebox_set_host_af_area(Z8_SETDB_AF_AREA_AUTO, 2);
     assert(z8_test_dv_overlay(frame));
+    /* Button temporary AF-area override: 3D -> Auto -> released back to 3D. */
+    z8_ai_bluebox_set_host_af_area(Z8_SETDB_AF_AREA_3D, 2);
+    assert(!z8_test_dv_overlay(frame));
+    z8_ai_bluebox_set_host_af_area(Z8_SETDB_AF_AREA_AUTO, 2);
+    assert(z8_test_dv_overlay(frame));
+    z8_ai_bluebox_set_host_af_area(Z8_SETDB_AF_AREA_3D, 2);
+    assert(!z8_test_dv_overlay(frame));
+    z8_ai_bluebox_set_host_af_area(Z8_SETDB_AF_AREA_AUTO, 2);
     z8_ai_ui_reset_dormant();
-    puts("[PASS] Wide S/L/C1/C2 idle + AF held: area, red and fill protected, VIP outline retained");
+    puts("[PASS] Wide S/L/C1/C2 idle + AF held + button temp AF-area switch/restore");
 }
 
 static void test_dv_cut(void) {
@@ -987,13 +999,13 @@ static void test_j10_video_c2_hooks(void) {
     assert(z8_c2_video_eval_hook1_with_env(&env) == 1);
     ctrl.reserved[2] = Z8_AF_C2_PEOPLE;
     assert(z8_c2_video_eval_hook1_with_env(&env) == 1);
-    /* Non-People Video subjects (Auto=1, Birds=6) and Photo-only modes (Birds=2, Auto480=4) stay OFF! */
+    /* Non-People Video subjects (Auto=1, Birds=6) and Photo-only modes (retired=2, Auto480=4) stay OFF! */
     env.vid_subj = 1u; /* Auto */
     assert(z8_c2_video_eval_hook1_with_env(&env) == 0);
     env.vid_subj = 6u; /* Birds */
     assert(z8_c2_video_eval_hook1_with_env(&env) == 0);
     env.vid_subj = 2u; /* People */
-    ctrl.reserved[2] = Z8_AF_C2_BIRDS;
+    ctrl.reserved[2] = Z8_AF_C2_RETIRED;
     assert(z8_c2_video_eval_hook1_with_env(&env) == 0);
     ctrl.reserved[2] = Z8_AF_C2_AUTO480;
     assert(z8_c2_video_eval_hook1_with_env(&env) == 0);
@@ -1806,8 +1818,183 @@ static void test_portrait_120p_grayzone_and_cadence(void) {
     hw463_free_all();
 }
 
+extern uint32_t z8_enroll_s2_intercept_c(uint32_t full_down);
+
+static void test_burst_s2_and_quiesce(void) {
+    z8_ai_ui_reset_dormant();
+    z8_ai_ui_ensure_init();
+    Z8EnrollSharedBlock *sh = z8_enroll_shared_ensure_init();
+    assert(sh != NULL);
+    volatile Z8FaceP0GridState *gv = z8_p0_grid_view();
+    volatile Z8P0DcfCapMbox *dc = z8_p0_dcf_cap_mbox();
+    memset((void *)gv, 0, sizeof(*gv));
+    memset((void *)dc, 0, sizeof(*dc));
+    z8_p0_grid_view_ensure_init();
+    z8_p0_ux_mbox_ensure_init();
+
+    sh->photo_capture = 1u;
+    sh->pb_req_seq    = 7u;
+    sh->pb_abort_seq  = 0u;
+
+    assert(z8_enroll_s2_intercept_c(1u) == 0u);
+    assert(sh->key_filter.s2_phys_down == 1u);
+    assert(sh->key_filter.s2_native_held == 1u);
+    assert(sh->key_filter.s2_swallow_latched == 0u);
+
+    gv->dir_c2.direct_phase = (uint32_t)Z8_P0_DIR_EXTRACTING;
+    assert(z8_p0_direct_is_active() == 1);
+    assert(z8_enroll_s2_intercept_c(1u) == 0u);
+    assert(sh->key_filter.s2_swallow_latched == 0u);
+    assert(z8_enroll_s2_intercept_c(0u) == 0u);
+    assert(sh->key_filter.s2_phys_down == 0u);
+    assert(sh->key_filter.s2_native_held == 0u);
+    assert(sh->key_filter.s2_swallow_latched == 0u);
+
+    assert(z8_enroll_s2_intercept_c(1u) == 1u);
+    assert(sh->key_filter.s2_phys_down == 1u);
+    assert(sh->key_filter.s2_native_held == 0u);
+    assert(sh->key_filter.s2_swallow_latched == 1u);
+    assert(z8_enroll_s2_intercept_c(0u) == 1u);
+    assert(sh->key_filter.s2_phys_down == 0u);
+    assert(sh->key_filter.s2_swallow_latched == 0u);
+
+    gv->dir_c2.direct_phase = (uint32_t)Z8_P0_DIR_IDLE;
+    dc->c0.magic = Z8_P0_DCF_CAP_MAGIC;
+    dc->c0.ver = Z8_P0_DCF_CAP_VER;
+    dc->c0.arm_seq = 7u;
+    dc->c0.arm_active = 1u;
+    dc->dcf.open_req_seq = 7u;
+    dc->dcf.closed_req_seq = 7u;
+    dc->dcf.closed_us = UINT64_C(1000000);
+    dc->dcf.last_activity_us = UINT64_C(1000000);
+    dc->dcf.burst_extra_cnt = 0u;
+    memcpy((void *)dc->dcf.path, "A:\\DCIM\\100NCZ_8\\DSC_1674.NEF", 30u);
+
+    uint32_t media_epoch = 1u;
+    Z8Pbf pbf;
+    memset(&pbf, 0, sizeof(pbf));
+    pbf.media = &media_epoch;
+    char out_path[32];
+    memset(out_path, 0, sizeof(out_path));
+
+    assert(z8_p0_direct_poll(&pbf, UINT64_C(1040000), 0, out_path) == 1);
+    assert(gv->dir_c2.direct_phase == (uint32_t)Z8_P0_DIR_IDLE);
+    assert(z8_p0_direct_poll(&pbf, UINT64_C(1055000), 0, out_path) == 2);
+    assert(gv->dir_c2.direct_phase == (uint32_t)Z8_P0_DIR_EXTRACTING);
+    assert(strcmp(out_path, "A:\\DCIM\\100NCZ_8\\DSC_1674.NEF") == 0);
+
+    gv->dir_c2.direct_phase = (uint32_t)Z8_P0_DIR_IDLE;
+    sh->pb_req_seq = 8u;
+    dc->c0.arm_seq = 8u;
+    dc->dcf.open_req_seq = 8u;
+    dc->dcf.closed_req_seq = 8u;
+    dc->dcf.closed_us = UINT64_C(2000000);
+    dc->dcf.last_activity_us = UINT64_C(2400000);
+    dc->dcf.burst_extra_cnt = 6u;
+    sh->key_filter.s2_phys_down = 1u;
+    pbf.job = PBJ_IDLE;
+    assert(z8_p0_direct_poll(&pbf, UINT64_C(3000000), 0, out_path) == 1);
+    assert(gv->dir_c2.direct_phase == (uint32_t)Z8_P0_DIR_IDLE);
+    sh->key_filter.s2_phys_down = 0u;
+    assert(z8_p0_direct_poll(&pbf, UINT64_C(2600000), 0, out_path) == 1);
+    assert(gv->dir_c2.direct_phase == (uint32_t)Z8_P0_DIR_IDLE);
+    assert(z8_p0_direct_poll(&pbf, UINT64_C(2660000), 0, out_path) == 2);
+    assert(gv->dir_c2.direct_phase == (uint32_t)Z8_P0_DIR_EXTRACTING);
+
+    gv->dir_c2.direct_phase = (uint32_t)Z8_P0_DIR_IDLE;
+    sh->pb_req_seq = 9u;
+    dc->c0.arm_seq = 9u;
+    dc->dcf.open_req_seq = 9u;
+    dc->dcf.closed_req_seq = 9u;
+    dc->dcf.closed_us = UINT64_C(10000000);
+    dc->dcf.last_activity_us = UINT64_C(10300000);
+    dc->dcf.burst_extra_cnt = 3u;
+    sh->key_filter.s2_phys_down = 1u;
+    pbf.job = PBJ_IDLE;
+    assert(z8_p0_direct_poll(&pbf, UINT64_C(18500000), 0, out_path) == 2);
+    assert(gv->dir_c2.direct_phase == (uint32_t)Z8_P0_DIR_EXTRACTING);
+
+    puts("[PASS] burst S2 edge-pairing & DCF quiesce (50ms single / 250ms burst / stale-S2 cap)");
+    gv->dir_c2.direct_phase = (uint32_t)Z8_P0_DIR_IDLE;
+    sh->key_filter.s2_phys_down = 0u;
+    sh->key_filter.s2_native_held = 0u;
+    z8_ai_ui_reset_dormant();
+}
+
+/*
+ * The bird AF turn keeps the luma of the live view alone: nothing of the bird reads the chroma.  The strip
+ * copier takes no chroma buffer then (out_uv is 0).  It must leave the luma exactly as it is with one, and
+ * bring in no line of the chroma plane: fewer loads under the pool lock.
+ */
+extern int z8_fp_bird_copy_strip_nv12_hd(uint32_t expect_tap_seq, int32_t src_x0, int32_t src_y0, int32_t src_w, int32_t src_h,
+                                         uint32_t dst_w, uint32_t dst_h, int32_t strip_y0, int32_t strip_h,
+                                         uint8_t *out_y, uint8_t *out_uv, uint32_t *out_hold_us);
+
+static void test_bird_strip_copy_luma_only(void)
+{
+    static const uint32_t taps[2][2] = { { 1280, 852 }, { 1024, 682 } };          /* the live view of the finder, and of the monitor */
+    static const struct { int32_t x, y, w, h; uint32_t dw, dh, sh; } cases[] = {
+        { 0, 0, 0, 0, 576, 384, 48 },              /* the whole live view, in the strips of the bird turn */
+        { 0, 0, 0, 0, 576, 384, 4 },               /* the same in strips of four rows */
+        { 100, 200, 256, 96, 256, 96, 48 },        /* a part, one to one, in two strips */
+        { 300, 400, 500, 300, 192, 144, 48 },      /* a part, made smaller, in three strips */
+        { 10, 10, 64, 64, 64, 64, 64 },            /* a small one, in one strip */
+    };
+    static uint8_t y_both[640 * 480], y_luma[640 * 480], uv_both[640 * 240];
+    uint32_t seq, hold;
+
+    for (size_t t = 0u; t < sizeof taps / sizeof taps[0]; t++) {
+        hw463_reset(taps[t][0], taps[t][1]);
+        for (uint32_t i = 0u; i < HW463_FRAME_MAX_BYTES; i++) {
+            g_hw.raw_y[i] = (uint8_t)(i * 7u + (i >> 9) * 13u + 1u);
+            g_hw.raw_uv[i] = (uint8_t)(i * 11u + (i >> 7) * 3u + 2u);
+        }
+        seq = g_hw.fp_state.l0_tap.seq;
+        for (size_t c = 0u; c < sizeof cases / sizeof cases[0]; c++) {
+            int32_t w = cases[c].w ? cases[c].w : (int32_t)taps[t][0], h = cases[c].h ? cases[c].h : (int32_t)taps[t][1];
+
+            for (uint32_t y0 = 0u; y0 < cases[c].dh; y0 += cases[c].sh) {          /* every strip of the picture, from the first row on */
+                uint8_t *y_at = y_both + (size_t)y0 * cases[c].dw, *luma_at = y_luma + (size_t)y0 * cases[c].dw;
+                uint8_t *uv_at = uv_both + (size_t)(y0 >> 1) * cases[c].dw;
+                size_t luma_bytes = (size_t)cases[c].dw * cases[c].sh, other = 0u, chroma_bytes = 0u;
+                int r_both, r_luma, any_luma_line = 0;
+
+                (void)memset(y_at, 0xA5, luma_bytes);
+                (void)memset(luma_at, 0x5A, luma_bytes);
+                (void)memset(uv_at, 0xC3, (size_t)cases[c].dw * (cases[c].sh / 2u));
+                hold = 1u;
+                r_both = z8_fp_bird_copy_strip_nv12_hd(seq, cases[c].x, cases[c].y, w, h, cases[c].dw, cases[c].dh, (int32_t)y0,
+                                                       (int32_t)cases[c].sh, y_at, uv_at, &hold);
+                for (size_t i = 0u; i < (size_t)cases[c].dw * (cases[c].sh / 2u); i++) chroma_bytes += uv_at[i] != 0xC3u;
+                (void)memset(g_hw.ivac_uv_lines, 0, sizeof g_hw.ivac_uv_lines);
+                (void)memset(g_hw.ivac_y_lines, 0, sizeof g_hw.ivac_y_lines);
+                r_luma = z8_fp_bird_copy_strip_nv12_hd(seq, cases[c].x, cases[c].y, w, h, cases[c].dw, cases[c].dh, (int32_t)y0,
+                                                       (int32_t)cases[c].sh, luma_at, 0, &hold);
+                for (size_t i = 0u; i < luma_bytes; i++) other += luma_at[i] != 0x5Au;
+                for (uint32_t i = 0u; i < HW463_MAX_LINES; i++) {
+                    assert(g_hw.ivac_uv_lines[i] == 0u);          /* no line of the chroma plane came in */
+                    any_luma_line |= g_hw.ivac_y_lines[i];
+                }
+                assert(r_both == 1 && r_luma == 1);
+                assert(chroma_bytes != 0u);                        /* with a buffer the chroma was copied: what is compared below means something */
+                assert(other != 0u);                               /* and so was the luma */
+                assert(any_luma_line);
+                assert(memcmp(y_at, luma_at, luma_bytes) == 0);   /* the luma is the same, byte for byte */
+            }
+        }
+        /* Without a luma buffer there is nothing to do, and a busy pool or another picture ends it as before */
+        assert(z8_fp_bird_copy_strip_nv12_hd(seq, 0, 0, (int32_t)taps[t][0], (int32_t)taps[t][1], 576, 384, 0, 48, 0, 0, &hold) == 0);
+        g_hw.pool_lock_busy = 1;
+        assert(z8_fp_bird_copy_strip_nv12_hd(seq, 0, 0, (int32_t)taps[t][0], (int32_t)taps[t][1], 576, 384, 0, 48, y_luma, 0, &hold) == 0);
+        g_hw.pool_lock_busy = 0;
+        assert(z8_fp_bird_copy_strip_nv12_hd(seq + 1u, 0, 0, (int32_t)taps[t][0], (int32_t)taps[t][1], 576, 384, 0, 48, y_luma, 0, &hold) == 0);
+        assert(!g_hw.pool_lock_held);
+    }
+    puts("PASS: test_bird_strip_copy_luma_only");
+}
 int main(void) {
     test_rescue_rotation();
+    test_bird_strip_copy_luma_only();
     test_portrait_fallback_edges();
     printf("=== Phase 2A P0 ReID FSM + RC3 Zero-Lag + P0_REID_MBOX Integration Suite ===\n");
     test_wide_plane3();
@@ -1826,6 +2013,7 @@ int main(void) {
     test_p0_abi_and_end_to_end(0);
     test_module_a_conflict_pause_hardening();
     test_loose_cold_acquisition();
+    test_burst_s2_and_quiesce();
     printf("=== ALL PHASE 2A P0 INTEGRATION TESTS PASSED ===\n");
     return 0;
 }

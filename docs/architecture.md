@@ -5,7 +5,7 @@
 ```text
 z8-extended/
 ├── core/               # Pure-EL1 runtime base, Layer 0 preview, display binding, CJK font, standalone .bin codec
-├── modules/            # Self-contained feature modules (with optional compile-time stubbing for lut-3d)
+├── modules/            # Self-contained feature modules (lut-3d, bird-af and all modules with a module.json can be left out)
 └── compat/nfp/         # External non-fork compatibility adapter & packager for upstream XinmiaoZhao/NikonFirmwarePatch v0.5.2
 ```
 
@@ -22,7 +22,7 @@ In `C 4.71` (`04.71.p3`), **`+118.75 KiB`** of additional zero-collision ROM cap
 
 | VA Range | Size | Owner | Purpose |
 | :--- | ---: | :--- | :--- |
-| `0x4018E000..0x40195000` | 28.0 KiB | `modules/ai-af` (`core2_hd`) | Core 2 Slot 36 HD Sub-NPU dispatcher, Bird C2 hybrid & XM6 probe helpers |
+| `0x4018E000..0x40195000` | 28.0 KiB | `modules/ai-af` (`core2_hd`) | Core 2 HD dispatcher and XM6 helpers |
 | `0x40196000..0x4019F020` | 36.0 KiB | `core` (`pb_fix37`) | Playback/key/lifecycle runtime hooks & P0 direct-confirm bridge |
 | `0x4019F020..0x4019FF40` | 3.8 KiB | `modules/live-photo` | Shutter prepare/fire/dispatch bank |
 | `0x4019FF40..0x401A0000` | 192 B | `modules/portrait-video` | `crop_fix` + NFP-aware `aspect_fix` |
@@ -35,10 +35,13 @@ In `C 4.71` (`04.71.p3`), **`+118.75 KiB`** of additional zero-collision ROM cap
 | `0x401FD000..0x401FD218` | 536 B | `modules/live-photo` | `liveplan` / `livefbh` / metadata hooks |
 | `0x401FD218..0x401FE000` | 3.5 KiB | `modules/live-photo` | Extra Live Photo cave |
 | `0x401FE264..0x401FE2A8` | 68 B | `modules/portrait-video` | `tkhd` rotation & policy gate |
-| `0x401FE300..0x401FEF00` | 3.0 KiB | `core` (`cardslot`) | Dual-card A/B active slot router |
+| `0x401FE300..0x401FEB00` | 2.0 KiB | `core` (`cardslot`) | Dual-card A/B active slot router |
+| `0x401FEB00..0x401FEF00` | 1.0 KiB | `core` (`boot_zone`) | Start-up copy, version check and state clearing of the feature zone |
 | `0x401FEF00..0x401FFF80` | 4.1 KiB | `core/font-cjk` | Stage 3 CJK font dispatch overlay |
-| `0x408C6000..0x4094B000` | 532.0 KiB | `core/font-cjk` | `cjk_ext_1.hif` (trimmed 24.0 KiB tail padding) |
-| `0x4094B000..0x40951000` | 24.0 KiB | `core` (`reserve_font_a`) | Bird Asymmetric Gate, `Z8FaceVault` auto-migration, dual-gated gallery upsert, P0 enrollment planner |
+| `0x408C6000..0x4093E000` | 480.0 KiB | `core/font-cjk` | `cjk_ext_1.hif` (100% GB2312 Level-1 `3,755/3,755` + zh-CN/TW UI + CJK punctuation) |
+| `0x4093E000..0x40948000` | 40.0 KiB | — | Free |
+| `0x40948000..0x4094B000` | 12.0 KiB | `compat/spaf` *(optional)* | Single-point AF core, arena and gates. |
+| `0x4094B000..0x40951000` | 24.0 KiB | `core` (`reserve_font_a`) | `Z8FaceVault` auto-migration, dual-gated gallery upsert, P0 enrollment planner |
 | `0x40952000..0x40953000` | 4.0 KiB | `compat/nfp` *(optional)* | Relocated NFP `v0.5.2` `Q3_STASH` (`+0x2000`, RW-alias `0xA0FF52000`) |
 | `0x40955000..0x40957000` | 8.0 KiB | `compat/nfp` *(optional)* | Relocated NFP `v0.5.2` `R1 heif_base` (`sdr-heif` + `photo_shared`) |
 | `0x40958000..0x40960000` | 32.0 KiB | `modules/face-priority` (`face_ux`) | Enrollment guidance HUD card, NV12 crop & backend selector (replaces retired `.enroll_ux`) |
@@ -58,12 +61,12 @@ In `C 4.71` (`04.71.p3`), **`+118.75 KiB`** of additional zero-collision ROM cap
 | `0x40A24000..0x40A2F000` | 44.0 KiB | `modules/ai-af` (`af_aux`) | Route B NeuPro-S hot-loader, All-in-One probe, geometry & auxiliary AF helpers (zero lab/HIL code) |
 | `0x40A2F000..0x40A30000` | 4.0 KiB | `core` (`cardslot_paths`) | Dual-card `FWEXT/` & legacy `FENESTRA/` path table |
 | `0x40A32000..0x40A40000` | 56.0 KiB | `modules/ai-af` (`af_r113`) | Hook B1 AF-ROI optimizer, `37×25` PDAF depth shrink, async loader, CVT1 runtime |
-| `0x40A42000..0x40A50000` | 56.0 KiB | `modules/ai-af` (`birdnp_v2`) | BirdNP v2 runtime, XM6 Core 2 probe & album auto-ROI high-res crop helpers |
+| `0x40A42000..0x40A50000` | 56.0 KiB | `modules/ai-af` (`birdnp_v2`) | XM6 Core 2 probe & album auto-ROI high-res crop helpers |
 | `0x40A78000..0x40A80000` | 32.0 KiB | `modules/ai-af` (`menu_aux`) | Multi-line `?` help index (`Page 0x7`), zh-TW/JA help strings & menu renderers (capped `< 0x40A7F800` clear of playback icons) |
 | `0x40ACFB00..0x40AD2E00` | 12.75 KiB | `core` (`reserve_lang_a`) | P0 Re-ID FSM, body tier classifier & zh-CN `?` help strings (reclaimed via `share_tables.py`) |
-| `0x40AD9400..0x40ADD000` | 15.0 KiB | `core` (`reserve_lang_b`) | Bird Radar selector & Auto HD 480 controller helpers (inside `0x40AD9400..0x40AE6000` shared table span) |
+| `0x40AD9400..0x40ADD000` | 15.0 KiB | `core` (`reserve_lang_b`) | Auto HD 480 controller helpers (inside `0x40AD9400..0x40AE6000` shared table span) |
 | `0x40AEF900..0x40AF2C00` | 12.75 KiB | `core` (`reserve_lang_c`) | Body Re-ID FSM step & shared Core 2 / XM6 read-only tables (reclaimed via `share_tables.py`) |
-| `0x40AF3000..0x40AF4000` | 4.0 KiB | `modules/ai-af` (`core2_hd_ext`) | Extended Core 2 HD Sub-NPU helpers |
+| `0x40AF3000..0x40AF4000` | 4.0 KiB | `modules/ai-af` (`core2_hd_ext`) | Extended Core 2 HD Sub-NPU helpers and `ext_cfg` apply helpers |
 | `0x40AF4000..0x40AFA000` | 24.0 KiB | `compat/nfp` *(optional)* | Relocated NFP `v0.5.2` `R7/R9` `area_p2_quick`, `area_p2_variants`, `area_hlg_develop` (RW-alias `0xA100F9F80`) |
 | `0x40AFA000..0x40B00000` | 24.0 KiB | `modules/face-priority` (`face_ux_grid`) | `600×380` Sample Inspector Wall & blue-box direct-confirm helpers |
 | `0x40B01000..0x40B08000` | 28.0 KiB | `modules/face-priority` (`face_reid_p0`) | P0 Re-ID state machine & face geometry v2 |
@@ -75,7 +78,7 @@ In `C 4.71` (`04.71.p3`), **`+118.75 KiB`** of additional zero-collision ROM cap
 | `0x40B45000..0x40B48000` | 12.0 KiB | `compat/nfp` *(optional)* | Relocated NFP `v0.5.2` `R5 area_icons_wide` |
 | `0x40B49000..0x40B50000` | 28.0 KiB | `modules/face-priority` (`face_ux_p0`) | Full-screen 2×4 Avatar Grid, strict single-face gate, enrollment planner & UX bridge |
 | `0x40B50000..0x40B55000` | 20.0 KiB | `modules/c64-slots` (`c64_moved`) | Moved C64 slot tables & hooks (segment 1) |
-| `0x40B55000..0x40B58000` | 12.0 KiB | `core` (`reserve_slot_a`) | Bird HD crop & NEON NV12→BGR conversion kernels |
+| `0x40B55000..0x40B58000` | 12.0 KiB | `core` (`reserve_slot_a`) | HD crop & NEON NV12→BGR conversion kernels |
 | `0x40B58000..0x40B5B000` | 12.0 KiB | `modules/c64-slots` (`c64_moved_a`) | Moved C64 slot tables & hooks (segment 2) |
 | `0x40B5B000..0x40B5C000` | 4.0 KiB | `core` (`reserve_slot_b`) | Video Core 2 People (`16:9` / Open Gate `3:2`) menu & dispatch helpers |
 | `0x40B5C000..0x40B5E000` | 8.0 KiB | `modules/c64-slots` (`c64_moved_b`) | Moved C64 slot tables & hooks (segment 3) |
@@ -86,7 +89,20 @@ In `C 4.71` (`04.71.p3`), **`+118.75 KiB`** of additional zero-collision ROM cap
 | `0x40B64000..0x40B6B000` | 28.0 KiB | `modules/c64-slots` (`c64_moved_hi_d`) | Moved C64 slot tables & hooks (upper segment 2) |
 | `0x40B6B000..0x40B70000` | 20.0 KiB | `modules/face-priority` (`fp_f2_menu`) | Native Photo `f2` Custom Controls (Page `0x1D1` Grid + Page `0x221` Picker Row 119; relocated out of NFP `precapture` cave) |
 | `0x40B8A000..0x40BFB000` | 452.0 KiB | `core/font-cjk` | `cjk_ext_2.hif` (trimmed 20.0 KiB tail padding) |
-| `0x40BFB000..0x40C00000` | 20.0 KiB | `core` (`reserve_font_b`) | English `?` help strings (91 items) & Bird C2 hybrid helpers |
+| `0x40BFB000..0x40C00000` | 20.0 KiB | `core` (`reserve_font_b`) | English `?` help strings (91 items) & HD crop helpers |
+| `0x412C2000..0x412D0000` | 56.0 KiB | `core` (`feature_zone_trial`) | Second place for the feature zone, for tests (`--zone-start 0x412C2000`). `bird-af` does not fit in there: such a build needs `--disable bird-af` |
+| `0x412D0000..0x41360000` | 576.0 KiB | `core` (`feature_tail_reserved`) | Kept free |
+| `0x41360000..0x41600000` | 2.625 MiB | `core` (`feature_zone`) | Modules with a `module.json`, `bird-af`, and shared NFSP/LUT/capture spill sections; the linker places them in every build |
+
+## Feature Zone: Modules Without Fixed Addresses
+
+A module with a `modules/<name>/module.json` has no ROM bank and no DRAM block of its own. The linker places all enabled modules one after the other in the feature zone, code first and writable state on the pages behind it, so adding, removing or resizing one moves the others. Nothing has to be reserved in advance. Shared sections that outgrow their fixed banks are placed in the same zone. `<output-dir>/zone.json` lists the addresses of a build. `hs-rate`, `burst-precapture`, `video-dual-card` and `dx-fx` work this way.
+
+[docs/modules.md](modules.md) explains the manifest, the rules for the code, settings, menu rows and events. Shared code does not name a module with a manifest: the build generates its tables from the manifests of the selected modules (`core/pipeline/features.py`), and `core/runtime/features/` works from them.
+
+**Start-up.** The stock firmware copies its code from flash to DRAM only up to `0x412A31F4`, and it skips the copy when it believes that DRAM kept the last one. Two hooks in the `boot_zone` bank extend this. The copy hook also copies the zone. The check hook compares a marker in DRAM with the build ID: after an update, a failed copy or an interrupted one the marker does not match, and everything is copied again. The marker is written last. The stock code maps the copies even if the DMA engine reported an error, so in that case the CPU completes the copy, also of the stock code, and the marker stays empty. Every build has both hooks, because one without a module in the zone also must not run the kept code of another build.
+
+The pages behind `Setup → Z8 Extensions` are tables described in [ui-framework.md](ui-framework.md); their row tables and two of their help text blocks are linked into `reserve_font_a`.
 
 ## Dual-Mode ROM Physical-Alias Collision Gate (`ALIAS_DELTA = 0x9CF600000`)
 
@@ -106,3 +122,63 @@ When built with `--profile core-no-lut` or `--disable lut-3d`:
 2. The 2 Photo Shooting Menu Row 47 RAM-init patches are omitted.
 3. `core/layer0/` continues driving 3-Style Optical HDF and Dynamic Zf Grain WYSIWYG preview at full speed.
 4. Verified continuously under Host C11 ASan+UBSan via `tests/test_lut_stub_host.c`.
+
+## How `bird-af` Runs and How It Is Left Out
+
+`modules/bird-af/` runs in photo mode while the subject is `Birds`, in the automatic area, the wide areas, the custom ones, dynamic-area AF and 3D-tracking. In single-point AF the window, the candidates, the subject packet and the focus decision are the camera's, and the optional SPAF adapter works on them. What the module knows counts only for the AF area and the image area that the camera asks for at that moment.
+
+The subject is the one in effect, not only the setting: `z8_subject_in_effect` (`modules/face-priority/include/z8_faceprio_abi.h`) follows the order of the camera at `0x40F18554`, first what auto capture waits for, then what `Recall shooting functions` calls up while its button is held, then the setting of photo or video. The AF area is the one in effect as well, with `AF-area mode` of a button counted in. `bird-af`, `face-priority`, `ai-af` and the scene that follows the subject all ask for the same subject, so they change over together and never want the second accelerator for two subjects at once.
+
+The code lies in the feature zone. It carries no comments; [bird-af-reference.md](bird-af-reference.md) says what every constant and every part is and where its value comes from.
+
+| Where | File | What it does |
+| :--- | :--- | :--- |
+| Recognition, `0x40FE9E8C` | `bird_hooks.c` | takes the hits of the finder and hands the track manager the one bird that the rules hold |
+| Recognition, `0x4103C954` | `bird_hooks.c` | sets the window of the finder's next look |
+| Live view, `0x40E98DF4` | `z8_faceprio_hook.c` | says which picture is complete, and when it was |
+| Worker on CPU 1 | `bird_task.c` | runs the rules: a turn for every picture of the live view and every answer of a network |
+| Task on CPU 2 | `bird_net.c` | runs the examiner beside it. Without room for its stack the worker does its work, one after the other |
+| Phase cells, `0x40E1A774` | `bird_lens.c` | has the camera compute the cells round the bird |
+| Focus, `0x40E11440` | `bird_lens.c` | reads the distance of the bird where the frame stands, orders the lens inside its range and the limiter, and says whether the bird is in focus; without any distance it searches |
+| Lens, `0x40E0F8F4`, `0x40E0F05C` | `bird_lens.c`, `bird_lens_kind.S` | rounds an order of the module to the nearest step of the lens, and slows a lens on the FTZ near its goal instead of stopping it |
+| Display, `0x410EDCDC` (Hook B1) | `bird_packet.c` | puts the AF frame on the bird |
+| Dynamic-area AF, 20 places | `bird_areas.S` | adds the area to the 15 lists of areas with a kind of subject, reports the bird from it, and shows its points and the frame of the bird together |
+| Settings, on the worker of CPU 2 | `bird_options.c` | puts the areas, the limiter, the VR and the buttons of the page into effect |
+| Limiter page, seven places | `bird_options.c`, `bird_lens.c` | lets the stock page set a lens on the FTZ, and answers what it asks about the lens |
+| VR, `0x40F39FE8`, `0x40F7B164`, `0x40F6CEEC` | `bird_options.c` | puts the mode of the tier in the place of the setting |
+| Lens buttons, `0x40D2739C` | `bird_options.c` | reads `Fn` and `Fn2` of the lens; those of the body come from the reading that `sq-video` hooks |
+| Menu | `bird_menu.c` | the rows, texts and help of the page. They lie in the feature zone, not in the banks of the menu |
+
+**Lock.** One sum of log-odds says how likely a thing is the bird: the best hit of the finder and every look of the examiner. What a look has said fades within a second. Two looks close to each other agree anyway, so a look counts by the time since the last one, not by their number. A candidate takes the lock when the sum is high enough and the look that decides shows it. From a held bird it takes the lock when its looks say clearly more in the mean, not in the sum: the held bird gets more looks than any other. A held bird whose looks are sure in the mean keeps the lock for as long as it is in sight. After 250 ms out of sight the frame goes; the bird is let go once a3 has run out.
+
+**Place.** The image tracker carries the bird from picture to picture, from a patch of a part that a network has just seen and never of one that it followed itself. The way of the camera is measured from the whole picture and taken out, so what remains is the way of the bird. A course is laid through the places seen, each weighed by its error. What a network says is about an earlier picture: the bird goes back to where it was in that picture, is judged there, and goes the same way forward again. From the shutter time of `Flight from` on, 1/1250 s as it comes, the flight tier, the head is followed in every picture through a chain of pieces round it. A bird that is not found flies on by its course for 150 ms, or for as long as a3 says behind something that is known to cover it.
+
+**Head and eye.** The networks often show two heads on a bird with open wings, the true one and the tip of a wing or the tail. `find_head()` keeps one place of the head on the bird. A head near it, or near where the picture has carried the last one, speaks for the place; one elsewhere speaks against it and takes over once nothing is left. While two heads contradict each other the frame is on the body. The eye comes and goes when the looks together say so: ten to one moves the frame. The frame stands on the eye, else on the head, else on the body.
+
+**Distance.** The lens focuses where the frame stands. `bird_focus.c` pools the cells of the last pictures, line by line, and takes the layer that is frequent on the bird and rare around it. How far a cell scatters is learned from the cells of the bird itself, and every reading counts by its own scatter. A filter follows place and speed as a mixture of sitting, flying and turning; what a bird can do is set in metres and seconds and becomes a way of the lens through focal length and magnification. A reading far from the forecast is another layer and has to last. What lies nearer than the bird can have come is in front of it, and the lens passes it over.
+
+**Search.** When the cells read nothing although the lens should be near enough for them, the lens is taken along its range at the pace at which the cells still get enough readings of every place. The blur that the examiner sees says how far off the bird can be, and with it where the search begins and ends. What the readings of the search agree on is the bird.
+
+**The settings of the camera** steer the focus on birds as they do the stock one:
+
+| Setting | What it does while the module leads |
+| :--- | :--- |
+| a3, blocked shot response 1 to 5 | Something else than the bird has to last 500, 700, 1000, 1400 or 2000 ms before the focus goes there, and a bird out of sight is held for as long |
+| a3, subject motion | Steady: the filter expects half the change of speed (`STEADY`), so the lens runs smoother. Erratic: the full change (`SWING`) |
+| Limiter, in the menu or on the lens | The lens is sent no farther than its ends. A bird beyond them is not in focus. With `FTZ focus limiter` on, the limiter of the menu holds for a lens on the FTZ too |
+| a1, a2, release or focus first | The stock firmware releases as always, but by the answer of the module |
+
+**The settings of the module** (`struct z8_bird_options`, 31 bytes of `AFOPT0/1.CFG`, all zero as it comes) stand on a page of the menu, and four of them can go on a button in `f2`.
+
+- **Dynamic-area AF** recognizes birds in the cells that its points on the display enclose: 3 × 3 at S, 5 × 5 at M, 11 × 9 at L. The module chooses the bird and focuses on it; without one it focuses on what lies under the points, the middle one first. The points stay on the display, and the frame of the bird is added to them in the size of what is recognized, eye, head or bird; the stock firmware takes one from a table for each of S, M and L. Each of the 20 places gives the stock result while the module does not lead.
+- **VR for each tier**: the camera works out the mode in effect from its setting; there the mode of the tier takes the place of the setting, and from then on all is stock, a lens with a VR switch of its own included. The setting stays untouched and holds again with another subject or with the module switched off. The mode changes only while no photo is taken.
+- **The focus limiter with a lens on the FTZ** is set on the stock page. The stock firmware cuts its orders for Z lenses alone, so `bird_lens.c` obeys the distances, and only while the module leads the lens. The page counts in steps of the lens, whose zero and ends an F lens does not tell; for such a lens it counts in parts of a dioptre instead, so every distance of the page can be set.
+- **Together with the SPAF adapter** its lists of areas take the place of 10 of the 15, which hold dynamic-area AF already. At two more, the gates of recognition, the hook adds to its list, and two calls that it moves are moved with it (`BIRD_AF_SITES` in `compat/spaf/relocate_spaf.py`).
+
+**In focus** is the answer of the module and not of the stock firmware, which asks only whether the lens stands where the reading is. The green frame, the dot in the finder and the release go by it. Yes: the part in the frame is in its box, and the lens, where it stands now, is off the place that the bird has reached by less than a sharp picture allows at this aperture, 13 um for each f-number, with what is not known about that place counted against it. No: while something else has the lens, while the focus tries a candidate, and while it waits for a bird that was just lost. Without a bird the answer is that of the stock firmware.
+
+`rules/` is plain C without a call to the firmware; `bird_camera.h` is the only way from the module to the memory and the code of the camera.
+
+**Networks.** `FWEXT/BIRDFIND.BIN` (finder, a body of PCNNP 744 for the main path) and `FWEXT/BIRDEXAM.BIN` (examiner, `BC2U` for Core 2) belong together: the header of the examiner names the finder it goes with. The same header says how the examiner is run and read (`struct bird_net` in `rules/bird.h`, at `0x200`). What a score is worth is measured on these two networks and stands in `rules/bird_tune.h`. The work memory may take up to 3,335,808 bytes, the file up to 3,735,552 bytes.
+
+**Without it.** A missing or damaged file leaves the focus to the stock firmware. A look that fails or comes late does not: the rules go on with what they know. When built with `--disable bird-af`, `modules/bird-af/stub/bird_af_stub.c` answers 0 to the calls of the shared code, its hooks, its page and its functions in `f2` are left out, and birds are entirely those of the stock firmware.

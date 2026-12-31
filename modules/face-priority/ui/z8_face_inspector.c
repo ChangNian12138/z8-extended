@@ -20,12 +20,14 @@
  * 1. Pure-Integer RGBA8 Drawing Primitives (600x380 Canvas)
  * ============================================================================ */
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 static inline void insp_set_px(uint8_t *rgba, int32_t x, int32_t y,
                                uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     if (x < 0 || y < 0 || x >= (int32_t)Z8_FACE_INSP_W || y >= (int32_t)Z8_FACE_INSP_H) return;
     uint8_t *p = rgba + ((uint32_t)y * Z8_FACE_INSP_W + (uint32_t)x) * 4u;
     p[0] = r; p[1] = g; p[2] = b; p[3] = a;
 }
+#endif /* !Z8_UI_LVGL */
 
 static void insp_fill_rect(uint8_t *rgba, int32_t x0, int32_t y0, int32_t w, int32_t h,
                            uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
@@ -62,6 +64,7 @@ static inline void rgb565_to_rgb8(uint16_t px, uint8_t *r, uint8_t *g, uint8_t *
     *b = (uint8_t)((b5 << 3u) | (b5 >> 2u));
 }
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 /* Native 1:1 64x64 RGB565 -> RGBA8 blit (razor sharp for grid tiles) */
 static void insp_blit_thumb_1x(uint8_t *rgba, int32_t x0, int32_t y0,
                                const uint16_t rgb565[Z8_FACE_THUMB_PIXELS]) {
@@ -131,6 +134,8 @@ static void istr_i32_signed(InspStr *s, int32_t v) {
     else { istr_cat(s, "0"); }
 }
 
+#endif /* !Z8_UI_LVGL */
+
 static void insp_draw_text(uint8_t *rgba, int32_t x, int32_t y, int32_t max_x,
                            const char *s, int32_t track,
                            uint8_t r, uint8_t g, uint8_t b) {
@@ -138,6 +143,7 @@ static void insp_draw_text(uint8_t *rgba, int32_t x, int32_t y, int32_t max_x,
                             x, y, max_x, s, track, r, g, b);
 }
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 static const char *insp_slot_label(uint32_t s, int has_photo, uint8_t src) {
     static const char k_lbl[13][8] = {
         "正面", "左脸", "右脸", "补充", "空槽",
@@ -360,22 +366,26 @@ void z8_face_insp_render_rgba(
     }
     const char *note;
     if (del_err) note = "仅剩1张样本";
-    else if (del_armed) note = "删除此样本";
     else if (!cur_has_photo && sel_sample>=4) note = "待自动学习";
     else if (!cur_has_photo) note = cur_is_legacy ? "按 OK 重录" : "按 OK 补拍";
     else if (cur->meta.quality_grade == Z8_FGRADE_EXCELLENT) note = "样本质量   优";
     else if (cur->meta.quality_grade == Z8_FGRADE_GOOD) note = "样本质量   良";
     else note = "样本偏弱  建议重拍";
     insp_draw_text(rgba_out,368,315,590,note,0,251,214,36);
-    const char *keys = del_armed ? "方向键取消    再按 DISP 确认删除    MENU 关闭" :
+    const char *keys =
         del_err ? "方向键选图    OK 补拍    MENU 关闭" :
-        cur_has_photo ? "方向键选图    OK 重拍    DISP 删除    MENU 关闭" :
-        cur_is_legacy ? "方向键选图    OK 重录    DISP 删除    MENU 关闭" :
+        cur_has_photo ? "方向键选图    OK 重拍    DEL 删除    MENU 关闭" :
+        cur_is_legacy ? "方向键选图    OK 重录    DEL 删除    MENU 关闭" :
                         "方向键选图    OK 补拍    MENU 关闭";
-    if (sel_sample>=Z8_FACE_VAULT_CORE_SLOTS && !del_armed)
-        keys=cur_has_photo ? "方向键选图    DISP 删除    MENU 关闭" : "方向键选图    MENU 关闭";
+    if (sel_sample>=Z8_FACE_VAULT_CORE_SLOTS)
+        keys=cur_has_photo ? "方向键选图    DEL 删除    MENU 关闭" : "方向键选图    MENU 关闭";
     p0_key_strip(rgba_out,600,380,353,keys);
+    if (del_armed) {
+        p0_draw_delete_confirm_overlay(rgba_out, Z8_FACE_INSP_W, Z8_FACE_INSP_H);
+    }
 }
+
+#endif /* !Z8_UI_LVGL */
 
 /* Playback only. Caller pins an upright NV12 snapshot for this call.
  * No storage, task scheduling, keys or retained frame pointers here. */
@@ -588,7 +598,7 @@ bad:
                 case PBF_BUSY:status="请重试";break;
                 default:status="此照片不可用";break;
             }
-            if(PBF_IS_QUALITY_ERR(err)) foot="拨盘  选区    MENU  关闭";
+            if(PBF_IS_QUALITY_ERR(err)) foot="OK/拨盘  选区    MENU  关闭";
         }
         insp_fill_rect(r,0,45,600,300,34,34,34,255);
         int numbered=v && (phase==PBF_DONE || (phase==PBF_ERROR && err==PBF_DUP))
@@ -616,7 +626,7 @@ void z8_face_insp_open(uint32_t person_slot) {
     c->insp_del_armed      = 0u;
     c->insp_del_err        = 0u;
     c->insp_seen_lv        = 0u;
-    c->insp_nav_prev       = 0xFFu; /* Ignore held OK key coming out of menu */
+    c->insp_nav_prev       = 0xFFFFu; /* Ignore held OK/DISP/DEL key coming out of grid/menu */
     c->insp_reenter_enroll = 0u;
     __atomic_store_n(&c->insp_dirty_seq, c->insp_dirty_seq + 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&c->insp_active, 1u, __ATOMIC_RELEASE);
@@ -661,63 +671,67 @@ int z8_face_insp_handle_keys(
     }
     c->insp_seen_lv = 1u;
 
-    /* Hardware-verified Nikon Z8 MCU contacts (z8_capture_probe.py + 0x41020B68) */
-    uint8_t b_right = ((raw_body[0x22u] != 0u) || ((decoded_words[0] & UINT32_C(0x00000080)) != 0u)) ? 1u : 0u;
-    uint8_t b_left  = ((raw_body[0x23u] != 0u) || ((decoded_words[0] & UINT32_C(0x00000040)) != 0u)) ? 1u : 0u;
-    uint8_t b_up    = ((raw_body[0x24u] != 0u) || ((decoded_words[0] & UINT32_C(0x00000020)) != 0u)) ? 1u : 0u;
-    uint8_t b_down  = ((raw_body[0x25u] != 0u) || ((decoded_words[0] & UINT32_C(0x00000010)) != 0u)) ? 1u : 0u;
-    uint8_t b_ok    = ((raw_body[0x2Au] != 0u) || (raw_body[0x4Au] != 0u) ||
-                       ((decoded_words[0] & UINT32_C(0x00008000)) != 0u) ||
-                       ((decoded_words[1] & UINT32_C(0x00000001)) != 0u) ||
-                       ((decoded_words[2] & UINT32_C(0x00008000)) != 0u)) ? 1u : 0u;
-    uint8_t b_disp  = ((decoded_words[2] & UINT32_C(0x00100000)) != 0u) ? 1u : 0u;
-    uint8_t b_menu  = ((raw_body[0x43u] != 0u) ||
-                       ((decoded_words[1] & UINT32_C(0x00008002)) != 0u)) ? 1u : 0u;
-    uint8_t b_s1    = ((decoded_words[0] & UINT32_C(0x80000000)) != 0u) ? 1u : 0u;
-
-    /* Strip nav/OK/DISP/S2 so inspector never moves AF box or fires shutter */
-    decoded_words[0] &= ~UINT32_C(0x400080F0);
-    decoded_words[1] &= ~UINT32_C(0x00000001);
-    decoded_words[2] &= ~UINT32_C(0x00108000);
-
-    uint8_t cur_mask = (uint8_t)((b_right << 0u) | (b_left << 1u) | (b_up << 2u) | (b_down << 3u) |
-                                 (b_ok << 4u) | (b_disp << 5u) | (b_menu << 6u) | (b_s1 << 7u));
-    uint8_t prev = c->insp_nav_prev;
+    uint16_t cur_mask = p0_face_grid_decode_hw_keys(raw_body, decoded_words, 1);
+    uint16_t prev = c->insp_nav_prev;
     c->insp_nav_prev = cur_mask;
-    uint8_t edge = (uint8_t)(cur_mask & (uint8_t)(~prev));
+    uint16_t edge = (uint16_t)(cur_mask & (uint16_t)(~prev));
+    if (edge == 0u) return 1;
 
-    /* MENU / Play / Half-press S1 closes Inspector Wall immediately */
-    if ((edge & (1u << 6u)) != 0u || (edge & (1u << 7u)) != 0u) {
-        decoded_words[1] &= ~UINT32_C(0x00008002);
+    /* Half-press S1 always exits Inspector Wall cleanly back to LiveView */
+    if ((edge & P0_KEY_S1) != 0u) {
         z8_face_insp_close();
         return 1;
     }
 
     uint32_t sel = c->insp_sel_sample & 7u;
     int dirty = 0;
-    if (edge & (1u << 0u)) { /* Right */
-        sel = (sel & 4u) | ((sel + 1u) & 3u);
-        c->insp_del_armed = 0u; c->insp_del_err = 0u; dirty = 1;
-    } else if (edge & (1u << 1u)) { /* Left */
-        sel = (sel & 4u) | ((sel + 3u) & 3u);
-        c->insp_del_armed = 0u; c->insp_del_err = 0u; dirty = 1;
-    } else if ((edge & (1u << 2u)) || (edge & (1u << 3u))) { /* Up / Down toggles core <-> auto-learn */
-        sel ^= 4u;
-        c->insp_del_armed = 0u; c->insp_del_err = 0u; dirty = 1;
-    } else if (edge & (1u << 5u)) { /* DISP: 2-tap delete selected sample */
-        if (!c->insp_del_armed) {
-            c->insp_del_armed = 1u;
-            c->insp_del_err   = 0u;
-            dirty = 1;
-        } else {
-            c->insp_del_armed = 0u;
+
+    if (c->insp_del_armed != 0u) {
+        /* Stock Playback Page 0x5CA modal: 2nd Trash confirms & deletes; DISP also confirms
+         * when opened via legacy DISP (insp_del_armed == 2); any other key cancels cleanly! */
+        int confirm = ((edge & P0_KEY_DELETE) != 0u) ||
+                      (c->insp_del_armed == 2u && (edge & P0_KEY_DISP) != 0u);
+        c->insp_del_armed = 0u;
+        if (confirm) {
             if (out_del_gal_arg) {
                 *out_del_gal_arg = ((c->insp_person_slot & 7u) << 4u) | sel;
             }
+        } else {
+            c->insp_del_err = 0u;
+        }
+        dirty = 1;
+    } else if ((edge & P0_KEY_MENU) != 0u) {
+        z8_face_insp_close();
+        return 1;
+    } else if ((edge & P0_KEY_RIGHT) != 0u) { /* Right */
+        sel = (sel & 4u) | ((sel + 1u) & 3u);
+        c->insp_del_err = 0u; dirty = 1;
+    } else if ((edge & P0_KEY_LEFT) != 0u) { /* Left */
+        sel = (sel & 4u) | ((sel + 3u) & 3u);
+        c->insp_del_err = 0u; dirty = 1;
+    } else if ((edge & (P0_KEY_UP | P0_KEY_DOWN)) != 0u) { /* Up / Down toggles core <-> auto-learn */
+        sel ^= 4u;
+        c->insp_del_err = 0u; dirty = 1;
+    } else if ((edge & (P0_KEY_DELETE | P0_KEY_DISP)) != 0u) { /* Trash (or DISP compat): arm delete confirm */
+        const Z8FaceVault *vault = (const Z8FaceVault *)(uintptr_t)
+            __atomic_load_n(&c->vault_ptr_va, __ATOMIC_ACQUIRE);
+        const volatile Z8AiUiState *ui = z8_ai_ui_state();
+        int v_ok  = (vault && vault->hdr.magic == Z8_FACE_VAULT_MAGIC) ? 1 : 0;
+        int ui_ok = (__atomic_load_n(&ui->magic, __ATOMIC_ACQUIRE) == Z8_AI_UI_STATE_MAGIC) ? 1 : 0;
+        uint32_t ps = c->insp_person_slot & 7u;
+        int has_sample = (!v_ok && !ui_ok) ? 1 : 0;
+        if (v_ok && vault->entries[ps][sel].meta.valid) has_sample = 1;
+        if (!has_sample && ui_ok && sel < Z8_FACE_VAULT_CORE_SLOTS &&
+            ps < ui->person_count && sel < ui->persons[ps].angle_count) {
+            has_sample = 1;
+        }
+        if (has_sample) {
+            c->insp_del_armed = ((edge & P0_KEY_DELETE) != 0u) ? 1u : 2u;
+            c->insp_del_err   = 0u;
             dirty = 1;
         }
-    } else if (edge & (1u << 4u)) { /* OK / Sub-C: jump to re-shoot/supplement this VIP */
-        if (sel>=Z8_FACE_VAULT_CORE_SLOTS || c->insp_del_armed) return 1;
+    } else if ((edge & P0_KEY_OK) != 0u) { /* OK / Sub-C: jump to re-shoot/supplement this VIP */
+        if (sel >= Z8_FACE_VAULT_CORE_SLOTS) return 1;
         int32_t ps = (int32_t)(c->insp_person_slot & 7u);
         z8_face_insp_close();
         if (out_reenter_slot) *out_reenter_slot = ps;
@@ -735,13 +749,13 @@ int z8_face_insp_handle_keys(
  * 4. Bare-Metal live_ui.c 600x380 Scene Image Bridge (0 Heap When Closed!)
  * ============================================================================ */
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 #if defined(__aarch64__) && !defined(V71R7_HOST_TEST) && !defined(Z8_FACEPRIO_HOST_TEST) && !defined(Z8_ENROLL_HOST_TEST)
 typedef struct {
     uint32_t width, height, stride, format, pixels, reserved;
 } Z8InspSceneImage;
 
 _Static_assert(sizeof(Z8InspSceneImage) == 24u, "FxSceneImage header must be 24 B");
-
 /* The grid and guide may alternate without releasing the shared allocation. */
 #define P0_CANVAS_BYTES (720u * 480u * 4u)
 _Static_assert(P0_CANVAS_BYTES >= Z8_FACE_INSP_BYTES, "inspector backing");
@@ -836,6 +850,7 @@ int z8_face_insp_compose_scene_img(uint32_t status, uint8_t **d, uint32_t *c, ui
 }
 void z8_face_insp_release_heap_buf(void) {}
 #endif
+#endif /* !Z8_UI_LVGL */
 
 /* ============================================================================
  * 5. r5 Canon-Style Dimmed Outer Scrim Guide & Full-Screen Dark Confirm Dialog
@@ -986,6 +1001,7 @@ static P0_UX_AIEXT_SEC void p0_dir_draw_btn(uint8_t *rgba, uint32_t cw, uint32_t
     z8_face_text(rgba,cw,ch,x+(bw-z8_face_width(label,28))/2,y+(bh-28)/2,x+bw,label,28,ink);
 }
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 /* Photo registration guide */
 P0_UX_P0_SEC void z8_p0_guide_render_rgba(uint8_t *rgba, uint32_t cw, uint32_t ch,
                                            uint32_t cue, uint32_t target_1based) {
@@ -1030,6 +1046,8 @@ P0_UX_P0_SEC void z8_p0_guide_render_rgba(uint8_t *rgba, uint32_t cw, uint32_t c
     p0_cfill(rgba,cw,ch,0,ch-46,cw,46,43,43,43,255);
     p0_key_strip(rgba,cw,ch,(int)ch-33,P0_F20_GUIDE_FOOTER);
 }
+
+#endif /* !Z8_UI_LVGL */
 
 /* R6 full-screen confirmation (all 5 phases + From-Album unified) */
 P0_UX_AIEXT_SEC void z8_p0_direct_confirm_render_rgba(uint8_t           *rgba,
@@ -1240,6 +1258,7 @@ P0_UX_AIEXT_SEC void z8_p0_direct_confirm_render_rgba(uint8_t           *rgba,
     }
 }
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 #if defined(__aarch64__) && !defined(V71R7_HOST_TEST) && !defined(Z8_FACEPRIO_HOST_TEST) && !defined(Z8_ENROLL_HOST_TEST)
 static uint8_t *p0_ensure_shared_canvas(uint32_t *cap_out) {
     volatile Z8FaceVaultCtrl *c = z8_face_vault_ctrl();
@@ -1355,3 +1374,4 @@ P0_UX_AIEXT_SEC int z8_p0_direct_confirm_compose_scene_img(uint32_t status, uint
     return 0;
 }
 #endif
+#endif /* !Z8_UI_LVGL */

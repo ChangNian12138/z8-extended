@@ -5,6 +5,7 @@
  *
  * Lives strictly inside boot-cleared DRAM tail 0xA1171B000..0xA1172B000 (64 KiB).
  * ZERO byte overlaps — verified by compile-time _Static_asserts!
+ * modules/resources.json is the checked list of every block and request bit. Register new ones there.
  *
  * Clean Unified DRAM Map (0x0A1171B000..0x0A1172B000):
  *   0xA1171B000..0xA1171B04F : cardslot CSL1 state (80 B)
@@ -30,7 +31,7 @@
  *   0xA1171D800..0xA1171DBFF : Z8CvThreshState (1,024 B, 'CVT1' ARM CV threshold & admission hook)
  *   0xA1171DC00..0xA1171E3FF : C2T timing (2,048 B)
  *   0xA1171E400..0xA1171E7FF : M1 ARM (1,024 B)
- *   0xA1171E800..0xA1171E81F : Slot 3 telemetry (32 B)
+ *   0xA1171E800..0xA1171E83F : Slot 3 telemetry (64 B)
  *   0xA1171E840..0xA1171E87F : L0 tap sync (64 B)
  *   0xA1171E900..0xA1171F3FF : ZSP1 pol_cand_t cands[32] (2,816 B)
  *   0xA1171F400..0xA1171F4FF : Z8HdfAsyncTelem (256 B, 'HDA1' async background HDF telemetry; RO/plain stores)
@@ -43,6 +44,8 @@
  *   0xA1171FD00..0xA1171FD3F : Z8FpF2State (64 B, 256 B slot -> FDFF, 'FPF2' Native Photo f2 bindings)
  *   0xA1171FE00..0xA1171FEFF : Core 2 loader (C2L3)
  *   0xA11720000..0xA117243FF : AF mailboxes and rings, not general scratch
+ *   0xA11724400..0xA117244FF : Z8HilCtrlState (256 B, 'HIL1' USB HIL controller)
+ *   0xA11724500..0xA117245FF : Z8UiSharedState (256 B, 'Z8U1' Z8UI active_ctx + shared LVGL host)
  *   0xA11724800..0xA11724BFF : ZFV1 + Z8EnrollSharedBlock + Z8_VOICE_ACTIVE_CTX_VA (1,024 B)
  *   0xA11724C00..0xA11724FFF : Z8AiHubState (1,024 B, 'AIH1' async loader + C2 async slot)
  *   0xA11725000..0xA1172517F : Z8SubjectPolicyState (384 B, 'ZSP1' SubjectPolicy v2)
@@ -84,6 +87,7 @@
 #define Z8_NF_FP_F2_STATE_VA       UINT64_C(0xA1171FD00) /* 64 B (-> FD3F, 256 B slot), 'FPF2', 0 LL/SC */
 #include "z8_af_photo_layout.h"
 _Static_assert(Z8_NF_FP_F2_STATE_VA + 256u <= Z8_NF_C2L3_STATE_VA, "FPF2 overlaps C2L3");
+#define Z8_NF_Z8UI_STATE_VA        UINT64_C(0xA11724500) /* 256 B (-> 45FF), 'Z8U1' Z8UI   */
 #define Z8_NF_AI_HUB_STATE_VA      UINT64_C(0xA11724C00) /* 1,024 B (-> 4FFF)              */
 #define Z8_NF_SUBJ_POLICY_STATE_VA UINT64_C(0xA11725000) /* 384 B (-> 517F)                */
 #define Z8_NF_ROUTE_B_STATE_VA     UINT64_C(0xA11725180) /* 128 B (-> 51FF)                */
@@ -155,6 +159,7 @@ _Static_assert(Z8_NF_FP_F2_STATE_VA + 256u <= Z8_NF_C2L3_STATE_VA, "FPF2 overlap
 
 /* Fixed Z8 C3.11 DRAM hardware gates (same addresses as Stage 0 stubs) */
 #define Z8_NF_SLOTS_LIMIT_VA       UINT64_C(0xA116D3400)
+#define Z8_NF_SLOTS_HIDE_C20_VA    UINT64_C(0xA116D3404)
 #define Z8_NF_PORTRAIT_GATE_VA     UINT64_C(0xA116D3480)
 #define Z8_NF_SLOTS_INVALIDATE     UINT64_C(0x40B53400)
 
@@ -182,33 +187,25 @@ typedef struct {
     uintptr_t ext_cfg_ctx;      /* +0x50: ExtCfgCtx * (heap) */
     uintptr_t ext_ui_ctx;       /* +0x58: ExtUiCtx * (heap) */
     uint32_t  init_dir_err;     /* +0x60: last mkdir error (0=ok) */
-    uint32_t  reserved[3];      /* +0x64..+0x6F: [0]=FacePrio mode (0xA1171B0F4), [1]=AF reset epoch (0xA1171B0F8), [2]=Core2/Bird menu word (0xA1171B0FC) */
+    uint32_t  reserved[3];      /* +0x64..+0x6F: [0]=FacePrio mode (0xA1171B0F4), [1]=AF reset epoch (0xA1171B0F8), [2]=Core2 menu word (0xA1171B0FC) */
 } Z8NfControlState;
 
 #define Z8_NF_RES_FP_MODE_MIRROR   0u
 #define Z8_NF_RES_AF_RESET_EPOCH   1u
 #define Z8_NF_RES_C2_MENU_WORD     2u
 
-/* Packed atomic Core 2 HD Sub-NPU & Bird Radar menu word (VA 0x0A1171B0FC):
- *   [3:0]   c2_hd_mode      (0=Off, 1=Auto[All], 2=Birds, 3=People, 4=Auto480)
- *   [7:4]   bird_model_mode (0=Balanced V4 PCNNP744.BIN, 1=Radar PCNNP74R.BIN)
- *   [8]     radar_fallback  (1=PCNNP74R.BIN missing -> fell back to PCNNP744.BIN)
- *   [9]     radar_loaded    (1=PCNNP74R.BIN active in IPU0 Bird744 slot)
+/* Packed atomic Core 2 HD Sub-NPU menu word (VA 0x0A1171B0FC):
+ *   [3:0]   c2_hd_mode      (0=Off, 1=Auto[All], 3=People, 4=Auto480)
+ *   [9:4]   reserved
  *   [10]    req_override    (1=card M1DIAG.REQ lab override active)
- *   [11]    bird_reload_req (1=pending live hot-reload of Z8_AI_SLOT_BIRD744)
+ *   [11]    reserved
  *   [23:16] menu_epoch      (8-bit monotonic counter bumped on every menu toggle) */
 #define Z8_NF_C2_MODE_MASK         0x0000000Fu
-#define Z8_NF_C2_BIRD_MDL_SHIFT    4u
-#define Z8_NF_C2_BIRD_MDL_MASK     0x000000F0u
-#define Z8_NF_C2_BIT_RADAR_FB      (1u << 8)
-#define Z8_NF_C2_BIT_RADAR_LIVE    (1u << 9)
 #define Z8_NF_C2_BIT_REQ_OVRD      (1u << 10)
-#define Z8_NF_C2_BIT_BIRD_RELOAD   (1u << 11)
 #define Z8_NF_C2_EPOCH_SHIFT       16u
 #define Z8_NF_C2_EPOCH_MASK        0x00FF0000u
 
 static inline uint32_t z8_nf_c2_word_mode(uint32_t w)      { return w & Z8_NF_C2_MODE_MASK; }
-static inline uint32_t z8_nf_c2_word_bird_mdl(uint32_t w)  { return (w & Z8_NF_C2_BIRD_MDL_MASK) >> Z8_NF_C2_BIRD_MDL_SHIFT; }
 static inline uint32_t z8_nf_c2_word_epoch(uint32_t w)     { return (w & Z8_NF_C2_EPOCH_MASK) >> Z8_NF_C2_EPOCH_SHIFT; }
 
 _Static_assert(sizeof(Z8NfControlState) == 112u, "Z8NfControlState must be 112 B");
@@ -250,7 +247,7 @@ static inline int z8_nf_is_safe_bypass(void) {
 
 typedef struct {
     uint32_t magic;            /* +0x00: 'FPF2' (0x32465046)                          */
-    uint32_t active_bank;      /* +0x04: Nikon Custom Settings Bank 0..3 (0x06001700) */
+    uint32_t active_bank;      /* +0x04: Nikon Custom Settings Bank 0..3 (0x02001613) */
     uint32_t f2_btn_mask[4];   /* +0x08..+0x17: Per-bank A/B/C/D 16-bit button masks  */
     uint32_t sync_count;       /* +0x18: Diagnostic counter of NVRAM syncs            */
     uint32_t heal_count;       /* +0x1C: Diagnostic counter of self-healed bits       */
@@ -268,6 +265,35 @@ static inline volatile Z8FpF2State *z8_fp_f2_state(void) {
 #else
 static inline volatile Z8FpF2State *z8_fp_f2_state(void) {
     return (volatile Z8FpF2State *)(uintptr_t)Z8_NF_FP_F2_STATE_VA;
+}
+#endif
+
+/* ============================================================================
+ * Shared Z8UI LVGL Runtime Control Block (0xA11724500..0xA117245FF, 256 B)
+ * Offset +0x00 MUST remain active_ctx (matches -DZ8UI_DRAM_CTX_SLOT_VA=0xA11724500).
+ * ============================================================================ */
+#define Z8_Z8UI_STATE_MAGIC        UINT32_C(0x3155385A)  /* 'Z8U1' */
+
+typedef struct {
+    uintptr_t active_ctx;       /* +0x00: active z8ui_context_t * for Z8UI_DRAM_CTX_SLOT_VA */
+    uintptr_t shared_host;      /* +0x08: single heap z8ui_overlay_host_t * (0=none, 1=init) */
+    uintptr_t shared_font_glue; /* +0x10: single heap 3-tier z8_font glue (0=none, 1=init)   */
+    uint32_t  magic;            /* +0x18: 'Z8U1'                                             */
+    uint32_t  font_lang;        /* +0x1C: last configured font language                      */
+    uint32_t  reserved[56];     /* +0x20..+0xFF                                              */
+} Z8UiSharedState;
+_Static_assert(sizeof(Z8UiSharedState) == 256u, "Z8UiSharedState must be 256 B");
+_Static_assert(offsetof(Z8UiSharedState, active_ctx) == 0u, "active_ctx must be at +0x00");
+_Static_assert(Z8_NF_Z8UI_STATE_VA + sizeof(Z8UiSharedState) <= UINT64_C(0xA11724800), "Z8UI state overlaps ZFV1");
+
+#ifdef V71R7_HOST_TEST
+extern Z8UiSharedState z8_z8ui_host_state;
+static inline volatile Z8UiSharedState *z8_z8ui_shared_state(void) {
+    return &z8_z8ui_host_state;
+}
+#else
+static inline volatile Z8UiSharedState *z8_z8ui_shared_state(void) {
+    return (volatile Z8UiSharedState *)(uintptr_t)Z8_NF_Z8UI_STATE_VA;
 }
 #endif
 

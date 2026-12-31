@@ -41,10 +41,7 @@ typedef struct z8_ai_loader_ops {
     );
     void                       *user;
     volatile Z8AiExtSlotsState *ext_slots; /* Optional for host tests; NULL uses 0x0A1172AF00 on bare-metal */
-    void    *(*heap_alloc)(void *user, uint32_t bytes, uint32_t flags); /* Optional; NULL uses 0x40D2C408 (or malloc in host test) */
-    void     (*heap_free)(void *user, void *ptr);                       /* Optional; NULL uses 0x40D2C448 (or free in host test) */
     volatile uint8_t  *ipu_ready_flag;                                  /* Optional host-test sim of 0x0A02E8D8EC (1 B) */
-    volatile uint64_t *ipu_dir6_entry;                                  /* Optional host-test sim of IPU_DIR[6].{off,size} */
     void     (*ipu_reboot_poll_step)(void *user);                       /* Optional host-test hook called each reboot poll iteration */
 } z8_ai_loader_ops_t;
 
@@ -94,6 +91,8 @@ int z8_ai_loader_request_rollback(
     volatile Z8AiHubState    *hub,
     const z8_ai_loader_ops_t *ops
 );
+
+int z8_ai_loader_rollback_slot(volatile Z8AiHubState *hub, z8_ai_slot_id_t slot_id);
 
 z8_ai_step_rc_t z8_ai_loader_step(
     volatile Z8AiHubState    *hub,

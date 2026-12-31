@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -20,7 +21,8 @@ if str(REPO_ROOT) not in sys.path:
 import verify as z8_verify
 from compat.nfp import packager
 from compat.nfp.macos import nfp_app_bridge
-from core.pipeline.registry import load_nfp_manifest
+from core.pipeline import builder
+from core.pipeline.registry import build_plan, load_nfp_manifest
 
 PACKAGER_PY = REPO_ROOT / 'compat/nfp/packager.py'
 BRIDGE_PY = REPO_ROOT / 'compat/nfp/macos/nfp_app_bridge.py'
@@ -116,6 +118,7 @@ class PackagerCliTests(unittest.TestCase):
         self.assertEqual(data['schema'], 'z8-extended.packager-catalog/v1')
         self.assertIn('full', data['profiles'])
         self.assertIn('core-no-lut', data['profiles'])
+        self.assertIn('bird-only', data['profiles'])
         self.assertIsNone(data['upstream_nfp'])
 
         # Must dynamically match compat/nfp/manifest.json (never hardcoded)
@@ -124,9 +127,10 @@ class PackagerCliTests(unittest.TestCase):
         self.assertEqual(data['compat_nfp_adapter']['upstream_commit'], man['upstream']['commit'])
         self.assertTrue(data['compat_nfp_adapter']['about_nfp_omitted'])
 
-        # Verify optional toggles include lut-3d (default ON) and no usb-diag
+        # Verify optional toggles include lut-3d and bird-af (default ON) and no usb-diag
         opts = {o['id']: o for o in data['optional_toggles']}
         self.assertTrue(opts['lut-3d']['default_enabled'])
+        self.assertTrue(opts['bird-af']['default_enabled'])
         self.assertNotIn('usb-diag', opts)
 
     def test_catalog_json_with_mock_upstream_nfp(self):
@@ -158,6 +162,12 @@ class PackagerCliTests(unittest.TestCase):
         self.assertEqual(d_full['identity'], '04.71.p3')
         self.assertTrue(d_full['plan']['lut_3d_enabled'])
         self.assertFalse(d_full['plan']['compat_nfp_enabled'])
+        font = REPO_ROOT / 'third_party/noto-sans-sc/NotoSansSC-wght.ttf'
+        self.assertEqual(builder.find_default_font(), font)
+        self.assertEqual(d_full['toolchain']['default_cjk_font'], str(font))
+        self.assertIn('fontTools', d_full['toolchain']['python']['packages'])
+        cmd = d_full['build_command']
+        self.assertEqual(cmd[cmd.index('--font') + 1], str(font))
 
         # 2. core-no-lut profile (lut-3d OFF; verifies default identity 04.71.p3)
         r_core = self._run_py(PACKAGER_PY, '--patch', '--profile', 'core-no-lut', '--skip-fontzh', '--dry-run')
@@ -168,6 +178,27 @@ class PackagerCliTests(unittest.TestCase):
         self.assertFalse(d_core['plan']['lut_3d_enabled'])
         self.assertFalse(d_core['plan']['font_cjk_enabled'])
         self.assertIn('--skip-fontzh', d_core['build_command'])
+        self.assertNotIn('--font', d_core['build_command'])
+
+        # 2b. bird-only profile (bird-af ON, lut-3d OFF)
+        r_bird = self._run_py(PACKAGER_PY, '--patch', '--profile', 'bird-only', '--dry-run')
+        self.assertEqual(r_bird.returncode, 0, r_bird.stderr)
+        d_bird = json.loads(r_bird.stdout)
+        self.assertTrue(d_bird['ok'])
+        self.assertTrue(d_bird['plan']['bird_af_enabled'])
+        self.assertFalse(d_bird['plan']['lut_3d_enabled'])
+
+        # 2c. --with-spaf passthrough (coexists with full + bird-af + lut-3d)
+        r_spaf = self._run_py(
+            PACKAGER_PY, '--patch', '--profile', 'full',
+            '--with-spaf', '/tmp/z8-single-point', '--dry-run',
+        )
+        self.assertEqual(r_spaf.returncode, 0, r_spaf.stderr)
+        d_spaf = json.loads(r_spaf.stdout)
+        self.assertTrue(d_spaf['ok'])
+        self.assertTrue(d_spaf['spaf']['enabled'])
+        self.assertTrue(d_spaf['plan']['compat_spaf_enabled'])
+        self.assertIn('--with-spaf', d_spaf['build_command'])
 
         # 3. full + --disable lut-3d
         r_opt = self._run_py(
@@ -186,7 +217,7 @@ class PackagerCliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             mock_nfp = _create_mock_upstream_nfp(Path(td) / 'mock-nfp')
 
-            # All 4 groups default
+            # All 4 groups default with full profile (3D LUT + Bird AF + full NFP v0.5.2 all coexist!)
             r_all = self._run_py(
                 PACKAGER_PY, '--patch', '--profile', 'full',
                 '--with-nfp', str(mock_nfp), '--dry-run',
@@ -194,6 +225,8 @@ class PackagerCliTests(unittest.TestCase):
             self.assertEqual(r_all.returncode, 0, r_all.stderr)
             d_all = json.loads(r_all.stdout)
             self.assertTrue(d_all['plan']['compat_nfp_enabled'])
+            self.assertTrue(d_all['plan']['lut_3d_enabled'])
+            self.assertTrue(d_all['plan']['bird_af_enabled'])
             self.assertFalse(d_all['nfp']['subset_requested'])
             self.assertEqual(d_all['nfp']['groups_requested'], list(packager.NFP_CANONICAL_GROUPS))
             self.assertTrue(d_all['nfp']['about_nfp_omitted'])
@@ -212,11 +245,38 @@ class PackagerCliTests(unittest.TestCase):
 
             # Invalid group rejected cleanly
             r_bad = self._run_py(
-                PACKAGER_PY, '--patch', '--with-nfp', str(mock_nfp),
+                PACKAGER_PY, '--patch', '--profile', 'full', '--with-nfp', str(mock_nfp),
                 '--groups', 'not-a-real-group', '--dry-run',
             )
             self.assertNotEqual(r_bad.returncode, 0)
             self.assertIn('Unknown NFP feature group', r_bad.stderr)
+
+    def test_missing_or_modified_bundled_font_never_uses_system_fonts(self):
+        with tempfile.TemporaryDirectory() as td:
+            missing = Path(td).resolve() / 'missing.ttf'
+            custom = missing.with_name('custom.ttf')
+            custom.write_bytes(b'custom font fixture')
+            with patch.object(builder, 'BUNDLED_CJK_FONT', missing):
+                self.assertIsNone(builder.find_default_font())
+                self.assertIn(str(missing), builder.check_paths_for_plan(build_plan()))
+                self.assertEqual(builder.check_paths_for_plan(build_plan(skip_fontzh=True)), [])
+                self.assertEqual(builder.check_paths_for_plan(build_plan(), font_path=custom), [])
+                cmd = packager.build_packager_plan(font=custom)['build_command']
+                self.assertEqual(cmd[cmd.index('--font') + 1], str(custom))
+                missing.write_bytes(b'corrupt font fixture')
+                with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+                    builder.cjk_font_digest(missing)
+
+    def test_fonttools_required_for_bundled_font_only(self):
+        packages = {'keystone': True, 'capstone': True, 'fontTools': False}
+        with patch.object(packager, '_probe_python_modules', return_value=packages), \
+             patch.object(packager, '_find_clang_major', return_value={'found': True, 'path': None}), \
+             patch.object(packager, '_find_llvm_bin_dir', return_value={'found': True}):
+            self.assertFalse(packager.probe_toolchain()['native_build_ready'])
+            self.assertTrue(packager.probe_toolchain(skip_fontzh=True)['native_build_ready'])
+            self.assertTrue(packager.probe_toolchain(font=Path('custom-static.ttf'))['native_build_ready'])
+            packages['fontTools'] = True
+            self.assertTrue(packager.probe_toolchain()['native_build_ready'])
 
     def test_check_stock_and_verify_reject_invalid_files(self):
         with tempfile.TemporaryDirectory() as td:

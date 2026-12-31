@@ -7,9 +7,10 @@ Clones Nikon Z8 C3.11 Setup Menu (Page 0x297, count=44 -> count=45):
   - Rows 1..44: All 44 stock Setup Menu rows preserved verbatim (exact item_ids & event programs!)
   - Child Page 0x5D5 @ 0xA02917CA0 (14 rows, item_ids 0x4820..0x482D, back -> Page 0x297)
 
-Also audits 100% of zh-CN, zh-TW, and JA LABEL4(...) strings in `ext_menu_ui.c` against
+Also audits 100% of zh-CN, zh-TW, and JA menu and ? help strings (`ext_menu_ui.c`,
+`ext_help.inc`, `core/ui/z8_ui.c` and every page in `core/ui/pages.def`) against
 our Stage 3 CJK font set (`Font[2]/Font[0]/Font[13] + Font[18] + cjk_ext_1 + cjk_ext_2`),
-requiring 0 missing glyphs!
+requiring 0 missing glyphs beyond the known ones below.
 """
 from __future__ import annotations
 
@@ -20,6 +21,11 @@ import re
 import struct
 from pathlib import Path
 from typing import Dict, List, Set, Tuple
+
+# Used by older texts but in none of the fonts, so they show as blanks. Only ever remove
+# from these: reword the text or extend core/font-cjk/build_cjk_hif.py.
+KNOWN_MISSING_TC = ""
+KNOWN_MISSING_JA = ""
 
 HERE = Path(__file__).resolve().parent
 V71 = HERE.parents[1]
@@ -142,7 +148,7 @@ def audit_stage3_cjk_glyphs(main_bytes: bytes, ui_source: str,
 
     sc_set = f2 | f18 | cjk1 | cjk2
     tc_set = f0 | f18 | cjk1 | cjk2
-    ja_set = f13 | f18
+    ja_set = f13 | f18 | cjk1 | cjk2  # set_primary_font adds the extension fonts for Font[13] too
 
     code = re.sub(r"/\*.*?\*/", "", ui_source, flags=re.DOTALL)
     code = re.sub(r"//[^\n]*", "", code)
@@ -161,23 +167,23 @@ def audit_stage3_cjk_glyphs(main_bytes: bytes, ui_source: str,
     stray = sorted({ch for q in re.findall(lit, code_no_l4) for ch in json.loads(q) if ord(ch) > 127})
     require(not stray, "Non-ASCII outside LABEL4: " + ", ".join(f"{c} U+{ord(c):04X}" for c in stray))
 
-    sc_used = {ch for _, sc, _, _ in quads for ch in json.loads(sc)}
-    tc_used = {ch for _, _, tc, _ in quads for ch in json.loads(tc)}
-    ja_used = {ch for _, _, _, ja in quads for ch in json.loads(ja)}
+    sc_used = {ch for _, sc, _, _ in quads for ch in json.loads(sc)} - {"\n"}
+    tc_used = {ch for _, _, tc, _ in quads for ch in json.loads(tc)} - {"\n"}
+    ja_used = {ch for _, _, _, ja in quads for ch in json.loads(ja)} - {"\n"}
 
-    sc_miss = sorted(ch for ch in sc_used if ord(ch) not in sc_set)
-    tc_miss = sorted(ch for ch in tc_used if ord(ch) not in tc_set)
-    ja_miss = sorted(ch for ch in ja_used if ord(ch) not in ja_set)
+    sc_miss = sorted(ch for ch in sc_used if ch != "\n" and ord(ch) not in sc_set)
+    tc_miss = sorted(ch for ch in tc_used if ch != "\n" and ord(ch) not in tc_set and ch not in KNOWN_MISSING_TC)
+    ja_miss = sorted(ch for ch in ja_used if ch != "\n" and ord(ch) not in ja_set and ch not in KNOWN_MISSING_JA)
 
     require(not sc_miss, "zh-CN missing: " + ", ".join(f"{c} U+{ord(c):04X}" for c in sc_miss))
     require(not tc_miss, "zh-TW missing: " + ", ".join(f"{c} U+{ord(c):04X}" for c in tc_miss))
-    require(not ja_miss, "JA stock missing: " + ", ".join(f"{c} U+{ord(c):04X}" for c in ja_miss))
+    require(not ja_miss, "JA missing: " + ", ".join(f"{c} U+{ord(c):04X}" for c in ja_miss))
 
     return {
         "label4_entries": len(quads),
         "zh_cn_used": len(sc_used), "zh_cn_missing": 0,
         "zh_tw_used": len(tc_used), "zh_tw_missing": 0,
-        "ja_used": len(ja_used),    "ja_stock_missing": 0,
+        "ja_used": len(ja_used),    "ja_missing": 0,
     }
 
 
@@ -271,7 +277,10 @@ def build_child_events(main_bytes: bytes) -> List[Tuple[int, str, int, int]]:
     out = []
     for ev, cb, guard, tgt in trans:
         cb_expr = f"(ExtMenuCallback)(uintptr_t)UINT64_C({cb:#x})" if cb else "NULL"
-        if ev in SETUP_ACTIVATIONS.values():
+        if ev in (0x283, 0x284, 0x29D, 0x29E):
+            cb_expr = "ext_menu_nav_action"
+            tgt = 0x68C
+        elif ev in SETUP_ACTIVATIONS.values():
             cb_expr = "ext_menu_activate"
             tgt = 0x68C
         elif ev in (0x285, 0x2A0, 0x306):
@@ -444,13 +453,49 @@ def generate_c(main_bytes: bytes) -> str:
     return "\n".join(L)
 
 
+def _parse_pages_def(text: str, defines: frozenset[str] = frozenset()) -> list[str]:
+    active_stack: list[bool] = []
+    sources: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("#ifdef "):
+            active_stack.append(line[7:].strip().split()[0] in defines)
+        elif line.startswith("#ifndef "):
+            active_stack.append(line[8:].strip().split()[0] not in defines)
+        elif line == "#else":
+            if active_stack:
+                active_stack[-1] = not active_stack[-1]
+        elif line == "#endif":
+            if active_stack:
+                active_stack.pop()
+        elif all(active_stack):
+            m = re.match(r'^Z8UI_PAGE\(.*"([^"]+)"\)$', line)
+            if m and m.group(1) not in sources:
+                sources.append(m.group(1))
+    return sources
+
+
+def menu_text_sources(ui_c: Path = DEFAULT_UI_C, defines: frozenset[str] = frozenset()) -> str:
+    """All sources with menu text, with help entries rewritten as LABEL4(...)."""
+    root = HERE.parents[2]
+    pages = (root / "core/ui/pages.def").read_text(encoding="utf-8")
+    listed = _parse_pages_def(pages, defines)
+    bird_menu = root / "modules/bird-af/bird_menu.c"
+    files = [ui_c, root / "core/ui/z8_ui.c", *(root / f for f in listed)]
+    if bird_menu.is_file():
+        files.append(bird_menu)
+    files.append(ui_c.with_name("ext_help.inc"))
+    source = "\n".join(f.read_text(encoding="utf-8") for f in files)
+    return re.sub(r"\b(?:Z8UI_)?HELP\(\w+,\s*", "LABEL4(", source)
+
+
+menu_texts = menu_text_sources
+
+
 def generate(stage0: Path, ui_c: Path, cjk1: Path, cjk2: Path, out_c: Path, out_json: Path) -> Dict:
     mb = stage0.read_bytes()
     pre = verify_preimages(mb)
-    source = ui_c.read_text(encoding="utf-8")
-    help_rows = ui_c.with_name("ext_help.inc").read_text(encoding="utf-8")
-    source += "\n" + re.sub(r"HELP\(\w+, ", "LABEL4(", help_rows)
-    glyphs = audit_stage3_cjk_glyphs(mb, source, cjk1, cjk2)
+    glyphs = audit_stage3_cjk_glyphs(mb, menu_text_sources(ui_c), cjk1, cjk2)
     c_src = generate_c(mb)
     out_c.write_text(c_src, encoding="utf-8")
     receipt = {

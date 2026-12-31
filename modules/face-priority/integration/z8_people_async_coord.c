@@ -5,7 +5,7 @@
  */
 #include "z8_people_async_coord.h"
 #include "z8_async_af_telem.h"
-#include "z8_bird_c2_hybrid.h"
+#include "z8_c2_hd.h"
 #include "z8_m1_u384_arm64.h"
 #include "z8_subject_select_abi.h"
 #include "z8_af_b1_abi.h"
@@ -540,15 +540,7 @@ static FHB_SEC(fhb_probe_bodies_impl) int fhb_probe_bodies_impl(
     fhb_body_cand_t cands[Z8_P0_BODY_MBOX_MAX_CANDS];
     fhb_zero(cands, (uint32_t)sizeof(cands));
     uint32_t nc = fhb_collect_body_cands(db, l0_w, l0_h, cv_w, cv_h, vip_gid, rot_mode, cands);
-    int from_db = (nc > 0u) ? 1 : 0;
-    if (nc == 0u) {
-        /* Fallback centered torso bench box if SubjectDb currently has 0 humans */
-        cands[0].gid = -1; cands[0].gen16 = 0u; cands[0].lv_h = (uint16_t)(l0_h >> 1);
-        cands[0].cv_cx = 192; cands[0].cv_cy = 128; cands[0].cv_w = 96; cands[0].cv_h = 128;
-        cands[0].x0 = (int32_t)(l0_w >> 2); cands[0].y0 = (int32_t)(l0_h >> 2);
-        cands[0].w  = (int32_t)(l0_w >> 2); cands[0].h  = (int32_t)(l0_h >> 1);
-        nc = 1u;
-    }
+    if (nc == 0u) return 0;
     if (nc > max_probe) nc = max_probe;
 
     z8_bodynp_model_view_t mview;
@@ -586,7 +578,7 @@ static FHB_SEC(fhb_probe_bodies_impl) int fhb_probe_bodies_impl(
             s->last_body_box[1]  = (uint32_t)cands[i].y0;
             s->last_body_box[2]  = (uint32_t)cands[i].w;
             s->last_body_box[3]  = (uint32_t)cands[i].h;
-            s->body_from_subj_db = (uint32_t)from_db;
+            s->body_from_subj_db = 1u;
             s->last_body_gid     = (uint32_t)cands[i].gid;
             fhb_copy((void *)(uintptr_t)s->last_body_emb_q7, rv.cand_emb_q7[0], Z8_BODYNP_EMB_DIM);
             fhb_copy((void *)(uintptr_t)s->last_body_sig20, rv.cand_cloth_sig[0], Z8_P0_BODY_CLOTH_SIG_BYTES);
@@ -633,8 +625,7 @@ FHB_SEC(z8_fhb1_people_slot36_tick) int z8_fhb1_people_slot36_tick(void) {
     if (!s || !fc || !bh || bh->magic != Z8_BHAF_MAGIC) return 0;
 
     uint32_t pv     = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_VIDEO_SW_VA;
-    uint32_t subj   = *(const volatile uint32_t *)(uintptr_t)((pv != 0u) ? Z8_DRAM_VIDEO_SUBJ_DETECT_VA
-                                                                         : Z8_DRAM_PHOTO_SUBJ_DETECT_VA) & 0x0Fu;
+    uint32_t subj   = z8_subject_in_effect();
     uint32_t disarm = ((bh->ctrl_flags & Z8_BHAF_CTRL_DISARM_REQ) != 0u) ? 1u : 0u;
     if ((bh->ctrl_flags & (Z8_BHAF_CTRL_ARMED | Z8_BHAF_CTRL_PEOPLE_BENCH)) ==
         (Z8_BHAF_CTRL_ARMED | Z8_BHAF_CTRL_PEOPLE_BENCH)) {

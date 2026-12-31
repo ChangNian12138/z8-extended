@@ -12,8 +12,18 @@ import sys
 from pathlib import Path
 
 from core.package import PACKAGE_BYTES, STOCK_PACKAGE_SHA256, Z8Package, verify_stock_package
-from core.pipeline.builder import check_paths_for_plan
-from core.pipeline.registry import REPO_ROOT, audit_bank_overlaps, build_plan, collect_banks, load_nfp_manifest, load_registry
+from core.package.z8_package import sha256_file
+from core.pipeline.builder import BUNDLED_CJK_FONT, BUNDLED_CJK_SHA256, check_paths_for_plan
+from core.pipeline.registry import (
+    NFP_V052_UNRELOCATED_BANKS,
+    REPO_ROOT,
+    audit_bank_overlaps,
+    build_plan,
+    collect_banks,
+    load_nfp_manifest,
+    load_registry,
+)
+from core.pipeline.resources import audit_resources
 
 IGNORED_DIRS = {'.git', '__pycache__', '.venv', 'build', 'out', 'objects'}
 
@@ -53,6 +63,32 @@ SECRET_PATTERNS = (
 PERSONAL_PATH_RE = re.compile(r'(?:/Users/ycx|/home/ycx)')
 
 
+def audit_text_file_bytes(rel: str, suffix: str, data: bytes) -> list[str]:
+    """Audit a single text/source file's bytes for hygiene, line endings, secrets, and SPDX."""
+    violations: list[str] = []
+    if b'\0' in data:
+        violations.append(f'Unexpected NUL byte in non-binary file: {rel}')
+        return violations
+    if b'\r\n' in data:
+        violations.append(f'CRLF line endings forbidden (use LF): {rel}')
+    size = len(data)
+    if size > 768 * 1024:
+        violations.append(f'Source file exceeds 768 KiB limit ({size} B): {rel}')
+    text = data.decode('utf-8', errors='replace')
+    for pat in SECRET_PATTERNS:
+        if pat.search(text):
+            violations.append(f'Secret/token pattern detected in: {rel}')
+    if rel != 'verify.py' and PERSONAL_PATH_RE.search(text):
+        violations.append(f'Hardcoded personal path in: {rel}')
+    if suffix in SPDX_SOURCE_EXTS and not rel.startswith('LICENSES/'):
+        m_spdx = SPDX_RE.search(text[:500])
+        if not m_spdx:
+            violations.append(f'Missing SPDX-License-Identifier header in: {rel}')
+        elif m_spdx.group(1) != 'GPL-3.0-only':
+            violations.append(f'Non-GPL-3.0-only SPDX ({m_spdx.group(1)}) in: {rel}')
+    return violations
+
+
 def audit_source_tree(root: Path = REPO_ROOT) -> dict:
     """Audit repository for proprietary leaks, NFP fork residue, personal paths, and bank overlaps."""
     violations: list[str] = []
@@ -87,6 +123,11 @@ def audit_source_tree(root: Path = REPO_ROOT) -> dict:
                 continue
 
             size = p.stat().st_size
+            if p.suffix == '.ttf':
+                if rel != BUNDLED_CJK_FONT.relative_to(REPO_ROOT).as_posix() or sha256_file(p) != BUNDLED_CJK_SHA256:
+                    violations.append(f'Unapproved or modified TrueType font: {rel}')
+                continue
+
             if p.suffix == '.bin':
                 if rel == CORE2_TEXT and (size != 26272 or hashlib.sha256(p.read_bytes()).hexdigest() !=
                                           'f34eb90ba69e4cee94b04cee35f720a775a93367596938b301f2b8195a26fe15'):
@@ -102,33 +143,22 @@ def audit_source_tree(root: Path = REPO_ROOT) -> dict:
 
             # Text / source checks
             data = p.read_bytes()
-            if b'\0' in data:
-                violations.append(f'Unexpected NUL byte in non-binary file: {rel}')
-                continue
-            if size > 768 * 1024:
-                violations.append(f'Source file exceeds 768 KiB limit ({size} B): {rel}')
-            text = data.decode('utf-8', errors='replace')
-            for pat in SECRET_PATTERNS:
-                if pat.search(text):
-                    violations.append(f'Secret/token pattern detected in: {rel}')
-            if rel != 'verify.py' and PERSONAL_PATH_RE.search(text):
-                violations.append(f'Hardcoded personal path in: {rel}')
-            if p.suffix in SPDX_SOURCE_EXTS and not rel.startswith('LICENSES/'):
-                m_spdx = SPDX_RE.search(text[:500])
-                if not m_spdx:
-                    violations.append(f'Missing SPDX-License-Identifier header in: {rel}')
-                elif m_spdx.group(1) != 'GPL-3.0-only':
-                    violations.append(f'Non-GPL-3.0-only SPDX ({m_spdx.group(1)}) in: {rel}')
+            violations.extend(audit_text_file_bytes(rel, p.suffix, data))
 
     # Validate module registry, profiles, path existence, and ROM bank disjointness
     reg = load_registry(root / 'modules/registry.json')
     nfp_man = load_nfp_manifest(root / 'compat/nfp/manifest.json')
     for profile in reg['profiles']:
         for with_nfp in (False, True):
-            plan = build_plan(profile=profile, with_nfp=with_nfp)
-            missing = check_paths_for_plan(plan)
-            for m in missing:
-                violations.append(f'Missing path for profile={profile} nfp={with_nfp}: {m}')
+            for with_spaf in (False, True):
+                for extra_en, extra_dis in (([], []), (['card-wav'], []), ([], ['bird-af']), ([], ['lut-3d'])):
+                    plan = build_plan(profile=profile, enable=extra_en, disable=extra_dis,
+                                      with_nfp=with_nfp, with_spaf=with_spaf)
+                    missing = check_paths_for_plan(plan)
+                    for m in missing:
+                        violations.append(
+                            f'Missing path for profile={profile} en={extra_en} dis={extra_dis} '
+                            f'nfp={with_nfp} spaf={with_spaf}: {m}')
 
     # Double-check NFP relocated ranges never overlap declared forbidden banks
     nfp_reloc_spans = []
@@ -141,10 +171,20 @@ def audit_source_tree(root: Path = REPO_ROOT) -> dict:
             if rlo < fhi and flo < rhi:
                 violations.append(f'NFP relocation {rid} ({rlo:#x}..{rhi:#x}) overlaps forbidden bank {fb["name"]}')
 
-    # Full-set bank check
-    all_spans = collect_banks(reg, list(reg['modules']), include_nfp=True)
+    # Full-set bank check (all modules + NFP v0.5.2 + SPAF simultaneously!)
+    all_spans = collect_banks(reg, list(reg['modules']), include_nfp=True, include_spaf=True)
     for a, b in audit_bank_overlaps(all_spans):
         violations.append(f'Bank overlap: {a.owner}/{a.name} vs {b.owner}/{b.name}')
+    for s in all_spans:
+        for gname, glo, ghi in NFP_V052_UNRELOCATED_BANKS:
+            if s.lo < ghi and glo < s.hi:
+                violations.append(
+                    f'Bank {s.owner}/{s.name} ({s.lo:#x}..{s.hi:#x}) '
+                    f'overlaps {gname} ({glo:#x}..{ghi:#x})'
+                )
+
+    # Hooks, patched stock bytes, DRAM blocks and request bits
+    violations.extend(audit_resources(root))
 
     return {
         'passed': len(violations) == 0,

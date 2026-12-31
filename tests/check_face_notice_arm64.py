@@ -23,8 +23,8 @@ def check(build):
     cpu.mem_write(0x40160000, main)
     ctx, page, action, stop = 0x20000000, 0x20002000, 0x20003000, 0x40000000
     cpu.mem_map(ctx, 0x20000)
-    control, switch, tables = 0xa1171b090, 0xa03bd062c, 0xa032b50c8
-    for addr in (control, switch, tables):
+    control, switch, lever, tables = 0xa1171b090, 0xa03bd062c, 0xa03d7c94c, 0xa032b50c8
+    for addr in (control, switch, lever, tables):
         cpu.mem_map(addr & ~4095, 4096)
 
     def put(addr, fmt, *values):
@@ -44,18 +44,21 @@ def check(build):
 
     # Keep the real dispatch and page construction, stub out camera I/O and list painting.
     calls = []
-    linked = False
+    linked = birds = boost = False
+    own = 2*int('bird_step' in symbols)         # the build has modules/bird-af, and with it two rows more at the top
+    setters = ('ext_cfg_apply_af_opt', 'ext_cfg_follow_subject', 'ext_cfg_apply_af_c2', 'ext_cfg_bird_af', *['ext_cfg_bird_options']*bool(own))
 
     def stub(uc, addr, size, name):
         if name == 'ext_cfg_snapshot':
             snapshot = uc.reg_read(UC_ARM64_REG_X0)
-            uc.mem_write(snapshot, bytes(836))
-            put(snapshot+772, 'I', int(linked))
+            uc.mem_write(snapshot, bytes(872))
+            put(snapshot+776, 'I', int(linked))
+            put(snapshot+824, 'II', int(birds), int(boost))
         calls.append((name, uc.reg_read(UC_ARM64_REG_X0), uc.reg_read(UC_ARM64_REG_X0+1)))
         uc.reg_write(UC_ARM64_REG_X0, 1)
         uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_LR))
 
-    for name in ('ext_cfg_snapshot', 'ext_cfg_apply_af_opt', 'render_view', 'widgets_lease', 'release_ui',
+    for name in ('ext_cfg_snapshot', *setters, 'render_view', 'widgets_lease', 'release_ui',
                  'z8_fp_photo_session', 'exit_lv', 'exit_playback', 'play_allowed'):
         addr = dict(exit_lv=0x403b1c1c, exit_playback=0x403b1bb0,
                     play_allowed=0x403ac964).get(name, symbols.get(name))
@@ -83,6 +86,7 @@ def check(build):
     put(ctx+76, 'I', 8)
     for index, phrase in ((2, '主体识别'), (3, '追焦场景'), (4, '追焦风格'), (5, '遮挡')):
         put(page+50, 'H', 1)
+        index += own
         put(page+88, 'H', index-1)
         saved = bytes(cpu.mem_read(page, 96))
         row = rows+44*index
@@ -94,7 +98,7 @@ def check(build):
     put(ctx+36, 'I', 2)
     for linked in (True, False):
         for index in (3, 4):
-            put(page+88, 'H', index-1)
+            put(page+88, 'H', own+index-1)
             for event in (0x286, 0x28b, 0x29f, 0x2ae):
                 calls.clear()
                 put(action, 'QII', page, event, 0x68c)
@@ -102,26 +106,61 @@ def check(build):
                 writes = [c for c in calls if c[0] == 'ext_cfg_apply_af_opt']
                 assert len(writes) == int(index == 4 or not linked), (linked, index, event, calls)
     print('Scrolled AF help, locked scene and independent style passed')
+    # Birds: the switches and the HD row stay, scene, style and stability do nothing.
+    put(ctx+76, 'I', 9+own)
+    rows = ['ext_cfg_apply_af_opt', 'ext_cfg_follow_subject', 'scene', 'style', 'coast', 'part', 'ext_cfg_apply_af_c2']
+    for birds in (True, False):
+        for index, name in enumerate(['ext_cfg_bird_af', 'page'][:own] + rows, 1):
+            put(page+88, 'H', index-1)
+            calls.clear()
+            put(action, 'QII', page, 0x286, 0x68c)
+            call(symbols['ext_menu_activate'], action)
+            writes = [c[0] for c in calls if c[0] in setters]
+            assert writes == ([name] if name in setters else [] if birds or name == 'page' else ['ext_cfg_apply_af_opt']), (birds, name, calls)
+    print('Rows of birds passed')
+    # The page of the module opens and writes only while the module is on.
+    for boost in (True, False) if own else ():
+        put(ctx+28, 'I', 10)
+        put(ctx+76, 'I', 9+own)
+        put(page+88, 'H', 1)
+        put(action, 'QII', page, 0x286, 0x68c)
+        call(symbols['ext_menu_activate'], action)
+        assert (read(ctx+28) != 10) == boost
+        if not boost:
+            put(ctx+28, 'I', bird_page)
+        bird_page = read(ctx+28)
+        put(ctx+76, 'I', 6)
+        for index in range(1, 6):
+            put(page+88, 'H', index-1)
+            calls.clear()
+            put(action, 'QII', page, 0x286, 0x68c)
+            call(symbols['ext_menu_activate'], action)
+            assert [c[0] for c in calls if c[0] in setters] == ['ext_cfg_bird_options']*boost, (boost, index, calls)
+    if own:
+        print('Page of birds passed')
     put(page+88, 'H', 0)
     put(ctx+28, 'I', 12)
     put(ctx+76, 'I', 3)
     put(switch, 'I', 1)
+    put(lever, 'I', 0)
     for event in (0x286, 0x28b, 0x29f, 0x2ae):
         calls.clear()
         put(action, 'QII', page, event, 0x68c)
         call(symbols['ext_menu_activate'], action)
         assert [c[0] for c in calls] == ['ext_cfg_snapshot'], calls
-        dialog = call(lookup, 2, read(action+12))
+        target = read(action+12)
+        assert 0 < target < 0x68c, f"FACE_NOTICE_PAGE {target:#x} must be < UI_STAY (0x68c)"
+        assert call(lookup, 5, target) == read(tables+8*5, 8)+96*target
+        dialog = call(lookup, 2, target)
         assert ctx < dialog < page and read(dialog+8, 8) == page
         desc = read(dialog+80, 8)
-        assert read(desc) == 0x80001108 and read(desc+32, 2) == 1
+        assert read(desc) == 0x80000118 and read(desc+32, 2) == 1
         layout, row, events = [read(desc+i, 8) for i in (8, 16, 24)]
-        for i in (0, 2, 3):
-            assert cpu.mem_read(layout+i*68, 68) == cpu.mem_read(0x43a871c8+i*68, 68)
-        for item, label in zip((layout+68, layout+272, row),
-                               ('请切换至照片模式', '进行实时取景人脸注册', '确定')):
-            call(0x4032e130, 8, read(item), action+32, action+40)
-            assert cpu.mem_read(read(action+32, 8), read(action+40)).decode('utf-16le') == label
+        for i in (0, 1, 2, 4):
+            assert cpu.mem_read(layout+i*68, 68) == cpu.mem_read(0x43d6c200+i*68, 68)
+        assert cpu.mem_read(row, 44) == cpu.mem_read(0x43d6c398, 44)
+        call(0x4032e130, 8, read(layout+3*68), action+32, action+40)
+        assert cpu.mem_read(read(action+32, 8), read(action+40)).decode('utf-16le') == '请切换至照片模式\n进行实时取景人脸注册'
         handlers = read(events, 8)
         for i in (4, 5, 6, 9, 10, 11, 13):
             put(action, 'QII', dialog, read(handlers+i*32), 0x68c)
@@ -131,6 +170,13 @@ def check(build):
             call(symbols['ext_menu_entry'], page)
             assert read(ctx+28) == 12 and read(ctx+64) == 8
     put(switch, 'I', 0)
+    put(lever, 'I', 1)
+    calls.clear()
+    put(action, 'QII', page, 0x28b, 0x68c)
+    call(symbols['ext_menu_activate'], action)
+    assert 0 < read(action+12) < 0x68c
+    assert [c[0] for c in calls] == ['ext_cfg_snapshot'], calls
+    put(lever, 'I', 0)
     for selected in (1, 2):
         calls.clear()
         put(page+50, 'H', selected)

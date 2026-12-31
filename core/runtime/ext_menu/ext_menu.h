@@ -24,6 +24,7 @@
 #include "slotcard_cfg.h"
 #include "sq_engine.h"
 #include "fp_f2_ui.h"
+#include "z8_bird_af.h"
 
 /* ============================================================================
  * 1. Native Menu Constants (Setup Menu 0x297 Row 0 -> Child Page 0x5D5)
@@ -58,7 +59,7 @@
 #define EXT_LUT_CFG_VERSION    1u
 #define EXT_LUT_CFG_BYTES      32u
 
-/* 32-byte Portrait Video persisted config (PORTRAIT0.CFG / PORTRAIT1.CFG) */
+/* 32-byte Portrait Video persisted config (PORT0.CFG / PORT1.CFG; legacy PORTRAIT0/1.CFG read fallback) */
 #define EXT_PT_CFG_MAGIC       UINT32_C(0x3154505A) /* 'ZPT1' */
 #define EXT_PT_CFG_VERSION     1u
 #define EXT_PT_CFG_BYTES       32u
@@ -176,6 +177,7 @@ int  sq_native_lookup_text(int32_t language, uint32_t text_id,
 int ext_menu_entry(void *page);
 int ext_menu_exit(void *page);
 int ext_menu_refresh(void *page);
+int ext_menu_nav_action(void *action);
 int ext_menu_activate(void *action);
 int ext_menu_back_action(void *action);
 int ext_menu_help_action(void *action);
@@ -206,7 +208,8 @@ typedef struct {
     uint8_t  live_pb_key;
     uint8_t  live_phase;
     uint8_t  live_storage;
-    uint8_t  live_pad[3];
+    uint8_t  live_format; /* 0 = Apple Live Photo, 1 = Android Motion Photo, 2 = Dual */
+    uint8_t  live_pad[2];
     uint32_t live_tx;
     uint32_t live_tx_err;
     uint32_t live_encoded;
@@ -219,6 +222,7 @@ typedef struct {
 
     uint32_t portrait_on;
     uint32_t c64_limit;
+    uint32_t c64_hide_c20;
     uint32_t c64_used_slots;
     uint32_t c64_head_gen;
     uint32_t c64_commits;
@@ -289,17 +293,24 @@ typedef struct {
     uint32_t af_b1_hits;
     uint32_t af_w2_hits;
 
-    /* Core 2 HD Sub-NPU & Bird Main Detector Menu State */
+    /* Core 2 HD Sub-NPU Menu State */
     uint32_t af_c2_hd_mode;
-    uint32_t af_bird_model_mode;
-    uint32_t af_bird_radar_fallback;
-    uint32_t af_bird_radar_loaded;
+    uint32_t af_birds;            /* the subject is Birds: scene, style and stability do not apply */
+    uint32_t af_bird_on;
+    struct z8_bird_options af_bird;
     uint32_t af_c2_submits;
 } ExtSnapshot;
+
+#define EXT_LP_FMT_APPLE   0u
+#define EXT_LP_FMT_ANDROID 1u
+#define EXT_LP_FMT_DUAL    2u
+#define EXT_LP_FMT_COUNT   3u
 
 void ext_cfg_snapshot(ExtSnapshot *out);
 void ext_cfg_apply_live(uint8_t req, uint8_t mute, uint8_t pb_key);
 void ext_cfg_apply_live_storage(uint8_t storage_target);
+void ext_cfg_apply_live_format(uint8_t format);
+uint32_t ext_cfg_get_live_format(void);
 void ext_cfg_apply_filmsim(const Z8FilmSimConfig *cfg);
 void ext_cfg_apply_lut(uint8_t master_on, uint8_t preview_on, uint8_t still_on, uint8_t live_on);
 void ext_cfg_clear_lut(void);
@@ -318,8 +329,19 @@ void ext_cfg_apply_face_gal_op(uint32_t op, uint32_t slot);
 void ext_cfg_follow_subject(uint32_t on);
 void ext_cfg_apply_af_opt(uint32_t master_on, uint32_t preset, uint32_t pol_feat_mask,
                           uint32_t b1_feat_mask, uint32_t wave2_on);
-void ext_cfg_apply_af_c2(uint32_t c2_hd_mode, uint32_t bird_model_mode);
+void ext_cfg_apply_af_c2(uint32_t c2_hd_mode);
+typedef struct {
+    uint8_t  idx;       /* 0..127: 9..63 = Photo C-10..C-64, 73..127 = Video C-10..C-64 */
+    uint8_t  bank;      /* 0 = Photo, 1 = Video */
+    uint8_t  slot_num;  /* 10..64 */
+    uint8_t  is_fc;     /* 1 = Flexible Color (type 0x20), 0 = standard custom */
+    char     name[24];  /* NUL-terminated sanitized ASCII name from record[0x10..0x23] */
+} ExtC64SlotSummary;
+
 void ext_cfg_apply_c64_limit(uint32_t limit);
+void ext_cfg_apply_c64_hide_c20(uint32_t on);
+uint32_t ext_cfg_list_c64_slots(ExtC64SlotSummary *out, uint32_t cap);
+int  ext_cfg_delete_c64_slot(uint32_t idx);
 void ext_cfg_apply_pref_drive(uint32_t pref_drive);
 void ext_cfg_request_action(uint32_t act_bit);
 
@@ -330,11 +352,17 @@ void ext_lp_cfg_encode(uint8_t out[EXT_LP_CFG_BYTES], uint64_t gen,
 void ext_lp_cfg_encode_ex(uint8_t out[EXT_LP_CFG_BYTES], uint64_t gen,
                           uint32_t req, uint32_t mute, uint32_t pb_key_cfg,
                           uint32_t storage_target);
+void ext_lp_cfg_encode_v2(uint8_t out[EXT_LP_CFG_BYTES], uint64_t gen,
+                          uint32_t req, uint32_t mute, uint32_t pb_key_cfg,
+                          uint32_t storage_target, uint32_t format);
 int  ext_lp_cfg_decode(const uint8_t *p, uint32_t bytes, uint64_t *gen,
                        uint32_t *req, uint32_t *mute, uint32_t *pb_key_cfg);
 int  ext_lp_cfg_decode_ex(const uint8_t *p, uint32_t bytes, uint64_t *gen,
                           uint32_t *req, uint32_t *mute, uint32_t *pb_key_cfg,
                           uint32_t *storage_target);
+int  ext_lp_cfg_decode_v2(const uint8_t *p, uint32_t bytes, uint64_t *gen,
+                          uint32_t *req, uint32_t *mute, uint32_t *pb_key_cfg,
+                          uint32_t *storage_target, uint32_t *format);
 void ext_lut_cfg_finalize(ExtLutCfg *c, uint32_t seq);
 int  ext_lut_cfg_valid(const ExtLutCfg *c);
 void ext_pt_cfg_finalize(ExtPortraitCfg *c, uint32_t seq);

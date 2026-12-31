@@ -30,10 +30,6 @@
 #define Z8_AI_RG_IMPL 1
 #include "z8_ai_res_guard.h"
 #include "z8_facenp_runtime.h"
-#include "z8_birdnp_runtime.h"
-#ifdef Z8_AI_HUB_HOST_TEST
-#include <stdlib.h>
-#endif
 
 /* ============================================================================
  * 1. ROM-Verified 5-Model IPU PCNNP Descriptor Table (Pure POD .rodata)
@@ -144,61 +140,13 @@ static void ai_make_slot_path_ex(char out[64], char drv, const char *fname) {
     out[at] = '\0';
 }
 
-#ifndef Z8_AI_HUB_HOST_TEST
-static int ai_want_bird_radar_model(void) {
-    const volatile Z8NfControlState *c = z8_nf_ctrl();
-    if (!c || __atomic_load_n(&c->magic, __ATOMIC_ACQUIRE) != Z8_NF_CTRL_MAGIC) return 0;
-    if (__atomic_load_n(&c->safe_bypass, __ATOMIC_ACQUIRE) != 0u) return 0;
-    uint32_t w = __atomic_load_n(&c->reserved[Z8_NF_RES_C2_MENU_WORD], __ATOMIC_ACQUIRE);
-    return (z8_nf_c2_word_bird_mdl(w) == Z8_AF_BIRD_MDL_RADAR) ? 1 : 0;
-}
-static void ai_set_bird_radar_status(int fallback, int live) {
-    volatile Z8NfControlState *c = z8_nf_ctrl();
-    if (!c || __atomic_load_n(&c->magic, __ATOMIC_ACQUIRE) != Z8_NF_CTRL_MAGIC) return;
-    uint32_t w = __atomic_load_n(&c->reserved[Z8_NF_RES_C2_MENU_WORD], __ATOMIC_ACQUIRE);
-    w &= ~(Z8_NF_C2_BIT_RADAR_FB | Z8_NF_C2_BIT_RADAR_LIVE);
-    if (fallback) w |= Z8_NF_C2_BIT_RADAR_FB;
-    if (live)     w |= Z8_NF_C2_BIT_RADAR_LIVE;
-    __atomic_store_n(&c->reserved[Z8_NF_RES_C2_MENU_WORD], w, __ATOMIC_RELEASE);
-}
-#else
-static uint32_t g_ai_host_bird_radar_mode = 0u;
-static uint32_t g_ai_host_bird_radar_fb   = 0u;
-static uint32_t g_ai_host_bird_radar_live = 0u;
-void z8_ai_host_set_bird_radar_mode(uint32_t mode) {
-    __atomic_store_n(&g_ai_host_bird_radar_mode, mode, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_ai_host_bird_radar_fb, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_ai_host_bird_radar_live, 0u, __ATOMIC_RELEASE);
-}
-uint32_t z8_ai_host_get_bird_radar_fb(void)   { return __atomic_load_n(&g_ai_host_bird_radar_fb, __ATOMIC_ACQUIRE); }
-uint32_t z8_ai_host_get_bird_radar_live(void) { return __atomic_load_n(&g_ai_host_bird_radar_live, __ATOMIC_ACQUIRE); }
-static int ai_want_bird_radar_model(void) {
-    return (__atomic_load_n(&g_ai_host_bird_radar_mode, __ATOMIC_ACQUIRE) == Z8_AF_BIRD_MDL_RADAR) ? 1 : 0;
-}
-static void ai_set_bird_radar_status(int fallback, int live) {
-    __atomic_store_n(&g_ai_host_bird_radar_fb, fallback ? 1u : 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_ai_host_bird_radar_live, live ? 1u : 0u, __ATOMIC_RELEASE);
-}
-#endif
-
-static int ai_path_is_bird_radar(const char *path) {
-    if (!path) return 0;
-    uint32_t n = 0u;
-    while (n < 63u && path[n] != '\0') ++n;
-    if (n < 12u) return 0;
-    const char *t = path + (n - 12u);
-    return (t[0]=='P' && t[1]=='C' && t[2]=='N' && t[3]=='N' && t[4]=='P' &&
-            t[5]=='7' && t[6]=='4' && t[7]=='R' && t[8]=='.' &&
-            t[9]=='B' && t[10]=='I' && t[11]=='N') ? 1 : 0;
-}
-
 static void ai_make_slot_path(char out[64], char drv, z8_ai_slot_id_t slot_id) {
+    if (slot_id == Z8_AI_SLOT_BIRD744) {
+        ai_make_slot_path_ex(out, drv, "BIRDFIND.BIN"); /* finder of modules/bird-af */
+        return;
+    }
     const z8_ipu_pcnnp_spec_t *sp = ai_find_ipu_spec(slot_id);
     if (sp) {
-        if (slot_id == Z8_AI_SLOT_BIRD744 && ai_want_bird_radar_model()) {
-            ai_make_slot_path_ex(out, drv, "PCNNP74R.BIN");
-            return;
-        }
         char buf[16];
         uint32_t m = (uint32_t)sp->model_id;
         buf[0] = 'P'; buf[1] = 'C'; buf[2] = 'N'; buf[3] = 'N'; buf[4] = 'P';
@@ -210,9 +158,7 @@ static void ai_make_slot_path(char out[64], char drv, z8_ai_slot_id_t slot_id) {
         return;
     }
     const char *fname = "FACENP.BIN";
-    if (slot_id == Z8_AI_SLOT_BIRDNP) {
-        fname = "BIRDNP.BIN";
-    } else if (slot_id == Z8_AI_SLOT_FACE_A1A) {
+    if (slot_id == Z8_AI_SLOT_FACE_A1A) {
         fname = "FACEMDL_A1A.BIN";
     } else if (slot_id == Z8_AI_SLOT_FACE_LAND5) {
         fname = "LAND5MDL.BIN";
@@ -262,8 +208,7 @@ int z8_ai_manifest_verify(const Z8AiManifestHdr *hdr) {
     if (hdr->magic != Z8_AI_MANIFEST_MAGIC || hdr->version != Z8_AI_MANIFEST_VERSION) {
         return 0;
     }
-    if ((hdr->slot_id >= (uint32_t)Z8_AI_SLOT_COUNT &&
-         hdr->slot_id != (uint32_t)Z8_AI_SLOT_BIRDNP) ||
+    if (hdr->slot_id >= (uint32_t)Z8_AI_SLOT_COUNT ||
         hdr->payload_bytes == 0u) {
         return 0;
     }
@@ -377,7 +322,7 @@ static int ai_bm_resolve_slot_mem(
         *out_rom_backup_bytes = sp->total_bytes;
         return 1;
     }
-    if (slot_id == Z8_AI_SLOT_FACENP || slot_id == Z8_AI_SLOT_BIRDNP) {
+    if (slot_id == Z8_AI_SLOT_FACENP) {
         if (!ai_bm_slot13_is_unused()) return 0;
         uint64_t dsp_pool = *(const volatile uint64_t *)(uintptr_t)Z8_DSP_POOL_BASE_PTR_VA;
         if (!ai_bm_in_uncached_ram(dsp_pool, 0x01000000ULL) || (dsp_pool & 0xFFFFULL) != 0ULL) {
@@ -456,13 +401,13 @@ static volatile Z8AiExtSlotsState *ai_get_ext_slots(const z8_ai_loader_ops_t *op
 }
 
 #if defined(__aarch64__) && !defined(Z8_AI_HUB_HOST_TEST)
-#define Z8_L744_SEC __attribute__((section(".face_vault.l744")))
+#define LDR_VAULT_SEC __attribute__((section(".face_vault.loader")))
 #else
-#define Z8_L744_SEC
+#define LDR_VAULT_SEC
 #endif
 
-static inline volatile Z8IpuL744LockBlock *ldr_l744_lock_ptr(volatile Z8AiHubState *hub) {
-    return (volatile Z8IpuL744LockBlock *)(uintptr_t)&hub->reserved_tail[0];
+static inline volatile Z8IpuGateBlock *ldr_ipu_gate_ptr(volatile Z8AiHubState *hub) {
+    return (volatile Z8IpuGateBlock *)(uintptr_t)&hub->reserved_tail[0];
 }
 
 #if defined(__aarch64__) && !defined(Z8_AI_HUB_HOST_TEST)
@@ -476,33 +421,20 @@ static inline volatile Z8AiLoaderStageMeta *ldr_stage_meta(void) {
 }
 #endif
 
-static inline int ldr_l744_is_locked(volatile Z8AiHubState *hub) {
-    if (!hub) return 0;
-    if ((hub->hub_flags & Z8_AI_HUB_FLAG_LARGE744_LOCKED) != 0u) return 1;
-    volatile Z8IpuL744LockBlock *blk = ldr_l744_lock_ptr(hub);
-    return (blk->magic == Z8_IPU_L744_LOCK_MAGIC && blk->active == 1u) ? 1 : 0;
-}
-
 static inline void ldr_ipu_excl_ensure_magic(volatile Z8AiHubState *hub) {
-    volatile Z8IpuL744LockBlock *blk = ldr_l744_lock_ptr(hub);
-    if (blk->magic != Z8_IPU_L744_LOCK_MAGIC) {
-        blk->active             = 0u;
-        blk->locked_off         = 0u;
-        blk->locked_size        = 0u;
-        blk->reapply_count      = 0u;
-        blk->gdma_skip_cnt      = 0u;
-        blk->reject_count       = 0u;
+    volatile Z8IpuGateBlock *blk = ldr_ipu_gate_ptr(hub);
+    if (blk->magic != Z8_IPU_GATE_MAGIC) {
         blk->commit_in_progress = 0u;
         blk->blocked_submits    = 0u;
         ai_dsb_sy();
-        blk->magic              = Z8_IPU_L744_LOCK_MAGIC;
+        blk->magic              = Z8_IPU_GATE_MAGIC;
         ai_dsb_sy();
     }
 }
 
 static inline void ldr_ipu_excl_release(volatile Z8AiHubState *hub) {
     if (!hub) return;
-    volatile Z8IpuL744LockBlock *blk = ldr_l744_lock_ptr(hub);
+    volatile Z8IpuGateBlock *blk = ldr_ipu_gate_ptr(hub);
     __atomic_store_n(&blk->commit_in_progress, 0u, __ATOMIC_SEQ_CST);
     ai_dsb_sy();
 }
@@ -511,7 +443,6 @@ static inline uint32_t ldr_slot_rflags(uint32_t sid, uint32_t sflags) {
     uint32_t rf = 0u;
     if ((sflags & Z8_AI_SFLAG_NEEDS_CORE2_QUIESCE) != 0u ||
         sid == (uint32_t)Z8_AI_SLOT_FACENP ||
-        sid == (uint32_t)Z8_AI_SLOT_BIRDNP ||
         z8_ai_slot_is_ipu((z8_ai_slot_id_t)sid)) {
         rf |= Z8_AI_RFLAG_SLOT3 | Z8_AI_RFLAG_CORE2_HW;
     }
@@ -549,101 +480,12 @@ static inline void ldr_release_quiesce_to_idle(
     ai_dmb_ish();
 }
 
-static inline void ldr_l744_set_754_loaded(uint32_t val) {
-#if defined(__aarch64__) && !defined(Z8_AI_HUB_HOST_TEST)
-    *(volatile uint32_t *)(uintptr_t)Z8_IPU_STATUS_754_LOADED_VA = val;
-    ai_dsb_sy();
-#else
-    (void)val;
-#endif
-}
-
-Z8_L744_SEC static void *ldr_heap_alloc(const z8_ai_loader_ops_t *ops, uint32_t bytes) {
-    if (bytes == 0u) return (void *)0;
-#ifdef Z8_AI_HUB_HOST_TEST
-    if (ops && ops->heap_alloc) {
-        return ops->heap_alloc(ops->user, bytes, 0u);
-    }
-    return malloc((size_t)bytes);
-#else
-    (void)ops;
-    return AI_FN(Z8_ROM_FN_HEAP_ALLOC_VA, void *(*)(uint32_t, uint32_t))(bytes, 0u);
-#endif
-}
-
-Z8_L744_SEC static void ldr_heap_free(const z8_ai_loader_ops_t *ops, void *ptr) {
-    if (!ptr) return;
-#ifdef Z8_AI_HUB_HOST_TEST
-    if (ops && ops->heap_free) {
-        ops->heap_free(ops->user, ptr);
-        return;
-    }
-    free(ptr);
-#else
-    (void)ops;
-    AI_FN(Z8_ROM_FN_HEAP_FREE_VA, void (*)(void *))(ptr);
-#endif
-}
-
-static inline uint64_t ldr_l744_get_stg_va(volatile const Z8AiHubState *hub) {
-    return ((uint64_t)hub->snap_reserved[7] << 32) | (uint64_t)hub->snap_reserved[6];
-}
-
-static inline void ldr_l744_set_stg(volatile Z8AiHubState *hub, uint64_t va, uint32_t cap) {
-    hub->snap_reserved[6] = (uint32_t)(va & 0xFFFFFFFFULL);
-    hub->snap_reserved[7] = (uint32_t)(va >> 32);
-    hub->snap_reserved[8] = cap;
-}
-
-Z8_L744_SEC static void ldr_l744_free_stg(
-    volatile Z8AiHubState    *hub,
-    const z8_ai_loader_ops_t *ops
-) {
-    if (!hub) return;
-    uint64_t va = ldr_l744_get_stg_va(hub);
-    if (va != 0ULL) {
-        ldr_l744_set_stg(hub, 0ULL, 0u);
-        ldr_heap_free(ops, (void *)(uintptr_t)va);
-    }
-}
-
-Z8_L744_SEC static int ldr_l744_stg_va_valid(
-    volatile const Z8AiHubState *hub,
-    uint64_t                     va,
-    uint32_t                     len
-) {
-    if (va == 0ULL || len == 0u) return 0;
-    uint64_t end = va + (uint64_t)len;
-    if (end < va) return 0;
-#ifdef Z8_AI_HUB_HOST_TEST
-    volatile Z8AiLoaderStageMeta *sm = ldr_stage_meta();
-    uint64_t tgt = (sm->active && sm->slot_id == (uint32_t)Z8_AI_SLOT_BIRD744)
-                 ? sm->target_va
-                 : hub->slots[Z8_AI_SLOT_BIRD744].target_va;
-    if (tgt != 0ULL) {
-        uint64_t tgt_end = tgt + (uint64_t)Z8_IPU_PCNNP744_LARGE_MAX_BYTES + 0x50000ULL;
-        if (!(end <= tgt || va >= tgt_end)) return 0;
-    }
-    return 1;
-#else
-    (void)hub;
-    if (va < 0x0A00000000ULL || end > 0x0A40000000ULL) return 0;
-    /* Strictly non-overlapping with 0x0A00200000..0x0A01800000 IPU/IPS1 region */
-    if (!(end <= 0x0A00200000ULL || va >= 0x0A01800000ULL)) return 0;
-    return 1;
-#endif
-}
-
 static inline int ai_slot_is_valid_id(uint32_t sid) {
-    return (sid < (uint32_t)Z8_AI_SLOT_COUNT || sid == (uint32_t)Z8_AI_SLOT_BIRDNP) ? 1 : 0;
+    return (sid < (uint32_t)Z8_AI_SLOT_COUNT) ? 1 : 0;
 }
 
 static inline int ai_slot_uses_legacy_desc(uint32_t sid) {
-    return (sid < (uint32_t)Z8_AI_SLOT_LEGACY_COUNT || sid == (uint32_t)Z8_AI_SLOT_BIRDNP) ? 1 : 0;
-}
-
-static inline uint32_t ai_slot_legacy_idx(uint32_t sid) {
-    return (sid == (uint32_t)Z8_AI_SLOT_BIRDNP) ? (uint32_t)Z8_AI_SLOT_FACENP : sid;
+    return (sid < (uint32_t)Z8_AI_SLOT_LEGACY_COUNT) ? 1 : 0;
 }
 
 uint32_t z8_ai_slot3_active_magic(volatile const Z8AiHubState *hub) {
@@ -670,19 +512,6 @@ uint32_t z8_ai_slot_get_state(
     if (!hub || !ai_slot_is_valid_id(sid)) {
         return Z8_AI_SLOT_EMPTY;
     }
-    if (sid == (uint32_t)Z8_AI_SLOT_BIRDNP) {
-        uint32_t ls = __atomic_load_n(&hub->loader_state, __ATOMIC_ACQUIRE);
-        if (ls != Z8_AI_LDR_IDLE && __atomic_load_n(&hub->active_slot, __ATOMIC_ACQUIRE) == sid) {
-            return (ls == Z8_AI_LDR_WAIT_QUIESCE_COMMIT)
-                 ? Z8_AI_SLOT_WAITING_QUIESCE : Z8_AI_SLOT_STAGING;
-        }
-        uint32_t st = __atomic_load_n(&hub->slots[Z8_AI_SLOT_FACENP].state, __ATOMIC_ACQUIRE);
-        if (st == Z8_AI_SLOT_COMMITTED) {
-            return (z8_ai_slot3_active_magic(hub) == Z8_AI_MAGIC_BIRDNP)
-                 ? Z8_AI_SLOT_COMMITTED : Z8_AI_SLOT_EMPTY;
-        }
-        return st;
-    }
     if (sid < (uint32_t)Z8_AI_SLOT_LEGACY_COUNT) {
         return __atomic_load_n(&hub->slots[sid].state, __ATOMIC_ACQUIRE);
     }
@@ -701,14 +530,14 @@ uint32_t z8_ai_slot_get_flags(
         return 0u;
     }
     if (ai_slot_uses_legacy_desc(sid)) {
-        return hub->slots[ai_slot_legacy_idx(sid)].flags;
+        return hub->slots[sid].flags;
     }
     volatile Z8AiExtSlotsState *ext = ai_get_ext_slots(ops);
     if (!ext) return 0u;
     return ext->slots[sid - Z8_AI_EXT_SLOT_BASE].flags;
 }
 
-/* Compact read/write view across both inline slots[0..3] (+slot 8 BIRDNP) and extended slots[4..7] */
+/* Compact read/write view across both inline slots[0..3] and extended slots[4..7] */
 static void slot_set_state_err(
     volatile Z8AiHubState    *hub,
     const z8_ai_loader_ops_t *ops,
@@ -718,7 +547,7 @@ static void slot_set_state_err(
     int                       keep_if_committed
 ) {
     if (ai_slot_uses_legacy_desc(sid)) {
-        volatile Z8AiSlotDesc *sd = &hub->slots[ai_slot_legacy_idx(sid)];
+        volatile Z8AiSlotDesc *sd = &hub->slots[sid];
         __atomic_store_n(&sd->last_err, err, __ATOMIC_RELAXED);
         if (!keep_if_committed || __atomic_load_n(&sd->state, __ATOMIC_ACQUIRE) != Z8_AI_SLOT_COMMITTED) {
             ai_dmb_ishst();
@@ -882,16 +711,7 @@ static int ldr_is_safe_bypass(const z8_ai_loader_ops_t *ops) {
 #endif
 }
 
-Z8_L744_SEC static int ldr_ipu_reboot(
-    volatile Z8AiHubState    *hub,
-    const z8_ai_loader_ops_t *ops,
-    uint32_t                  expected_l744_size
-) {
-    volatile Z8IpuL744LockBlock *blk = hub ? ldr_l744_lock_ptr(hub) : (volatile Z8IpuL744LockBlock *)0;
-    uint32_t pre_reapply = blk ? blk->reapply_count : 0u;
-    int check_l744 = (blk && blk->magic == Z8_IPU_L744_LOCK_MAGIC &&
-                      blk->active == 1u && expected_l744_size != 0u) ? 1 : 0;
-
+LDR_VAULT_SEC static int ldr_ipu_reboot(const z8_ai_loader_ops_t *ops) {
 #ifdef Z8_AI_HUB_HOST_TEST
     if (!ops || !ops->ipu_reboot) return 0;
     if (!ops->ipu_ready_flag) {
@@ -906,13 +726,7 @@ Z8_L744_SEC static int ldr_ipu_reboot(
     for (uint32_t iter = 0u; iter < 100000u; ++iter) {
         if (*ops->ipu_ready_flag == 1u) {
             ai_dsb_sy();
-            if (!check_l744) return 1;
-            if (blk->reapply_count <= pre_reapply) return 0;
-            if (!ops->ipu_dir6_entry) return 0;
-            uint64_t e6 = *ops->ipu_dir6_entry;
-            uint32_t off6 = (uint32_t)(e6 & 0xFFFFFFFFULL);
-            uint32_t sz6  = (uint32_t)(e6 >> 32);
-            return (off6 == Z8_IPU_PCNNP744_DRAM_OFFSET && sz6 == expected_l744_size) ? 1 : 0;
+            return 1;
         }
         if (ops->ipu_reboot_poll_step) {
             ops->ipu_reboot_poll_step(ops->user);
@@ -935,14 +749,7 @@ Z8_L744_SEC static int ldr_ipu_reboot(
         }
         if (*ready_flag == 1u) {
             ai_dsb_sy();
-            if (!check_l744) return 1;
-            if (blk->reapply_count <= pre_reapply) return 0;
-            uint64_t dir_va = *(const volatile uint64_t *)(uintptr_t)Z8_IPU_DIR_PTR_VA;
-            if (dir_va == 0ULL) return 0;
-            uint64_t e6 = *(const volatile uint64_t *)(uintptr_t)(dir_va + 0xAE8ULL);
-            uint32_t off6 = (uint32_t)(e6 & 0xFFFFFFFFULL);
-            uint32_t sz6  = (uint32_t)(e6 >> 32);
-            return (off6 == Z8_IPU_PCNNP744_DRAM_OFFSET && sz6 == expected_l744_size) ? 1 : 0;
+            return 1;
         }
         uint64_t now = ldr_now_us(ops);
         if (now >= t0 && (now - t0) >= Z8_IPU_REBOOT_TIMEOUT_US) {
@@ -992,7 +799,7 @@ static int ldr_check_true_quiesce_ex(
     return 1;
 }
 
-Z8_L744_SEC static int ldr_ipu_excl_acquire(
+LDR_VAULT_SEC static int ldr_ipu_excl_acquire(
     volatile Z8AiHubState    *hub,
     const z8_ai_loader_ops_t *ops,
     uint32_t                  req_flags,
@@ -1001,7 +808,7 @@ Z8_L744_SEC static int ldr_ipu_excl_acquire(
     ldr_assert_quiesce_gate(hub);
     if ((req_flags & Z8_AI_SFLAG_NEEDS_IPU_QUIESCE) != 0u) {
         ldr_ipu_excl_ensure_magic(hub);
-        volatile Z8IpuL744LockBlock *blk = ldr_l744_lock_ptr(hub);
+        volatile Z8IpuGateBlock *blk = ldr_ipu_gate_ptr(hub);
         __atomic_store_n(&blk->commit_in_progress, 1u, __ATOMIC_SEQ_CST);
         ai_dsb_sy();
     }
@@ -1014,7 +821,7 @@ Z8_L744_SEC static int ldr_ipu_excl_acquire(
     return 1;
 }
 
-Z8_L744_SEC static int ldr_pre_live_write_verify(
+LDR_VAULT_SEC static int ldr_pre_live_write_verify(
     volatile Z8AiHubState    *hub,
     const z8_ai_loader_ops_t *ops,
     uint32_t                  req_flags,
@@ -1046,7 +853,7 @@ static uint32_t ldr_slot_max_payload(z8_ai_slot_id_t slot_id, uint32_t flags) {
     if (sp) {
         return (flags & Z8_AI_SFLAG_FULL_PCNNP_CONTAINER) ? sp->total_bytes : sp->body_bytes;
     }
-    if (slot_id == Z8_AI_SLOT_FACENP || slot_id == Z8_AI_SLOT_BIRDNP) {
+    if (slot_id == Z8_AI_SLOT_FACENP) {
         return Z8_DSP_FACENP_MAX_BYTES;
     }
     if (slot_id == Z8_AI_SLOT_FACE_A1A) {
@@ -1075,16 +882,7 @@ static void ldr_abort_active(
         ldr_card_close(ops, (int32_t)hub->open_fd);
         hub->open_fd = 0xFFFFFFFFu;
     }
-    ldr_l744_free_stg(hub, ops);
-    if (__atomic_load_n(&hub->loader_state, __ATOMIC_ACQUIRE) == Z8_AI_LDR_WAIT_QUIESCE_L744) {
-        if ((hub->slots[Z8_AI_SLOT_BIRD744].flags & Z8_AI_SFLAG_LARGE744_ACTIVE) == 0u) {
-            hub->hub_flags &= ~Z8_AI_HUB_FLAG_LARGE744_LOCKED;
-        }
-    }
     uint32_t sid = __atomic_load_n(&hub->active_slot, __ATOMIC_ACQUIRE);
-    if (sid == (uint32_t)Z8_AI_SLOT_BIRD744 && ai_path_is_bird_radar((const char *)hub->cur_path)) {
-        ai_set_bird_radar_status(1, 0);
-    }
     if (ai_slot_is_valid_id(sid)) {
         slot_set_state_err(hub, ops, sid, Z8_AI_SLOT_ERROR, (uint32_t)err, 1);
     }
@@ -1112,7 +910,7 @@ static int ldr_validate_staged_payload(
         target_offset  = sm->target_offset;
         expected_crc32 = sm->expected_crc32;
     } else if (ai_slot_uses_legacy_desc(sid)) {
-        volatile Z8AiSlotDesc *sd = &hub->slots[ai_slot_legacy_idx(sid)];
+        volatile Z8AiSlotDesc *sd = &hub->slots[sid];
         staging_va     = sd->staging_va;
         flags          = sd->flags;
         target_offset  = sd->target_offset;
@@ -1186,18 +984,6 @@ static int ldr_validate_staged_payload(
                 return (int)Z8_AI_ERR_BAD_MAGIC;
             }
         }
-    } else if (sid == (uint32_t)Z8_AI_SLOT_BIRDNP) {
-        if (target_offset < Z8_DSP_FACENP_LOAD_OFFSET ||
-            n < (uint32_t)sizeof(Z8BirdNpHeader) ||
-            n > Z8_DSP_FACENP_MAX_BYTES ||
-            (target_offset + n) > Z8_DSP_QDATA_SLOT3_BYTES) {
-            hub->size_rejects++;
-            return (int)Z8_AI_ERR_SIZE_MISMATCH;
-        }
-        if (ai_rd_u32_le(buf) != Z8_AI_MAGIC_BIRDNP ||
-            z8_birdnp_validate_container(buf, n) != Z8_BIRDNP_OK) {
-            return (int)Z8_AI_ERR_BAD_MAGIC;
-        }
     } else {
         uint32_t other   = ldr_other_heap_slot_bytes(hub, (z8_ai_slot_id_t)sid);
         uint32_t slot_hi = (sid == Z8_AI_SLOT_FACE_A1A)
@@ -1225,7 +1011,7 @@ static int ldr_validate_staged_payload(
     sm->file_bytes     = hub->bytes_read;
     sm->payload_bytes  = n;
     if (ai_slot_uses_legacy_desc(sid)) {
-        volatile Z8AiSlotDesc *sd = &hub->slots[ai_slot_legacy_idx(sid)];
+        volatile Z8AiSlotDesc *sd = &hub->slots[sid];
         if (__atomic_load_n(&sd->state, __ATOMIC_ACQUIRE) != Z8_AI_SLOT_COMMITTED) {
             sd->computed_crc32 = final_crc;
         }
@@ -1244,7 +1030,7 @@ static int ldr_validate_staged_payload(
     }
 
     if (ai_slot_uses_legacy_desc(sid)) {
-        volatile Z8AiSlotDesc *sd = &hub->slots[ai_slot_legacy_idx(sid)];
+        volatile Z8AiSlotDesc *sd = &hub->slots[sid];
         if (__atomic_load_n(&sd->state, __ATOMIC_ACQUIRE) != Z8_AI_SLOT_COMMITTED) {
             sd->file_bytes    = hub->bytes_read;
             sd->payload_bytes = n;
@@ -1332,14 +1118,6 @@ int z8_ai_loader_start_slot(
     if (ldr_is_safe_bypass(ops) || hub->safe_rollback_latched != 0u) {
         return -(int)Z8_AI_ERR_QUIESCE_ABORT;
     }
-    if (ldr_l744_is_locked(hub) &&
-        slot_id != Z8_AI_SLOT_BIRD744 &&
-        z8_ai_slot_is_ipu(slot_id)) {
-        slot_set_state_err(hub, ops, (uint32_t)slot_id, Z8_AI_SLOT_ERROR,
-                           (uint32_t)Z8_AI_ERR_STAGING_UNAVAIL, 1);
-        hub->last_err = (uint32_t)Z8_AI_ERR_STAGING_UNAVAIL;
-        return -(int)Z8_AI_ERR_STAGING_UNAVAIL;
-    }
 
     volatile Z8AiExtSlotsState *ext = (volatile Z8AiExtSlotsState *)0;
     if (!ai_slot_uses_legacy_desc((uint32_t)slot_id)) {
@@ -1360,14 +1138,6 @@ int z8_ai_loader_start_slot(
 #else
     resolved = ai_bm_resolve_slot_mem(hub, slot_id, &tgt_va, &stg_va, &rom_va, &rom_bytes);
 #endif
-    if (ldr_l744_is_locked(hub) &&
-        slot_id != Z8_AI_SLOT_BIRD744 &&
-        (stg_va == Z8_IPU_STAGING_SLOT13_VA || tgt_va == Z8_IPU_PCNNP754_DRAM_VA)) {
-        slot_set_state_err(hub, ops, (uint32_t)slot_id, Z8_AI_SLOT_ERROR,
-                           (uint32_t)Z8_AI_ERR_STAGING_UNAVAIL, 1);
-        hub->last_err = (uint32_t)Z8_AI_ERR_STAGING_UNAVAIL;
-        return -(int)Z8_AI_ERR_STAGING_UNAVAIL;
-    }
     if (!resolved || tgt_va == 0ULL || stg_va == 0ULL || tgt_va == stg_va) {
         slot_set_state_err(hub, ops, (uint32_t)slot_id, Z8_AI_SLOT_ERROR,
                            (uint32_t)Z8_AI_ERR_STAGING_UNAVAIL, 1);
@@ -1382,7 +1152,7 @@ int z8_ai_loader_start_slot(
         init_flags |= Z8_AI_SFLAG_HAS_ROM_BACKUP | Z8_AI_SFLAG_NEEDS_IPU_QUIESCE |
                       Z8_AI_SFLAG_NEEDS_CORE2_QUIESCE;
         init_off = (flags & Z8_AI_SFLAG_FULL_PCNNP_CONTAINER) ? 0u : sp->hdr_bytes;
-    } else if (slot_id == Z8_AI_SLOT_FACENP || slot_id == Z8_AI_SLOT_BIRDNP) {
+    } else if (slot_id == Z8_AI_SLOT_FACENP) {
         init_flags &= ~Z8_AI_SFLAG_NEEDS_IPU_QUIESCE;
         init_flags |= Z8_AI_SFLAG_NEEDS_CORE2_QUIESCE;
         init_off = Z8_DSP_FACENP_LOAD_OFFSET;
@@ -1406,7 +1176,7 @@ int z8_ai_loader_start_slot(
     /* Never overwrite a live COMMITTED descriptor before quiesce! Only mirror into
      * inactive descriptors; live slots are published atomically inside ldr_execute_commit. */
     if (ai_slot_uses_legacy_desc((uint32_t)slot_id)) {
-        volatile Z8AiSlotDesc *sd = &hub->slots[ai_slot_legacy_idx((uint32_t)slot_id)];
+        volatile Z8AiSlotDesc *sd = &hub->slots[(uint32_t)slot_id];
         if (__atomic_load_n(&sd->state, __ATOMIC_ACQUIRE) != Z8_AI_SLOT_COMMITTED) {
             sd->target_va        = tgt_va;
             sd->staging_va       = stg_va;
@@ -1475,25 +1245,15 @@ int z8_ai_loader_request_rollback(
         ldr_card_close(ops, (int32_t)hub->open_fd);
         hub->open_fd = 0xFFFFFFFFu;
     }
-    ldr_l744_free_stg(hub, ops);
 
     uint32_t need_quiesce_rollback = 0u;
     for (uint32_t i = 0u; i < (uint32_t)Z8_AI_SLOT_LEGACY_COUNT; ++i) {
         volatile Z8AiSlotDesc *sd = &hub->slots[i];
         if (sd->state == Z8_AI_SLOT_COMMITTED || sd->state == Z8_AI_SLOT_ROLLING_BACK) {
-            if (i == (uint32_t)Z8_AI_SLOT_BIRD744 &&
-                ((sd->flags & Z8_AI_SFLAG_LARGE744_ACTIVE) != 0u || ldr_l744_is_locked(hub))) {
-                ldr_l744_lock_ptr(hub)->active = 0u;
-                ai_dsb_sy();
-            }
             sd->rollback_pending = 1u;
             sd->state            = Z8_AI_SLOT_ROLLING_BACK;
             need_quiesce_rollback++;
         } else if (sd->state == Z8_AI_SLOT_STAGING || sd->state == Z8_AI_SLOT_WAITING_QUIESCE) {
-            if (i == (uint32_t)Z8_AI_SLOT_BIRD744 &&
-                (sd->flags & Z8_AI_SFLAG_LARGE744_ACTIVE) == 0u) {
-                hub->hub_flags &= ~Z8_AI_HUB_FLAG_LARGE744_LOCKED;
-            }
             sd->rollback_pending = 0u;
             sd->state            = Z8_AI_SLOT_EMPTY;
         }
@@ -1532,6 +1292,24 @@ int z8_ai_loader_request_rollback(
     return 0;
 }
 
+/* One of slots 0..3 gets its stock network back; the others stay. */
+int z8_ai_loader_rollback_slot(volatile Z8AiHubState *hub, z8_ai_slot_id_t slot_id) {
+    if (!hub || hub->magic != Z8_AI_HUB_MAGIC || (uint32_t)slot_id >= (uint32_t)Z8_AI_SLOT_LEGACY_COUNT) {
+        return -(int)Z8_AI_ERR_BAD_ARG;
+    }
+    volatile Z8AiSlotDesc *sd = &hub->slots[slot_id];
+    if (hub->loader_state != Z8_AI_LDR_IDLE || sd->state != Z8_AI_SLOT_COMMITTED) {
+        return -(int)Z8_AI_ERR_BUSY;
+    }
+    sd->rollback_pending = 1u;
+    sd->state            = Z8_AI_SLOT_ROLLING_BACK;
+    hub->quiesce_streak  = 0u;
+    ldr_assert_quiesce_gate(hub);
+    (void)z8_ai_rg_bump_epoch(hub);
+    __atomic_store_n(&hub->loader_state, Z8_AI_LDR_WAIT_QUIESCE_ROLLBACK, __ATOMIC_SEQ_CST);
+    return 0;
+}
+
 static __attribute__((noinline)) z8_ai_step_rc_t ldr_execute_commit(
     volatile Z8AiHubState    *hub,
     const z8_ai_loader_ops_t *ops
@@ -1562,7 +1340,7 @@ static __attribute__((noinline)) z8_ai_step_rc_t ldr_execute_commit(
         len    = sm->payload_bytes;
         flg    = sm->flags;
     } else if (ai_slot_uses_legacy_desc(sid)) {
-        volatile Z8AiSlotDesc *sd = &hub->slots[ai_slot_legacy_idx(sid)];
+        volatile Z8AiSlotDesc *sd = &hub->slots[sid];
         tgt_va = sd->target_va;
         stg_va = sd->staging_va;
         off    = sd->target_offset;
@@ -1590,8 +1368,7 @@ static __attribute__((noinline)) z8_ai_step_rc_t ldr_execute_commit(
     ai_copy_bytes_fast(dst, src, len);
     if (sid == (uint32_t)Z8_AI_SLOT_FACE_LAND5 ||
         sid == (uint32_t)Z8_AI_SLOT_FACE_A1A   ||
-        sid == (uint32_t)Z8_AI_SLOT_FACENP     ||
-        sid == (uint32_t)Z8_AI_SLOT_BIRDNP) {
+        sid == (uint32_t)Z8_AI_SLOT_FACENP) {
         ai_dsb_sy();
         ldr_dcache_civac_chunked(ops, (void *)ai_to_cached_va((uintptr_t)dst), len);
     } else {
@@ -1601,7 +1378,7 @@ static __attribute__((noinline)) z8_ai_step_rc_t ldr_execute_commit(
 
     /* Publish quiesced descriptor metadata AFTER live DRAM write while 0 readers are active! */
     if (ai_slot_uses_legacy_desc(sid)) {
-        volatile Z8AiSlotDesc *sd = &hub->slots[ai_slot_legacy_idx(sid)];
+        volatile Z8AiSlotDesc *sd = &hub->slots[sid];
         if (use_sm) {
             sd->target_va        = sm->target_va;
             sd->staging_va       = sm->staging_va;
@@ -1641,7 +1418,7 @@ static __attribute__((noinline)) z8_ai_step_rc_t ldr_execute_commit(
 
     if (z8_ai_slot_is_ipu((z8_ai_slot_id_t)sid)) {
         if ((flg & Z8_AI_SFLAG_REBOOT_IPU_ON_COMMIT) != 0u) {
-            if (ldr_ipu_reboot(hub, ops, 0u)) {
+            if (ldr_ipu_reboot(ops)) {
                 hub->ipu_reboots++;
             }
         }
@@ -1690,338 +1467,14 @@ static int ldr_rollback_one_ipu(
         return 0;
     }
     if ((flags & Z8_AI_SFLAG_REBOOT_IPU_ON_COMMIT) != 0u) {
-        if (ldr_ipu_reboot(hub, ops, 0u)) {
+        if (ldr_ipu_reboot(ops)) {
             hub->ipu_reboots++;
         }
     }
     return 1;
 }
 
-Z8_L744_SEC static int ldr_l744_restore_744_and_754(
-    volatile Z8AiHubState    *hub,
-    const z8_ai_loader_ops_t *ops,
-    uint32_t                 *out_744_crc
-) {
-    volatile Z8IpuL744LockBlock *blk = ldr_l744_lock_ptr(hub);
-    blk->active = 0u;
-    ai_dsb_sy();
-
-    volatile Z8AiSlotDesc *sd = &hub->slots[Z8_AI_SLOT_BIRD744];
-    const z8_ipu_pcnnp_spec_t *sp744 = ai_find_ipu_spec(Z8_AI_SLOT_BIRD744);
-    const z8_ipu_pcnnp_spec_t *sp754 = ai_find_ipu_spec(Z8_AI_SLOT_AIRPLANE754);
-
-    int ok744 = 0;
-    if (sp744 && sd->target_va != 0ULL && sd->rom_backup_va != 0ULL) {
-        uint32_t len744 = (sd->rom_backup_bytes != 0u && sd->rom_backup_bytes <= Z8_IPU_PCNNP744_SLOT_BYTES)
-                        ? sd->rom_backup_bytes : Z8_IPU_PCNNP744_SLOT_BYTES;
-        uint8_t       *dst = (uint8_t *)(uintptr_t)sd->target_va;
-        const uint8_t *rom = (const uint8_t *)(uintptr_t)sd->rom_backup_va;
-        ai_copy_bytes_fast(dst, rom, len744);
-        ldr_dcache_civac_chunked(ops, dst, len744);
-        uint32_t rcrc = z8_ai_crc32_buf(rom, len744);
-        uint32_t dcrc = z8_ai_crc32_buf(dst, len744);
-        if (out_744_crc) *out_744_crc = dcrc;
-        ok744 = (rcrc == dcrc) ? 1 : 0;
-    }
-
-    int ok754 = 0;
-    if (sp754) {
-        uint64_t tgt754 = 0ULL, stg754 = 0ULL, rom754 = 0ULL;
-        (void)stg754;
-        uint32_t rom754_bytes = 0u;
-        int res754 = 0;
-#ifdef Z8_AI_HUB_HOST_TEST
-        if (ops && ops->resolve_slot_mem) {
-            res754 = ops->resolve_slot_mem(ops->user, Z8_AI_SLOT_AIRPLANE754,
-                                           &tgt754, &stg754, &rom754, &rom754_bytes);
-        }
-#else
-        tgt754 = Z8_IPU_PCNNP754_DRAM_VA;
-        rom754 = Z8_IPU_PCNNP754_ROM_VA;
-        rom754_bytes = Z8_IPU_PCNNP754_SLOT_BYTES;
-        res754 = 1;
-#endif
-        if (res754 && tgt754 != 0ULL && rom754 != 0ULL) {
-            uint32_t len754 = (rom754_bytes != 0u && rom754_bytes <= Z8_IPU_PCNNP754_SLOT_BYTES)
-                            ? rom754_bytes : Z8_IPU_PCNNP754_SLOT_BYTES;
-            uint8_t       *dst754 = (uint8_t *)(uintptr_t)tgt754;
-            const uint8_t *src754 = (const uint8_t *)(uintptr_t)rom754;
-            ai_copy_bytes_fast(dst754, src754, len754);
-            ldr_dcache_civac_chunked(ops, dst754, len754);
-            ok754 = (z8_ai_crc32_buf(src754, len754) == z8_ai_crc32_buf(dst754, len754)) ? 1 : 0;
-        }
-    }
-
-    ldr_l744_set_754_loaded(1u);
-    hub->hub_flags &= ~Z8_AI_HUB_FLAG_LARGE744_LOCKED;
-    sd->flags      &= ~Z8_AI_SFLAG_LARGE744_ACTIVE;
-    ai_dsb_sy();
-    return (ok744 && ok754) ? 1 : 0;
-}
-
-Z8_L744_SEC static z8_ai_step_rc_t ldr_l744_stage_chunk(
-    volatile Z8AiHubState    *hub,
-    const z8_ai_loader_ops_t *ops,
-    const uint8_t            *src,
-    uint32_t                  pay_len
-) {
-    if (hub->payload_staged == 0u) {
-        if (pay_len < 8u ||
-            ai_rd_u32_le(src) != Z8_AI_MAGIC_PCNNP_LO ||
-            ai_rd_u32_le(src + 4u) != Z8_AI_MAGIC_PCNNP_HI) {
-            ldr_abort_active(hub, ops, Z8_AI_ERR_BAD_MAGIC);
-            return Z8_AI_STEP_REJECTED_ERROR;
-        }
-        uint32_t alloc_bytes = Z8_IPU_PCNNP744_LARGE_MAX_BYTES;
-        if (hub->has_manifest && hub->cur_manifest.payload_bytes > 0u) {
-            if (hub->cur_manifest.payload_bytes > Z8_IPU_PCNNP744_LARGE_MAX_BYTES) {
-                hub->size_rejects++;
-                ldr_abort_active(hub, ops, Z8_AI_ERR_SIZE_MISMATCH);
-                return Z8_AI_STEP_REJECTED_ERROR;
-            }
-            alloc_bytes = (hub->cur_manifest.payload_bytes + 31u) & ~31u;
-            if (alloc_bytes > Z8_IPU_PCNNP744_LARGE_MAX_BYTES) {
-                hub->size_rejects++;
-                ldr_abort_active(hub, ops, Z8_AI_ERR_SIZE_MISMATCH);
-                return Z8_AI_STEP_REJECTED_ERROR;
-            }
-        }
-        void *raw = ldr_heap_alloc(ops, alloc_bytes);
-        uint64_t va = (uint64_t)(uintptr_t)raw;
-        if (!raw || !ldr_l744_stg_va_valid(hub, va, alloc_bytes)) {
-            if (raw) ldr_heap_free(ops, raw);
-            ldr_abort_active(hub, ops, Z8_AI_ERR_NO_MEM);
-            return Z8_AI_STEP_REJECTED_ERROR;
-        }
-        ldr_l744_set_stg(hub, va, alloc_bytes);
-    }
-
-    uint64_t stg_va  = ldr_l744_get_stg_va(hub);
-    uint32_t stg_cap = hub->snap_reserved[8];
-    if (stg_va == 0ULL ||
-        hub->payload_staged > stg_cap ||
-        pay_len > (stg_cap - hub->payload_staged) ||
-        (hub->payload_staged + pay_len) > Z8_IPU_PCNNP744_LARGE_MAX_BYTES) {
-        hub->size_rejects++;
-        ldr_abort_active(hub, ops, Z8_AI_ERR_SIZE_MISMATCH);
-        return Z8_AI_STEP_REJECTED_ERROR;
-    }
-
-    ai_copy_bytes_fast((uint8_t *)(uintptr_t)stg_va + hub->payload_staged, src, pay_len);
-    hub->running_crc32 = z8_ai_crc32_update(hub->running_crc32, src, pay_len);
-    hub->payload_staged += pay_len;
-    return Z8_AI_STEP_IN_PROGRESS;
-}
-
-Z8_L744_SEC static z8_ai_step_rc_t ldr_l744_pass1_finish(
-    volatile Z8AiHubState    *hub,
-    const z8_ai_loader_ops_t *ops
-) {
-    volatile Z8AiSlotDesc *sd = &hub->slots[Z8_AI_SLOT_BIRD744];
-    uint32_t n = hub->payload_staged;
-    uint32_t aligned = (n + 31u) & ~31u;
-    uint64_t stg_va  = ldr_l744_get_stg_va(hub);
-    uint32_t stg_cap = hub->snap_reserved[8];
-
-    if (hub->has_manifest && n != hub->cur_manifest.payload_bytes) {
-        hub->size_rejects++;
-        ldr_abort_active(hub, ops, Z8_AI_ERR_SIZE_MISMATCH);
-        return Z8_AI_STEP_REJECTED_ERROR;
-    }
-    if (stg_va == 0ULL || n > stg_cap ||
-        n <= Z8_IPU_PCNNP744_HDR_BYTES ||
-        n > Z8_IPU_PCNNP744_LARGE_MAX_BYTES ||
-        aligned > Z8_IPU_PCNNP744_LARGE_MAX_BYTES ||
-        (Z8_IPU_PCNNP744_DRAM_OFFSET + aligned) > Z8_IPU_L744_MAX_END_OFFSET) {
-        hub->size_rejects++;
-        ldr_abort_active(hub, ops, Z8_AI_ERR_SIZE_MISMATCH);
-        return Z8_AI_STEP_REJECTED_ERROR;
-    }
-
-    const uint8_t *stg = (const uint8_t *)(uintptr_t)stg_va;
-    if (ai_rd_u32_le(stg) != Z8_AI_MAGIC_PCNNP_LO ||
-        ai_rd_u32_le(stg + 4u) != Z8_AI_MAGIC_PCNNP_HI) {
-        ldr_abort_active(hub, ops, Z8_AI_ERR_BAD_MAGIC);
-        return Z8_AI_STEP_REJECTED_ERROR;
-    }
-
-    volatile Z8AiLoaderStageMeta *sm = ldr_stage_meta();
-    int use_sm = (sm->active && sm->slot_id == (uint32_t)Z8_AI_SLOT_BIRD744) ? 1 : 0;
-    uint32_t exp_crc   = use_sm ? sm->expected_crc32 : sd->expected_crc32;
-    uint32_t final_crc = z8_ai_crc32_final(hub->running_crc32);
-    uint32_t buf_crc   = z8_ai_crc32_buf(stg, n);
-    sm->computed_crc32 = final_crc;
-    sm->file_bytes     = hub->bytes_read;
-    sm->payload_bytes  = n;
-    if (__atomic_load_n(&sd->state, __ATOMIC_ACQUIRE) != Z8_AI_SLOT_COMMITTED) {
-        sd->computed_crc32 = final_crc;
-    }
-    if (buf_crc != final_crc || (exp_crc != 0u && final_crc != exp_crc)) {
-        hub->crc_rejects++;
-        ldr_abort_active(hub, ops, Z8_AI_ERR_CRC_MISMATCH);
-        return Z8_AI_STEP_REJECTED_ERROR;
-    }
-
-    if (__atomic_load_n(&sd->state, __ATOMIC_ACQUIRE) != Z8_AI_SLOT_COMMITTED) {
-        sd->file_bytes    = hub->bytes_read;
-        sd->payload_bytes = n;
-    }
-    if (n > Z8_IPU_PCNNP744_SLOT_BYTES) {
-        hub->hub_flags |= Z8_AI_HUB_FLAG_LARGE744_LOCKED;
-        ai_dsb_sy();
-    }
-    slot_set_state_err(hub, ops, Z8_AI_SLOT_BIRD744, Z8_AI_SLOT_WAITING_QUIESCE, (uint32_t)Z8_AI_ERR_OK, 0);
-    ldr_assert_quiesce_gate(hub);
-    hub->quiesce_streak = 0u;
-    __atomic_store_n(&hub->loader_state, Z8_AI_LDR_WAIT_QUIESCE_L744, __ATOMIC_SEQ_CST);
-    return Z8_AI_STEP_WAITING_QUIESCE;
-}
-
-Z8_L744_SEC static z8_ai_step_rc_t ldr_l744_step_wait_quiesce(
-    volatile Z8AiHubState    *hub,
-    const z8_ai_loader_ops_t *ops
-) {
-    volatile Z8AiSlotDesc *sd = &hub->slots[Z8_AI_SLOT_BIRD744];
-    volatile Z8AiLoaderStageMeta *sm = ldr_stage_meta();
-    int use_sm = (sm->active && sm->slot_id == (uint32_t)Z8_AI_SLOT_BIRD744) ? 1 : 0;
-    uint32_t req_flags = use_sm ? sm->flags : sd->flags;
-    uint32_t check_rf  = ldr_slot_rflags((uint32_t)Z8_AI_SLOT_BIRD744, req_flags);
-    ldr_assert_quiesce_gate(hub);
-    if (!ldr_check_true_quiesce_ex(hub, ops, req_flags, check_rf)) {
-        hub->quiesce_streak = 0u;
-        hub->quiesce_busy_waits++;
-        return Z8_AI_STEP_WAITING_QUIESCE;
-    }
-    hub->quiesce_streak++;
-    uint32_t req = (hub->quiesce_required >= 2u) ? hub->quiesce_required : 2u;
-    if (hub->quiesce_streak < req) {
-        return Z8_AI_STEP_WAITING_QUIESCE;
-    }
-    if (!ldr_ipu_excl_acquire(hub, ops, req_flags, check_rf)) {
-        hub->quiesce_streak = 0u;
-        hub->quiesce_busy_waits++;
-        return Z8_AI_STEP_WAITING_QUIESCE;
-    }
-
-    uint64_t stg_va  = ldr_l744_get_stg_va(hub);
-    uint32_t stg_cap = hub->snap_reserved[8];
-    uint64_t tgt_va  = use_sm ? sm->target_va : sd->target_va;
-    uint32_t n       = use_sm ? sm->payload_bytes : sd->payload_bytes;
-    uint32_t aligned = (n + 31u) & ~31u;
-    if (stg_va == 0ULL || tgt_va == 0ULL ||
-        n <= Z8_IPU_PCNNP744_HDR_BYTES || n > stg_cap ||
-        aligned > Z8_IPU_PCNNP744_LARGE_MAX_BYTES) {
-        ldr_abort_active(hub, ops, Z8_AI_ERR_BAD_ARG);
-        return Z8_AI_STEP_REJECTED_ERROR;
-    }
-
-    if (!ldr_pre_live_write_verify(hub, ops, req_flags, check_rf,
-                                   (uint32_t)Z8_CONC_PT_LDR_BEFORE_LIVE_WRITE,
-                                   (uint32_t)Z8_AI_SLOT_BIRD744)) {
-        return Z8_AI_STEP_WAITING_QUIESCE;
-    }
-
-    if (use_sm) {
-        sd->target_va        = sm->target_va;
-        sd->staging_va       = sm->staging_va;
-        sd->rom_backup_va    = sm->rom_backup_va;
-        sd->rom_backup_bytes = sm->rom_backup_bytes;
-        sd->expected_crc32   = sm->expected_crc32;
-        sd->computed_crc32   = sm->computed_crc32;
-        sd->target_offset    = sm->target_offset;
-        sd->file_bytes       = sm->file_bytes;
-        sd->payload_bytes    = sm->payload_bytes;
-        sd->flags            = sm->flags;
-        if (hub->has_manifest) sd->model_version = sm->model_version;
-        sd->rollback_pending = 0u;
-        sm->active           = 0u;
-    }
-
-    uint8_t       *dst = (uint8_t *)(uintptr_t)sd->target_va;
-    const uint8_t *stg = (const uint8_t *)(uintptr_t)stg_va;
-    int is_large = (aligned > Z8_IPU_PCNNP744_SLOT_BYTES) ? 1 : 0;
-
-    /* Atomic quiesced commit (~2 ms): single uninterrupted copy + CIVAC + free staging */
-    if (is_large) {
-        ldr_l744_set_754_loaded(0u);
-    }
-    ai_copy_bytes_fast(dst, stg, n);
-    if (aligned > n) {
-        ai_zero_bytes(dst + n, aligned - n);
-    }
-    ldr_dcache_civac_chunked(ops, dst, aligned);
-    ai_dsb_sy();
-    ldr_l744_free_stg(hub, ops);
-
-    volatile Z8IpuL744LockBlock *blk = ldr_l744_lock_ptr(hub);
-    if (is_large) {
-        blk->active        = 0u;
-        ai_dsb_sy();
-        blk->magic         = Z8_IPU_L744_LOCK_MAGIC;
-        blk->locked_off    = Z8_IPU_PCNNP744_DRAM_OFFSET;
-        blk->locked_size   = aligned;
-        blk->reapply_count = 0u;
-        blk->gdma_skip_cnt = 0u;
-        blk->reject_count  = 0u;
-        /* Preserve commit_in_progress (1) and blocked_submits across arming */
-        ai_dsb_sy();
-        blk->active        = 1u;
-        ai_dsb_sy();
-        sd->flags |= Z8_AI_SFLAG_LARGE744_ACTIVE;
-    } else {
-        blk->active = 0u;
-        hub->hub_flags &= ~Z8_AI_HUB_FLAG_LARGE744_LOCKED;
-        sd->flags      &= ~Z8_AI_SFLAG_LARGE744_ACTIVE;
-        ai_dsb_sy();
-    }
-
-    if ((sd->flags & Z8_AI_SFLAG_REBOOT_IPU_ON_COMMIT) != 0u || is_large) {
-        if (!ldr_ipu_reboot(hub, ops, is_large ? aligned : 0u)) {
-            blk->active = 0u;
-            ai_dsb_sy();
-            /* Strict quiesce-only rollback: NEVER write to 0x0A011EC000 while IPU is busy! */
-            if (ldr_check_true_quiesce_ex(hub, ops, sd->flags, check_rf)) {
-                if (is_large) {
-                    (void)ldr_l744_restore_744_and_754(hub, ops, (uint32_t *)0);
-                    (void)ldr_ipu_reboot(hub, ops, 0u);
-                } else {
-                    const z8_ipu_pcnnp_spec_t *sp744 = ai_find_ipu_spec(Z8_AI_SLOT_BIRD744);
-                    uint32_t dcrc = 0u;
-                    (void)ldr_rollback_one_ipu(hub, ops, sp744, sd->target_va, sd->rom_backup_va,
-                                               sd->target_offset, sd->payload_bytes, sd->rom_backup_bytes,
-                                               sd->flags, &dcrc);
-                }
-                ldr_abort_active(hub, ops, Z8_AI_ERR_QUIESCE_ABORT);
-                return Z8_AI_STEP_REJECTED_ERROR;
-            }
-            ldr_ipu_excl_release(hub);
-            (void)z8_ai_rg_bump_epoch(hub);
-            sd->rollback_pending = 1u;
-            sd->state            = Z8_AI_SLOT_ROLLING_BACK;
-            sd->last_err         = (uint32_t)Z8_AI_ERR_QUIESCE_ABORT;
-            hub->last_err        = (uint32_t)Z8_AI_ERR_QUIESCE_ABORT;
-            __atomic_store_n(&hub->active_slot, 0xFFFFFFFFu, __ATOMIC_RELEASE);
-            hub->quiesce_streak  = 0u;
-            ai_dmb_ishst();
-            /* Keep LOADER_QUIESCE asserted while waiting to roll back */
-            __atomic_store_n(&hub->loader_state, Z8_AI_LDR_WAIT_QUIESCE_ROLLBACK, __ATOMIC_SEQ_CST);
-            return Z8_AI_STEP_WAITING_QUIESCE;
-        }
-        hub->ipu_reboots++;
-    }
-    ldr_ipu_excl_release(hub);
-
-    sd->commit_count++;
-    sd->last_err = (uint32_t)Z8_AI_ERR_OK;
-    slot_set_state_err(hub, ops, Z8_AI_SLOT_BIRD744, Z8_AI_SLOT_COMMITTED, (uint32_t)Z8_AI_ERR_OK, 0);
-    hub->commit_total++;
-    __atomic_store_n(&hub->active_slot, 0xFFFFFFFFu, __ATOMIC_RELEASE);
-    hub->quiesce_streak = 0u;
-    ldr_release_quiesce_to_idle(hub, 1);
-    return Z8_AI_STEP_COMMITTED;
-}
-
-Z8_L744_SEC static z8_ai_step_rc_t ldr_execute_rollback(
+LDR_VAULT_SEC static z8_ai_step_rc_t ldr_execute_rollback(
     volatile Z8AiHubState    *hub,
     const z8_ai_loader_ops_t *ops
 ) {
@@ -2040,19 +1493,9 @@ Z8_L744_SEC static z8_ai_step_rc_t ldr_execute_rollback(
         const z8_ipu_pcnnp_spec_t *sp = ai_find_ipu_spec((z8_ai_slot_id_t)i);
         if (sp) {
             uint32_t dst_crc = 0u;
-            int rb_ok = 0;
-            if (i == (uint32_t)Z8_AI_SLOT_BIRD744 &&
-                ((sd->flags & Z8_AI_SFLAG_LARGE744_ACTIVE) != 0u || ldr_l744_is_locked(hub))) {
-                rb_ok = ldr_l744_restore_744_and_754(hub, ops, &dst_crc);
-                if (rb_ok && ldr_ipu_reboot(hub, ops, 0u)) {
-                    hub->ipu_reboots++;
-                }
-            } else {
-                rb_ok = ldr_rollback_one_ipu(hub, ops, sp, sd->target_va, sd->rom_backup_va,
-                                             sd->target_offset, sd->payload_bytes, sd->rom_backup_bytes,
-                                             sd->flags, &dst_crc);
-            }
-            if (!rb_ok) {
+            if (!ldr_rollback_one_ipu(hub, ops, sp, sd->target_va, sd->rom_backup_va,
+                                      sd->target_offset, sd->payload_bytes, sd->rom_backup_bytes,
+                                      sd->flags, &dst_crc)) {
                 sd->rom_backup_crc32 = dst_crc;
                 sd->last_err = (uint32_t)Z8_AI_ERR_ROM_VERIFY_FAIL;
                 sd->state    = Z8_AI_SLOT_ERROR;
@@ -2162,7 +1605,7 @@ static __attribute__((noinline)) int ldr_parse_first_chunk_hdr(
                      (hdr.flags & (Z8_AI_SFLAG_FULL_PCNNP_CONTAINER |
                                    Z8_AI_SFLAG_REBOOT_IPU_ON_COMMIT));
         new_crc = hdr.payload_crc32;
-        if ((sid == Z8_AI_SLOT_FACENP || sid == Z8_AI_SLOT_BIRDNP) && hdr.target_offset == 0u) {
+        if (sid == Z8_AI_SLOT_FACENP && hdr.target_offset == 0u) {
             new_off = Z8_DSP_FACENP_LOAD_OFFSET;
         } else if (sp && (new_flags & Z8_AI_SFLAG_FULL_PCNNP_CONTAINER) == 0u &&
                    hdr.target_offset == 0u) {
@@ -2268,25 +1711,6 @@ z8_ai_step_rc_t z8_ai_loader_step(
                 }
             }
         }
-        if (hub->active_slot == (uint32_t)Z8_AI_SLOT_BIRD744) {
-            if (ai_path_is_bird_radar(path)) {
-                if (fd < 0) {
-                    /* Safe fallback: PCNNP74R.BIN missing on card -> fall back to PCNNP744.BIN */
-                    ai_set_bird_radar_status(1, 0);
-                    ai_make_slot_path_ex(path, (char)hub->drive_letter, "PCNNP744.BIN");
-                    fd = ldr_card_open(ops, path);
-                    if (fd >= 0) {
-                        for (uint32_t i = 0u; i < 64u; ++i) {
-                            hub->cur_path[i] = path[i];
-                        }
-                    }
-                } else {
-                    ai_set_bird_radar_status(0, 1);
-                }
-            } else {
-                ai_set_bird_radar_status(0, 0);
-            }
-        }
         if (fd < 0) {
             ldr_abort_active(hub, ops, Z8_AI_ERR_OPEN_FAIL);
             return Z8_AI_STEP_REJECTED_ERROR;
@@ -2303,7 +1727,7 @@ z8_ai_step_rc_t z8_ai_loader_step(
             return Z8_AI_STEP_REJECTED_ERROR;
         }
         int use_leg = ai_slot_uses_legacy_desc(sid);
-        uint32_t lidx = ai_slot_legacy_idx(sid);
+        uint32_t lidx = sid;
         volatile Z8AiExtSlotsState *ext = (!use_leg)
                                         ? ai_get_ext_slots(ops)
                                         : (volatile Z8AiExtSlotsState *)0;
@@ -2336,12 +1760,6 @@ z8_ai_step_rc_t z8_ai_loader_step(
                 ldr_card_close(ops, (int32_t)hub->open_fd);
                 hub->open_fd = 0xFFFFFFFFu;
 
-                uint32_t eof_flags = use_sm ? sm->flags : hub->slots[Z8_AI_SLOT_BIRD744].flags;
-                if (sid == (uint32_t)Z8_AI_SLOT_BIRD744 &&
-                    (eof_flags & Z8_AI_SFLAG_ALLOW_LARGE744) != 0u) {
-                    return ldr_l744_pass1_finish(hub, ops);
-                }
-
                 int verr = ldr_validate_staged_payload(hub, ops, sid);
                 if (verr != (int)Z8_AI_ERR_OK) {
                     ldr_abort_active(hub, ops, (z8_ai_err_code_t)verr);
@@ -2369,32 +1787,18 @@ z8_ai_step_rc_t z8_ai_loader_step(
 
             uint32_t pay_len = got - chunk_off;
             if (pay_len > 0u) {
-                if (sid == (uint32_t)Z8_AI_SLOT_BIRD744 &&
-                    (cur_flags & Z8_AI_SFLAG_ALLOW_LARGE744) != 0u) {
-                    /* Single-pass isolated staging into temporary RTOS heap buffer: 0 live IPU DRAM writes! */
-                    z8_ai_step_rc_t lrc = ldr_l744_stage_chunk(hub, ops, bounce + chunk_off, pay_len);
-                    if (lrc != Z8_AI_STEP_IN_PROGRESS) {
-                        return lrc;
-                    }
-                } else {
-                    uint32_t max_pay = ldr_slot_max_payload((z8_ai_slot_id_t)sid, cur_flags);
-                    if (hub->payload_staged > max_pay || pay_len > (max_pay - hub->payload_staged)) {
-                        hub->size_rejects++;
-                        ldr_abort_active(hub, ops, Z8_AI_ERR_SIZE_MISMATCH);
-                        return Z8_AI_STEP_REJECTED_ERROR;
-                    }
-                    ai_copy_bytes_fast(staging + hub->payload_staged, bounce + chunk_off, pay_len);
-                    hub->running_crc32 = z8_ai_crc32_update(hub->running_crc32, bounce + chunk_off, pay_len);
-                    hub->payload_staged += pay_len;
+                uint32_t max_pay = ldr_slot_max_payload((z8_ai_slot_id_t)sid, cur_flags);
+                if (hub->payload_staged > max_pay || pay_len > (max_pay - hub->payload_staged)) {
+                    hub->size_rejects++;
+                    ldr_abort_active(hub, ops, Z8_AI_ERR_SIZE_MISMATCH);
+                    return Z8_AI_STEP_REJECTED_ERROR;
                 }
+                ai_copy_bytes_fast(staging + hub->payload_staged, bounce + chunk_off, pay_len);
+                hub->running_crc32 = z8_ai_crc32_update(hub->running_crc32, bounce + chunk_off, pay_len);
+                hub->payload_staged += pay_len;
             }
         }
         return Z8_AI_STEP_IN_PROGRESS;
-    }
-
-    /* Phase 2b: Large-744 True Quiesce Wait & Atomic Quiesced Commit */
-    if (cur_ls == Z8_AI_LDR_WAIT_QUIESCE_L744) {
-        return ldr_l744_step_wait_quiesce(hub, ops);
     }
 
     /* Phase 3: True Quiesce Commit Gate */

@@ -191,7 +191,7 @@ static inline uint32_t pol_read_photo_af_area_setdb(void) {
     if (*(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_VIDEO_SW_VA != 0u) {
         return Z8_SETDB_AF_AREA_UNSET;
     }
-    uint32_t m = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_AF_AREA_MODE_VA;
+    uint32_t m = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_AF_AREA_NOW_VA;
     return z8_setdb_af_area_is_valid(m) ? m : Z8_SETDB_AF_AREA_UNSET;
 }
 static inline volatile Z8AfB1State *pol_afb1_state(const z8_subject_policy_state_t *st) {
@@ -1518,10 +1518,7 @@ static uint8_t pol_on_commit_core(z8_subject_policy_state_t *st, z8_commit_ctx_t
 #if !defined(Z8_SUBJ_POLICY_HOST_TEST) && !defined(Z8_SUBJ_POL_HOST_TEST)
     {
         z8_pol_v2_ext_t *v2_bm = pol_v2_ext(st);
-        uint32_t pv  = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_VIDEO_SW_VA;
-        uintptr_t mva = (pv != 0u) ? (uintptr_t)Z8_DRAM_VIDEO_SUBJ_DETECT_VA
-                                   : (uintptr_t)Z8_DRAM_PHOTO_SUBJ_DETECT_VA;
-        uint32_t md  = *(const volatile uint32_t *)mva & 0x0Fu;
+        uint32_t md  = z8_subject_in_effect();
         uint32_t sen = (*(const volatile uint8_t *)(uintptr_t)Z8_DRAM_SS_SUBJ_DET_ENABLE != 0u) ? 0x10u : 0u;
         uint8_t cur_bm = (uint8_t)(0x80u | sen | md);
         if ((v2_bm->bm_menu_cache & 0x80u) != 0u && v2_bm->bm_menu_cache != cur_bm) {

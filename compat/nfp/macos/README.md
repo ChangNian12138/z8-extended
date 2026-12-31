@@ -21,7 +21,7 @@ brew install llvm@21
 # formula supplies ld.lld and all llvm-* binutils while packager.py auto-detects Clang 21:
 # brew install llvm
 
-# Install Python build dependencies (keystone-engine, capstone, Pillow)
+# Install Python build dependencies (keystone-engine, capstone, Pillow, fonttools)
 pip3 install -r requirements.txt
 ```
 
@@ -55,10 +55,10 @@ bash compat/nfp/macos/build_macos_app.sh --out /tmp/z8ext-app
 
 - **Drag-and-Drop Stock Validation:** Drop or browse official Nikon Z8 C 3.11 (`Z_8_0311.bin`, 99,051,117 bytes); verified live via streaming `CryptoKit` SHA-256 (`d67413c2...`).
 - **Profile & Optional Toggles (`C 4.71`, default `04.71.p3`):**
-  - `Full` (`--profile full`) vs `Core (No 3D LUT · 60fps)` (`--profile core-no-lut`). Both include Core 2 HD Sub-NPU (Photo & Video People, default `On (Auto)`), Bird Radar pairing, VIP Face Priority (`Z8FaceVault` auto-migration, portrait registration & album fixes), C64 SHOOT-bank isolation & power-off persistence, dual LiveView HUD badges, and the full multi-line `?` Help Viewer (`Page 0x7`).
-  - `Stage 3 CJK Font Overlay` toggle (uncheck to pass `--skip-fontzh` for English-only camera menus; when enabled, covers all 91 multi-line `?` Help items across 4 languages with 0 missing CJK glyphs) + optional custom `.ttc`/`.ttf` picker (macOS system CJK fonts such as `STHeiti Medium.ttc` / `PingFang.ttc` are auto-detected).
+  - `Full` (`--profile full`) vs `Core (No 3D LUT · 60fps)` (`--profile core-no-lut`). Both include Core 2 HD Sub-NPU (Photo & Video People, default `On (Auto)`), VIP Face Priority (`Z8FaceVault` auto-migration, portrait registration & album fixes), C64 SHOOT-bank isolation & power-off persistence, dual LiveView HUD badges, and the full multi-line `?` Help Viewer (`Page 0x7`).
+  - `Stage 3 CJK Font Overlay` uses the repository’s Noto Sans SC at weight 380 when the font field is empty. Choose a custom TrueType `.ttc` or `.ttf` to override it. Uncheck the toggle to pass `--skip-fontzh`.
 - **External Upstream NFP Composition (Non-Fork):** Toggle external `NikonFirmwarePatch` integration, point to your own unmodified local clone, inspect its `resources/gui-catalog.json` live, and review the `About NFP` Setup Menu Row 0 omission notice plus the `0x40B0E000..0x40B10000` NFP Log workspace protection across the `+118.75 KiB` 9-bank layout.
-- **Built-in `FWEXT/` AI Models Checklist:** Quick reference inside the app for copying optional open-weight models (`PCNNP744.BIN`, `PCNNP74R.BIN`, `BIRD_C2.BIN`, `M1U480.BIN`, `FACE_C2.BIN`, `BODYNP.BIN`, `FACENP.BIN`, `FACEA1A.BIN`, `LAND5.BIN`) from [`YCX81/expeed7-models`](https://github.com/YCX81/expeed7-models).
+- **Built-in `FWEXT/` AI Models Checklist:** Quick reference inside the app for copying optional open-weight models (`M1U480.BIN`, `FACE_C2.BIN`, `BODYNP.BIN`, `FACENP.BIN`, `FACEA1A.BIN`, `LAND5.BIN`) from [`YCX81/expeed7-models`](https://github.com/YCX81/expeed7-models).
 - **Live Toolchain Status & Streaming Log:** Displays live readiness for Python 3, Clang 21, LLVM binutils, Python packages, and container fallbacks, plus one-click **Dry Run Plan**, **Build Firmware**, **Verify `.bin`**, **Cancel**, and **Reveal in Finder**.
 
 ---
@@ -83,7 +83,7 @@ python3 -B compat/nfp/packager.py --patch \
   --version 04.71 --tag p3 \
   --dry-run
 
-# Full build composing z8-extended + external unmodified upstream NikonFirmwarePatch
+# Full build composing z8-extended (3D LUT + Bird AF + AI AF + VIP Face) + external unmodified upstream NikonFirmwarePatch v0.5.2
 git clone https://github.com/XinmiaoZhao/NikonFirmwarePatch.git /tmp/NikonFirmwarePatch
 python3 -B compat/nfp/packager.py --patch \
   /path/to/Z_8_0311.bin /tmp/Z_8_0471.bin \

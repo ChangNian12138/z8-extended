@@ -7,7 +7,7 @@
  *
  * r6-xm6-fix structural hardening:
  *   - P0: Monotonic step breadcrumbs written to Normal-NC telem->reserved[0..17]
- *         (0x0A022F00B8) only. AIH1 +0x360 is the L744 lock.
+ *         (0x0A022F00B8) only. AIH1 +0x360 is the IPU submit gate.
  *   - V2: Streams XM6PROBE.BIN / XM6REG1.BIN strictly via <= 64 KiB cacheable heap
  *         DMA bounce buffer (hub->bounce_buf_va), NEVER direct card DMA into DSP Pool.
  *   - V3: Runs cooperatively inside z8_allinone_worker_step() (ZERO extra CPU1 task /
@@ -196,6 +196,12 @@ int z8_xm6_c2_probe_run_once_if_armed(void);
  */
 int z8_xm6_c2_get_arena_dsp_va(void **out_arena_va, uint32_t *out_arena_dsp_va);
 
+/* Right before each Slot 29 request of the stock firmware: Core 2 starts anew. */
+void z8_xm6_c2_on_core2_start(void);
+
+/* After a request that failed and has ended: the next one initialises the device again. */
+void z8_xm6_c2_begin_anew(void);
+
 int z8_xm6_c2_dispatch_neupro_registry(
     uint32_t reg_dsp_va,
     uint32_t in_dsp_va,
@@ -240,7 +246,7 @@ void z8_xm6_c2_set_host_ops(const Z8Xm6C2HostOps *ops);
 void z8_xm6_c2_host_invoke_done_cb(uint32_t code, void *req_ptr);
 #endif
 
-/* Synchronous Core 2 Slot 36 (M1U384 / M1U480 / BIRD_C2 / FACE_C2) & recovery Slot 29 submitters */
+/* Synchronous Core 2 Slot 36 (M1U384 / M1U480 / FACE_C2) & recovery Slot 29 submitters */
 int z8_xm6_c2_submit_slot36_sync(
     uint32_t  req_dsp_va,
     uint32_t  resp_dsp_va,

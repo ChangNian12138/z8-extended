@@ -631,6 +631,7 @@ uint32_t p0_hd_strict_gate(const P0HdGateInput  *in,
 #undef HD_FAIL
 }
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 /* ============================================================================
  * 4. Default-Silent Center Guide Overlay Renderer (RGBA8888)
  * ============================================================================ */
@@ -747,3 +748,4 @@ void p0_guide_render_overlay_rgba(uint8_t              *rgba,
                                 msg, 0, 251u, 214u, 36u);
     }
 }
+#endif /* !Z8_UI_LVGL */

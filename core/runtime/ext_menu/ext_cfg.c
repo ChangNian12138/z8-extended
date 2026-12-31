@@ -16,7 +16,7 @@
  *        - FXLUT0.CFG / FXLUT1.CFG     ('ZLT1', 32 B)
  *        - SLTCARD0.CFG / SLTCARD1.CFG ('SCD1', 32 B)
  *        - SCSEL0.CFG / SCSEL1.CFG     ('SCS1', 32 B)
- *        - PORTRAIT0.CFG / PORTRAIT1.CFG ('ZPT1', 32 B)
+ *        - PORT0.CFG / PORT1.CFG ('ZPT1', 32 B; 8.3 FAT32-safe, legacy PORTRAIT0/1.CFG read fallback)
  *   3. Pure-EL1 C64 Picture Control Store (SC*.REC via slotcard.c):
  *        - Loads extended C10..C64 slots into 0xA1166B080, sets SLOTS_LIMIT_WORD
  *          (0xA116D3400 = 32 or 64), invalidates cache (0x40B53400), publishes
@@ -40,6 +40,8 @@
 #include "z8_face_geom_v2.h"
 #include "z8_allinone_probe.h"
 #include "af_follow.h"
+#include "z8_bird_af.h"
+#include "z8_features.h"
 _Static_assert(Z8_POL_V2_FEAT_ALL == 255u && Z8_B1_FEAT_ALL == 31u, "update AF packing");
 #if defined(__aarch64__)
 #define ENROLL_WIRE_SECTION __attribute__((section(".enroll_ux.wire"), noinline))
@@ -90,9 +92,9 @@ static inline void wr_u32(uint8_t *p, uint32_t v) {
     p[3] = (uint8_t)(v >> 24u);
 }
 
-void ext_lp_cfg_encode_ex(uint8_t out[EXT_LP_CFG_BYTES], uint64_t gen,
+void ext_lp_cfg_encode_v2(uint8_t out[EXT_LP_CFG_BYTES], uint64_t gen,
                           uint32_t req, uint32_t mute, uint32_t pb_key_cfg,
-                          uint32_t storage_target) {
+                          uint32_t storage_target, uint32_t format) {
     memset(out, 0, EXT_LP_CFG_BYTES);
     wr_u32(out + 0u,  EXT_LP_CFG_MAGIC);
     wr_u32(out + 4u,  EXT_LP_CFG_VERSION);
@@ -104,7 +106,14 @@ void ext_lp_cfg_encode_ex(uint8_t out[EXT_LP_CFG_BYTES], uint64_t gen,
     wr_u32(out + 28u, mute ? 1u : 0u);
     wr_u32(out + 32u, pb_key_cfg <= 2u ? pb_key_cfg : 2u);
     wr_u32(out + 36u, storage_target <= 2u ? storage_target : 0u);
+    out[40u] = (uint8_t)(format < EXT_LP_FMT_COUNT ? format : EXT_LP_FMT_APPLE);
     wr_u32(out + 60u, ext_crc32_ieee(out, 60u));
+}
+
+void ext_lp_cfg_encode_ex(uint8_t out[EXT_LP_CFG_BYTES], uint64_t gen,
+                          uint32_t req, uint32_t mute, uint32_t pb_key_cfg,
+                          uint32_t storage_target) {
+    ext_lp_cfg_encode_v2(out, gen, req, mute, pb_key_cfg, storage_target, EXT_LP_FMT_APPLE);
 }
 
 void ext_lp_cfg_encode(uint8_t out[EXT_LP_CFG_BYTES], uint64_t gen,
@@ -112,9 +121,9 @@ void ext_lp_cfg_encode(uint8_t out[EXT_LP_CFG_BYTES], uint64_t gen,
     ext_lp_cfg_encode_ex(out, gen, req, mute, pb_key_cfg, 0u);
 }
 
-int ext_lp_cfg_decode_ex(const uint8_t *p, uint32_t bytes, uint64_t *gen,
+int ext_lp_cfg_decode_v2(const uint8_t *p, uint32_t bytes, uint64_t *gen,
                          uint32_t *req, uint32_t *mute, uint32_t *pb_key_cfg,
-                         uint32_t *storage_target) {
+                         uint32_t *storage_target, uint32_t *format) {
     if (!p || bytes != EXT_LP_CFG_BYTES) return 0;
     if (rd_u32(p + 0u)  != EXT_LP_CFG_MAGIC ||
         rd_u32(p + 4u)  != EXT_LP_CFG_VERSION ||
@@ -132,7 +141,14 @@ int ext_lp_cfg_decode_ex(const uint8_t *p, uint32_t bytes, uint64_t *gen,
     if (mute) *mute = m;
     if (pb_key_cfg) *pb_key_cfg = k;
     if (storage_target) *storage_target = st;
+    if (format) *format = (p[40u] < EXT_LP_FMT_COUNT) ? (uint32_t)p[40u] : EXT_LP_FMT_APPLE;
     return 1;
+}
+
+int ext_lp_cfg_decode_ex(const uint8_t *p, uint32_t bytes, uint64_t *gen,
+                         uint32_t *req, uint32_t *mute, uint32_t *pb_key_cfg,
+                         uint32_t *storage_target) {
+    return ext_lp_cfg_decode_v2(p, bytes, gen, req, mute, pb_key_cfg, storage_target, NULL);
 }
 
 int ext_lp_cfg_decode(const uint8_t *p, uint32_t bytes, uint64_t *gen,
@@ -320,7 +336,14 @@ static void fs_cfg_resolve_snapshot(Z8FilmSimConfig *out,
     }
 }
 
+static void ext_af_cfg_reset_defaults(ExtAfOptCfg *c) {
+    c->c2_hd_mode = Z8_AF_C2_AUTO;
+    c->bird_af    = 0u;
+    memset(&c->bird, 0, sizeof(c->bird));
+}
+
 #ifdef V71R7_HOST_TEST
+void ext_af_cfg_reset_defaults_host(ExtAfOptCfg *c)             { ext_af_cfg_reset_defaults(c); }
 void ext_fs_cfg_finalize_host(Z8FilmSimConfig *c, uint32_t seq) { fs_cfg_finalize(c, seq); }
 int  ext_fs_cfg_valid_host(const Z8FilmSimConfig *c)            { return fs_cfg_valid(c); }
 void ext_fs_cfg_default_host(Z8FilmSimConfig *c)                { fs_cfg_default(c); }
@@ -356,6 +379,10 @@ void ext_fs_cfg_resolve_snapshot_host(Z8FilmSimConfig *out,
 #define SLOTS_PROXY_VA     (Z8_NF_SLOTS_LIMIT_VA + 0x10u)
 #define SLOTS_SELECTORS_VA UINT64_C(0xa02983cf8)
 #define SLOTS_NATIVE_SEL   FN(0x403f96a8, uint32_t (*)(uint32_t))
+#define SLOTS_DELETE_FN    FN(0x403f9e8c, uint32_t (*)(uint32_t))
+#define SLOTS_PHOTO_SEL_FN FN(0x410a7bcc, uint32_t (*)(uint32_t))
+#define SLOTS_MOVIE_SEL_FN FN(0x410a7d84, uint32_t (*)(uint32_t))
+#define SLOTS_REPUBLISH_FN FN(0x410d951c, void (*)(void))
 #define SLOTS_NATIVE_GET   FN(0x410df224, uint32_t (*)(uint32_t))
 #define SLOTS_NATIVE_SET   FN(0x41015d6c, uint32_t (*)(uint32_t, uint32_t, void *))
 #define SLOTS_INVAL_FN     ((void (*)(void))(uintptr_t)Z8_NF_SLOTS_INVALIDATE)
@@ -381,6 +408,7 @@ typedef struct {
     uint8_t  lp_pb_key;
     uint8_t  lp_slot;
     uint8_t  lp_storage;
+    uint8_t  lp_format; /* 0 = Apple, 1 = Android, 2 = Dual (uses existing padding) */
     uint64_t lp_gen;
 
     /* FilmSim cached config + dual-slot state */
@@ -503,6 +531,7 @@ static ExtCfgCtx *cfg_ctx_get(int create) {
     ext_lut_cfg_finalize(&ctx->lut_cfg, 0u);
     sc_cfg_finalize(&ctx->sc_drv_cfg, 0u, SC_DRIVE_AUTO);
     sc_sel_finalize(&ctx->sc_sel_cfg, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
+    ctx->pt_cfg.portrait_on = 1u;
     ext_pt_cfg_finalize(&ctx->pt_cfg, 0u);
     ext_sq_cfg_default(&ctx->sq_cfg);
     ext_fp_cfg_default(&ctx->fp_cfg);
@@ -715,6 +744,22 @@ static int pair_recover(char drv) {
 static char active_drv_char(void) {
     uint32_t d = __atomic_load_n(&z8_nf_ctrl()->active_drive, __ATOMIC_ACQUIRE);
     return (d == 2u) ? 'B' : 'A';
+}
+
+/* core/include/z8_features.h: the file access of the modules. */
+uint32_t z8_file_read(const char *name, void *to, uint32_t capacity) {
+    char p[64];
+    uint32_t got = 0u;
+    make_fen_path(p, active_drv_char(), name);
+    return read_small_file(p, to, capacity, &got) ? got : 0u;
+}
+
+int z8_file_write(const char *name, const void *from, uint32_t bytes) {
+    ExtCfgCtx *ctx = cfg_ctx_get(0);
+    char p[64];
+    if (!ctx) return 0;
+    make_fen_path(p, active_drv_char(), name);
+    return write_small_file(ctx, p, from, bytes);
 }
 
 /* ============================================================================
@@ -977,6 +1022,22 @@ static void hw_set_c64_limit(uint32_t limit) {
     __asm__ volatile("dmb ish" ::: "memory");
     SLOTS_INVAL_FN();
     __atomic_store_n(&z8_nf_ctrl()->c64_limit, limit, __ATOMIC_RELEASE);
+}
+
+static void hw_set_c64_hide_c20(uint32_t on, int republish) {
+    uint32_t v = on ? 1u : 0u;
+    __atomic_store_n((volatile uint32_t *)(uintptr_t)Z8_NF_SLOTS_HIDE_C20_VA, v, __ATOMIC_RELEASE);
+    __asm__ volatile("dmb ish" ::: "memory");
+    if (v && republish) {
+        const volatile uint32_t *sel = (const volatile uint32_t *)(uintptr_t)SLOTS_SELECTORS_VA;
+        uint32_t p = sel[0], m = sel[1];
+        if (p >= 11u && p <= 30u) (void)SLOTS_PHOTO_SEL_FN(1u);
+        if (m >= 61u && m <= 80u) (void)SLOTS_MOVIE_SEL_FN(51u);
+    }
+    if (republish) {
+        SLOTS_REPUBLISH_FN();
+        SLOTS_INVAL_FN();
+    }
 }
 
 static uint8_t *hw_slot_rec(uint32_t idx) {
@@ -1306,6 +1367,7 @@ static void c64_boot_load(ExtCfgCtx *ctx, char drv) {
     uint32_t want1 = sel_matches_store ? best_sel.video_sel : ctx->sc->selection[1];
     if (c64_restore_ok(cur_photo, px0, want0, 0x1000u)) (void)hw_apply_selector(0u, want0);
     if (c64_restore_ok(cur_movie, px1, want1, 0x2000u)) (void)hw_apply_selector(1u, want1);
+    hw_set_c64_hide_c20((ctx->sc->flags & SC_FLAG_HIDE_C20) ? 1u : 0u, 1);
     hw_set_proxy(ctx->sc_legal[0], ctx->sc_legal[1]);
     ctx->sc_poll_after = ctx->sc_save_after = 0u;
     ctx->sc_pending_sel[0] = ctx->sc_last_sel[0] = sel[0];
@@ -1329,18 +1391,26 @@ static void c64_commit_dirty(ExtCfgCtx *ctx, char drv, int force_limit_commit) {
     uint32_t dirty_cnt = 0u, used = 0u;
     for (uint32_t i = 0u; i < SC_SLOTS; ++i) {
         uint32_t slot = i % 64u;
-        if (slot < 9u || slot >= lim) continue;
+        if (slot < 9u) continue;
         const uint8_t *rec = hw_slot_rec(i);
         uint32_t crc = sc_crc32(0u, rec, SC_RECORD);
-        if (rd_u32(rec) == 1u) ++used;
+        if (slot < lim && rd_u32(rec) == 1u) ++used;
         if (crc != ctx->sc_base_crc[i]) {
-            if (hw_slot_rec_valid(i, rec)) {
+            if (slot < lim && hw_slot_rec_valid(i, rec)) {
                 sc_put_record(ctx->sc, i, rec);
+                ctx->sc_base_crc[i] = crc;
+                ++dirty_cnt;
+            } else if (rd_u32(rec) == 0u && (ctx->sc->used[i] || ctx->sc->table[i] != 0u)) {
+                sc_delete_record(ctx->sc, i);
                 ctx->sc_base_crc[i] = crc;
                 ++dirty_cnt;
             }
         }
     }
+
+    uint32_t hide_c20 = __atomic_load_n((const volatile uint32_t *)(uintptr_t)Z8_NF_SLOTS_HIDE_C20_VA,
+                                        __ATOMIC_ACQUIRE) ? SC_FLAG_HIDE_C20 : 0u;
+    int flags_changed = ((ctx->sc->flags & SC_FLAG_HIDE_C20) != hide_c20);
 
     const volatile uint32_t *sel = (const volatile uint32_t *)(uintptr_t)SLOTS_SELECTORS_VA;
     uint32_t s0 = sel[0], s1 = sel[1];
@@ -1349,12 +1419,13 @@ static void c64_commit_dirty(ExtCfgCtx *ctx, char drv, int force_limit_commit) {
     if (s1 < 0x1000u) ctx->sc_legal[1] = s1;
     hw_set_proxy(ctx->sc_legal[0], ctx->sc_legal[1]);
 
-    if (dirty_cnt > 0u || force_limit_commit) {
+    if (dirty_cnt > 0u || force_limit_commit || flags_changed) {
         ctx->sc->next_selection[0] = s0;
         ctx->sc->next_selection[1] = s1;
         ctx->sc->next_proxy[0] = ctx->sc_legal[0];
         ctx->sc->next_proxy[1] = ctx->sc_legal[1];
         ctx->sc->next_limit = lim;
+        ctx->sc->next_flags = hide_c20;
         sc_begin_commit(ctx->sc);
         run_sc_machine(ctx, drv);
         if (ctx->sc->status == SC_OK) {
@@ -1364,7 +1435,7 @@ static void c64_commit_dirty(ExtCfgCtx *ctx, char drv, int force_limit_commit) {
         }
     }
 
-    if (sel_changed || dirty_cnt > 0u || force_limit_commit) {
+    if (sel_changed || dirty_cnt > 0u || force_limit_commit || flags_changed) {
         c64_save_choice(ctx, drv, s0, s1);
     }
     __atomic_store_n(&c->c64_used_slots, used, __ATOMIC_RELEASE);
@@ -1380,29 +1451,23 @@ static uint32_t af_mode(void) {
     return *(const volatile uint32_t *)address & 15u;
 }
 
+static int af_bird_on(const ExtCfgCtx *ctx) {
+    return !ctx || ctx->af_cfg.bird_af != EXT_AFOPT_BIRD_OFF;
+}
+
+/* The subject in effect is Birds and modules/bird-af leads: scene, style and stability do not apply. */
+static int af_birds(const ExtCfgCtx *ctx) {
+    return af_bird_on(ctx) && z8_bird_af_on();
+}
+
 /* Worker only. Preserve the card profile and both crop settings before a
  * linked scene can replace them. A mode transition never reloads the card. */
-static void ext_cfg_publish_c2_word(uint32_t c2_mode, uint32_t bird_mode,
-                                    int bump_epoch, int req_bird_reload) {
+static void ext_cfg_publish_c2_word(uint32_t c2_mode) {
     volatile Z8NfControlState *c = z8_nf_ctrl();
-    if (c2_mode >= Z8_AF_C2_COUNT) c2_mode = Z8_AF_C2_OFF;
-    if (bird_mode >= Z8_AF_BIRD_MDL_COUNT) bird_mode = Z8_AF_BIRD_MDL_BALANCED;
     uint32_t old = __atomic_load_n(&c->reserved[Z8_NF_RES_C2_MENU_WORD], __ATOMIC_ACQUIRE);
-    uint32_t ep = z8_nf_c2_word_epoch(old);
-    if (bump_epoch) {
-        ep = (ep + 1u) & 0xFFu;
-        if (ep == 0u) ep = 1u;
-    }
-    uint32_t keep = old & (Z8_NF_C2_BIT_REQ_OVRD | Z8_NF_C2_BIT_BIRD_RELOAD);
-    if (!req_bird_reload) {
-        keep |= old & (Z8_NF_C2_BIT_RADAR_FB | Z8_NF_C2_BIT_RADAR_LIVE);
-    } else {
-        keep |= Z8_NF_C2_BIT_BIRD_RELOAD;
-    }
-    uint32_t nw = (c2_mode & Z8_NF_C2_MODE_MASK) |
-                  ((bird_mode << Z8_NF_C2_BIRD_MDL_SHIFT) & Z8_NF_C2_BIRD_MDL_MASK) |
-                  keep |
-                  ((ep << Z8_NF_C2_EPOCH_SHIFT) & Z8_NF_C2_EPOCH_MASK);
+    uint32_t ep = (z8_nf_c2_word_epoch(old) + 1u) & 0xFFu;
+    if (ep == 0u) ep = 1u;
+    uint32_t nw = z8_af_c2_mode(c2_mode) | (old & Z8_NF_C2_BIT_REQ_OVRD) | (ep << Z8_NF_C2_EPOCH_SHIFT);
     __atomic_store_n(&c->reserved[Z8_NF_RES_C2_MENU_WORD], nw, __ATOMIC_RELEASE);
 }
 
@@ -1417,15 +1482,17 @@ static void af_load_card(ExtCfgCtx *ctx, char drv) {
 }
 
 static void af_update(ExtCfgCtx *ctx) {
+    z8_bird_af_set(af_bird_on(ctx));
+    z8_bird_af_options(&ctx->af_cfg.bird);
     uint64_t req = __atomic_load_n(&ctx->af_request, __ATOMIC_ACQUIRE);
-    if (!req || (req == ctx->af_applied && !(req & AF_LINK))) return;
+    if (!req) return;
     uint32_t mode = af_mode();
     if ((req >> 32) && ((req >> 52) & 15u) != mode) {
         if (!__atomic_compare_exchange_n(&ctx->af_request, &req, (uint32_t)req, 0,
                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
         req = (uint32_t)req;
     }
-    uint32_t v = af_resolve(req, mode);
+    uint32_t v = af_resolve(req, z8_subject_in_effect()) | (af_birds(ctx) ? AF_REST : 0u);
     if (v == ctx->af_applied) return;
     if (af_scene(v) == Z8_AF_PRESET_CUSTOM && z8_ai_ui_state()->af_cfg_override_active) {
         volatile Z8AfB1State *b = (volatile Z8AfB1State *)(uintptr_t)Z8_AF_B1_STATE_VA;
@@ -1433,7 +1500,7 @@ static void af_update(ExtCfgCtx *ctx) {
         b->head_shrink_pct = ctx->custom_head;
         ((volatile z8_subject_policy_state_t *)(uintptr_t)Z8_SUBJ_POLICY_STATE_VA)->profile = ctx->custom_profile;
     }
-    z8_allinone_apply_af_ui(v & 1u, af_scene(v), af_pol(v), af_b1(v), af_wave(v));
+    z8_allinone_apply_af_ui((v & 1u) && !(v & AF_REST), af_scene(v), af_pol(v), af_b1(v), af_wave(v));
     ctx->af_applied = v;
 }
 
@@ -1445,19 +1512,19 @@ static void load_all_configs(ExtCfgCtx *ctx, char drv) {
     /* 1. Live Photo: live-z8.0 / live-z8.1 */
     {
         uint64_t best_gen = 0u;
-        uint32_t b_req = 0u, b_mute = 0u, b_pbk = 2u, b_st = 0u, b_slot = 0u;
+        uint32_t b_req = 0u, b_mute = 0u, b_pbk = 2u, b_st = 0u, b_slot = 0u, b_fmt = 0u;
         int found = 0;
         for (uint32_t s = 0u; s < 2u; ++s) {
             char p[64];
             uint8_t buf[EXT_LP_CFG_BYTES];
             uint32_t got = 0u;
             uint64_t g = 0u;
-            uint32_t r = 0u, m = 0u, k = 0u, st = 0u;
+            uint32_t r = 0u, m = 0u, k = 0u, st = 0u, fm = 0u;
             make_fen_path(p, drv, s ? "live-z8.1" : "live-z8.0");
             if (read_small_file(p, buf, sizeof(buf), &got) &&
-                ext_lp_cfg_decode_ex(buf, got, &g, &r, &m, &k, &st) &&
+                ext_lp_cfg_decode_v2(buf, got, &g, &r, &m, &k, &st, &fm) &&
                 (!found || g > best_gen)) {
-                best_gen = g; b_req = r; b_mute = m; b_pbk = k; b_st = st; b_slot = s;
+                best_gen = g; b_req = r; b_mute = m; b_pbk = k; b_st = st; b_slot = s; b_fmt = fm;
                 found = 1;
             }
         }
@@ -1467,6 +1534,7 @@ static void load_all_configs(ExtCfgCtx *ctx, char drv) {
         ctx->lp_mute = (uint8_t)b_mute;
         ctx->lp_pb_key = (b_pbk == 1u) ? 0u : 9u;
         ctx->lp_storage = (uint8_t)(b_st == 2u ? 2u : 0u);
+        __atomic_store_n(&ctx->lp_format, (uint8_t)(b_fmt < EXT_LP_FMT_COUNT ? b_fmt : 0u), __ATOMIC_RELEASE);
         if (found) loaded_bits |= Z8_NF_SAVE_LIVEPHOTO;
 
         LivePhotoIpcSetCfg set = {
@@ -1547,21 +1615,25 @@ static void load_all_configs(ExtCfgCtx *ctx, char drv) {
         (void)v71r7_lut_ipc_service_call(V71R7_LUT_OP_SET_CFG, &set, sizeof(set), NULL, &rsz);
     }
 
-    /* 4. Portrait Video: PORTRAIT0.CFG / PORTRAIT1.CFG (defaults Off) */
+    /* 4. Portrait Video: PORT0.CFG / PORT1.CFG (8.3 FAT32-safe, legacy PORTRAIT0/1.CFG read fallback) */
     {
+        static const char *const k_pt_names[4] = {
+            "PORT0.CFG", "PORT1.CFG", "PORTRAIT0.CFG", "PORTRAIT1.CFG"
+        };
         ExtPortraitCfg best;
         memset(&best, 0, sizeof(best));
+        best.portrait_on = 1u;
         ext_pt_cfg_finalize(&best, 0u);
         uint32_t best_seq = 0u, best_slot = 0u;
         int found = 0;
-        for (uint32_t s = 0u; s < 2u; ++s) {
+        for (uint32_t i = 0u; i < 4u; ++i) {
             char p[64];
             ExtPortraitCfg tmp;
             uint32_t got = 0u;
-            make_fen_path(p, drv, s ? "PORTRAIT1.CFG" : "PORTRAIT0.CFG");
+            make_fen_path(p, drv, k_pt_names[i]);
             if (read_small_file(p, &tmp, sizeof(tmp), &got) && got == sizeof(tmp) &&
                 ext_pt_cfg_valid(&tmp) && (!found || tmp.seq > best_seq)) {
-                best = tmp; best_seq = tmp.seq; best_slot = s; found = 1;
+                best = tmp; best_seq = tmp.seq; best_slot = i & 1u; found = 1;
             }
         }
         ctx->pt_cfg = best;
@@ -1721,16 +1793,15 @@ static void load_all_configs(ExtCfgCtx *ctx, char drv) {
                              best.b1_feat_mask, best.wave2_on);
         __atomic_store_n(&ctx->af_request, v | (best.follow_subject ? AF_LINK : 0u), __ATOMIC_RELEASE);
         af_update(ctx);
-        if (best.bird_model_mode == Z8_AF_BIRD_MDL_RADAR && best.c2_hd_mode == Z8_AF_C2_OFF) {
-            best.c2_hd_mode = Z8_AF_C2_AUTO;
-            ctx->af_cfg.c2_hd_mode = Z8_AF_C2_AUTO;
-        }
-        ext_cfg_publish_c2_word(best.c2_hd_mode, best.bird_model_mode, 1, 0);
+        ext_cfg_publish_c2_word(best.c2_hd_mode);
     }
 
     __atomic_store_n(&c->boot_cfg_loaded, loaded_bits, __ATOMIC_RELEASE);
 
-    /* 5. C64 Picture Control store */
+    /* 5. Modules with a module.json */
+    z8_features_load();
+
+    /* 6. C64 Picture Control store */
     c64_boot_load(ctx, drv);
 }
 
@@ -1779,12 +1850,13 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
     if (dirty & Z8_NF_ACT_RESET_ALL) {
         ext_cfg_apply_live(0u, 0u, 9u);
         ext_cfg_apply_live_storage(0u);
+        __atomic_store_n(&ctx->lp_format, 0u, __ATOMIC_RELEASE);
         Z8FilmSimConfig fs_def;
         fs_cfg_default(&fs_def);
         ext_cfg_apply_filmsim(&fs_def);
         ext_cfg_apply_lut(1u, 1u, 1u, 1u);
         ext_cfg_clear_lut();
-        ext_cfg_apply_portrait(0u);
+        ext_cfg_apply_portrait(1u);
         ext_cfg_apply_sq_reset_all();
         ext_cfg_apply_faceprio(Z8_FP_MODE_OFF, 1u, Z8_FP_SENS_STANDARD,
                                Z8_FP_VIP_POLICY_ORDER, Z8_FP_HOTKEY_OFF);
@@ -1799,11 +1871,14 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
         ext_cfg_apply_face_trigger_mode(Z8_ENROLL_TRIG_MANUAL);
         __atomic_store_n(&ctx->af_request, af_pack(0, Z8_AF_PRESET_BIRD, Z8_POL_V2_FEAT_ALL,
                                                    Z8_B1_FEAT_ALL, 1), __ATOMIC_RELEASE);
-        ctx->af_cfg.c2_hd_mode = Z8_AF_C2_AUTO;
-        ctx->af_cfg.bird_model_mode = Z8_AF_BIRD_MDL_BALANCED;
-        ext_cfg_publish_c2_word(Z8_AF_C2_AUTO, Z8_AF_BIRD_MDL_BALANCED, 1, 1);
+        ext_af_cfg_reset_defaults(&ctx->af_cfg);
+        z8_bird_af_set(1);
+        z8_bird_af_options(&ctx->af_cfg.bird);
+        ext_cfg_publish_c2_word(Z8_AF_C2_AUTO);
         ext_cfg_apply_pref_drive(SC_DRIVE_AUTO);
         ext_cfg_apply_c64_limit(64u);
+        ext_cfg_apply_c64_hide_c20(0u);
+        z8_features_reset();
         dirty |= Z8_NF_SAVE_LIVEPHOTO | Z8_NF_SAVE_FILMSIM | Z8_NF_SAVE_LUT |
                  Z8_NF_SAVE_PORTRAIT | Z8_NF_SAVE_SQ | Z8_NF_SAVE_FACEPRIO |
                  Z8_NF_SAVE_AFOPT | Z8_NF_SAVE_SLTCARD | Z8_NF_ACT_C64_SYNC;
@@ -1814,7 +1889,8 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
         uint32_t ns = ctx->lp_slot ^ 1u;
         ctx->lp_gen++;
         uint32_t pbk = (ctx->lp_pb_key == 0u) ? 1u : 2u;
-        ext_lp_cfg_encode_ex(buf, ctx->lp_gen, ctx->lp_req, ctx->lp_mute, pbk, ctx->lp_storage);
+        uint32_t fmt = __atomic_load_n(&ctx->lp_format, __ATOMIC_ACQUIRE);
+        ext_lp_cfg_encode_v2(buf, ctx->lp_gen, ctx->lp_req, ctx->lp_mute, pbk, ctx->lp_storage, fmt);
         make_fen_path(p, drv, ns ? "live-z8.1" : "live-z8.0");
         if (write_small_file(ctx, p, buf, sizeof(buf))) {
             ctx->lp_slot = (uint8_t)ns;
@@ -1856,7 +1932,7 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
         uint32_t ns = ctx->pt_slot ^ 1u;
         ctx->pt_seq++;
         ext_pt_cfg_finalize(&ctx->pt_cfg, ctx->pt_seq);
-        make_fen_path(p, drv, ns ? "PORTRAIT1.CFG" : "PORTRAIT0.CFG");
+        make_fen_path(p, drv, ns ? "PORT1.CFG" : "PORT0.CFG");
         if (write_small_file(ctx, p, &ctx->pt_cfg, sizeof(ctx->pt_cfg))) {
             ctx->pt_slot = (uint8_t)ns;
             __atomic_fetch_add(&c->cfg_saves_ok, 1u, __ATOMIC_RELAXED);
@@ -2091,7 +2167,9 @@ static void boot_probe_step(ExtCfgCtx *ctx, uint64_t now) {
     if (file_exists_raw("A:\\SAFE.FLAG") || file_exists_raw("A:\\FWEXT\\SAFE.FLAG") ||
         file_exists_raw("B:\\SAFE.FLAG") || file_exists_raw("B:\\FWEXT\\SAFE.FLAG")) {
         hw_set_portrait(0u);
+        z8_features_off();
         hw_set_c64_limit(9u);
+        hw_set_c64_hide_c20(0u, 0);
         z8_sq_runtime_reset_dormant();
         z8_faceprio_reset_dormant();
         z8_allinone_on_safe_or_eject();
@@ -2139,6 +2217,7 @@ static void boot_probe_step(ExtCfgCtx *ctx, uint64_t now) {
         int timed_out = (now - ctx->probe_start_us >= UINT64_C(3000000));
         if (!any_phys || all_mounted || timed_out) {
             hw_set_portrait(0u);
+            z8_features_off();
             hw_set_c64_limit(9u);
             z8_sq_runtime_reset_dormant();
             z8_faceprio_reset_dormant();
@@ -2254,7 +2333,15 @@ void v71nf_ext_cfg_worker_step(void) {
      * True Quiesce ROM 0x42310000 rollback always completes cleanly! */
     z8_allinone_worker_step();
 
+    z8_bird_af_tick();
     if (z8_nf_is_safe_bypass()) return;
+
+    uint32_t saved = z8_features_save();
+    if (saved) {
+        __atomic_fetch_add(&z8_nf_ctrl()->cfg_saves_ok, saved & 0xffffu, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&z8_nf_ctrl()->cfg_saves_err, saved >> 16, __ATOMIC_RELAXED);
+    }
+    z8_features_event(Z8_EVENT_TICK);
 
     af_update(ctx);
 
@@ -2301,6 +2388,8 @@ void ext_cfg_snapshot(ExtSnapshot *out) {
     out->active_drive   = __atomic_load_n(&c->active_drive, __ATOMIC_ACQUIRE);
     out->pref_drive     = __atomic_load_n(&c->preferred_drive, __ATOMIC_ACQUIRE);
     out->c64_limit      = __atomic_load_n(&c->c64_limit, __ATOMIC_ACQUIRE);
+    out->c64_hide_c20   = __atomic_load_n((const volatile uint32_t *)(uintptr_t)Z8_NF_SLOTS_HIDE_C20_VA,
+                                          __ATOMIC_ACQUIRE) ? 1u : 0u;
     out->c64_used_slots = __atomic_load_n(&c->c64_used_slots, __ATOMIC_ACQUIRE);
     out->c64_head_gen   = __atomic_load_n(&c->c64_head_gen, __ATOMIC_ACQUIRE);
     out->c64_commits    = __atomic_load_n(&c->c64_commits, __ATOMIC_ACQUIRE);
@@ -2328,6 +2417,7 @@ void ext_cfg_snapshot(ExtSnapshot *out) {
     } else {
         out->live_pb_key = 9u;
     }
+    out->live_format = (uint8_t)ext_cfg_get_live_format();
 
     uint32_t ssz = sizeof(out->fs_status);
     (void)filmsim_runtime_service_call(Z8_FS_OP_STATUS, NULL, 0u, &out->fs_status, &ssz);
@@ -2427,6 +2517,9 @@ void ext_cfg_snapshot(ExtSnapshot *out) {
     }
 
     ExtCfgCtx *af = cfg_ctx_get(0);
+    out->af_bird_on = af_bird_on(af);
+    out->af_birds = af_birds(af);
+    ext_cfg_bird_get(&out->af_bird);
     uint64_t request = af ? __atomic_load_n(&af->af_request, __ATOMIC_ACQUIRE) : 0;
     if (request) {
         uint32_t v = af_resolve(request, af_mode());
@@ -2446,18 +2539,11 @@ void ext_cfg_snapshot(ExtSnapshot *out) {
     const volatile Z8AfB1State *b1 = (const volatile Z8AfB1State *)(uintptr_t)Z8_AF_B1_STATE_VA;
     if (b1->magic == Z8_AF_B1_MAGIC) {
         out->af_b1_hits = b1->part_tighten_hits + b1->depth_shrink_hits + b1->bias_cancel_hits + b1->coast_refresh_hits;
-        out->af_w2_hits = b1->wave2_eye_hits + b1->wave2_twig_vetoes;
+        out->af_w2_hits = b1->wave2_eye_hits;
     }
 
     uint32_t c2w = __atomic_load_n(&c->reserved[Z8_NF_RES_C2_MENU_WORD], __ATOMIC_ACQUIRE);
-    out->af_c2_hd_mode          = z8_nf_c2_word_mode(c2w);
-    out->af_bird_model_mode     = z8_nf_c2_word_bird_mdl(c2w);
-    out->af_bird_radar_fallback = (c2w & Z8_NF_C2_BIT_RADAR_FB) ? 1u : 0u;
-    out->af_bird_radar_loaded   = (c2w & Z8_NF_C2_BIT_RADAR_LIVE) ? 1u : 0u;
-    if (af) {
-        if (out->af_c2_hd_mode >= Z8_AF_C2_COUNT) out->af_c2_hd_mode = af->af_cfg.c2_hd_mode;
-        if (out->af_bird_model_mode >= Z8_AF_BIRD_MDL_COUNT) out->af_bird_model_mode = af->af_cfg.bird_model_mode;
-    }
+    out->af_c2_hd_mode = z8_af_c2_mode(z8_nf_c2_word_mode(c2w));
     {
         uint32_t c2_cnt = 0u;
         const volatile uint32_t *bhaf = (const volatile uint32_t *)(uintptr_t)UINT64_C(0x0A11720000);
@@ -2510,6 +2596,19 @@ void ext_cfg_apply_live_storage(uint8_t storage_target) {
     (void)live_ipc_service_call(LP_OP_SET_CFG, &set, sizeof(set), NULL, &rsz);
     ExtCfgCtx *ctx = cfg_ctx_get(0);
     if (ctx) ctx->lp_storage = norm;
+    ext_cfg_request_action(Z8_NF_SAVE_LIVEPHOTO);
+}
+
+uint32_t ext_cfg_get_live_format(void) {
+    ExtCfgCtx *ctx = cfg_ctx_get(0);
+    uint32_t f = ctx ? (uint32_t)__atomic_load_n(&ctx->lp_format, __ATOMIC_ACQUIRE) : 0u;
+    return (f < EXT_LP_FMT_COUNT) ? f : 0u;
+}
+
+void ext_cfg_apply_live_format(uint8_t format) {
+    ExtCfgCtx *ctx = cfg_ctx_get(0);
+    if (!ctx || format >= EXT_LP_FMT_COUNT) return;
+    __atomic_store_n(&ctx->lp_format, format, __ATOMIC_RELEASE);
     ext_cfg_request_action(Z8_NF_SAVE_LIVEPHOTO);
 }
 
@@ -2737,24 +2836,11 @@ void ext_cfg_apply_af_opt(uint32_t master_on, uint32_t preset, uint32_t pol_feat
     if ((uint32_t)next != (uint32_t)old) ext_cfg_request_action(Z8_NF_SAVE_AFOPT);
 }
 
-void ext_cfg_apply_af_c2(uint32_t c2_hd_mode, uint32_t bird_model_mode) {
+void ext_cfg_apply_af_c2(uint32_t c2_hd_mode) {
     ExtCfgCtx *ctx = cfg_ctx_get(0);
     if (!ctx) return;
-    if (c2_hd_mode >= Z8_AF_C2_COUNT) c2_hd_mode = Z8_AF_C2_AUTO;
-    if (bird_model_mode >= Z8_AF_BIRD_MDL_COUNT) bird_model_mode = Z8_AF_BIRD_MDL_BALANCED;
-    if (bird_model_mode == Z8_AF_BIRD_MDL_RADAR && c2_hd_mode == Z8_AF_C2_OFF) {
-        if (ctx->af_cfg.bird_model_mode == Z8_AF_BIRD_MDL_RADAR) {
-            /* User explicitly turned Core 2 HD Off -> step Bird Main Model safely back to Balanced */
-            bird_model_mode = Z8_AF_BIRD_MDL_BALANCED;
-        } else {
-            /* User turned Bird Radar On while Core 2 HD was Off -> auto-enable On (Auto) */
-            c2_hd_mode = Z8_AF_C2_AUTO;
-        }
-    }
-    int bird_changed = (ctx->af_cfg.bird_model_mode != (uint8_t)bird_model_mode) ? 1 : 0;
-    ctx->af_cfg.c2_hd_mode      = (uint8_t)c2_hd_mode;
-    ctx->af_cfg.bird_model_mode = (uint8_t)bird_model_mode;
-    ext_cfg_publish_c2_word(c2_hd_mode, bird_model_mode, 1, bird_changed);
+    ctx->af_cfg.c2_hd_mode = (uint8_t)z8_af_c2_mode(c2_hd_mode);
+    ext_cfg_publish_c2_word(c2_hd_mode);
     ext_cfg_request_action(Z8_NF_SAVE_AFOPT);
 }
 
@@ -2767,10 +2853,79 @@ void ext_cfg_follow_subject(uint32_t on) {
     ext_cfg_request_action(Z8_NF_SAVE_AFOPT);
 }
 
+void ext_cfg_bird_af(uint32_t on) {
+    ExtCfgCtx *ctx = cfg_ctx_get(0);
+    if (!ctx) return;
+    ctx->af_cfg.bird_af = on ? 0u : EXT_AFOPT_BIRD_OFF;
+    z8_bird_af_set(on != 0u);
+    ext_cfg_request_action(Z8_NF_SAVE_AFOPT);
+}
+
+void ext_cfg_bird_get(struct z8_bird_options *o) {
+    const ExtCfgCtx *ctx = cfg_ctx_get(0);
+    if (ctx) *o = ctx->af_cfg.bird;
+    else *o = (struct z8_bird_options){0};
+}
+
+void ext_cfg_bird_options(const struct z8_bird_options *o) {
+    ExtCfgCtx *ctx = cfg_ctx_get(0);
+    if (!ctx) return;
+    ctx->af_cfg.bird = *o;
+    z8_bird_af_options(o);
+    ext_cfg_request_action(Z8_NF_SAVE_AFOPT);
+}
+
 void ext_cfg_apply_c64_limit(uint32_t limit) {
     if (limit != 9u && limit != 32u && limit != 64u) limit = 64u;
     hw_set_c64_limit(limit);
     ext_cfg_request_action(Z8_NF_ACT_C64_SYNC);
+}
+
+void ext_cfg_apply_c64_hide_c20(uint32_t on) {
+    hw_set_c64_hide_c20(on ? 1u : 0u, 1);
+    ext_cfg_request_action(Z8_NF_ACT_C64_SYNC);
+}
+
+uint32_t ext_cfg_list_c64_slots(ExtC64SlotSummary *out, uint32_t cap) {
+    uint32_t lim = __atomic_load_n(&z8_nf_ctrl()->c64_limit, __ATOMIC_ACQUIRE);
+    if (lim < 9u || lim > 64u) lim = 64u;
+    uint32_t found = 0u;
+    for (uint32_t bank = 0u; bank < 2u; ++bank) {
+        for (uint32_t slot = 9u; slot < lim; ++slot) {
+            uint32_t idx = bank * 64u + slot;
+            const uint8_t *rec = hw_slot_rec(idx);
+            if (!hw_slot_rec_valid(idx, rec)) continue;
+            if (out && found < cap) {
+                ExtC64SlotSummary *e = &out[found];
+                e->idx = (uint8_t)idx;
+                e->bank = (uint8_t)bank;
+                e->slot_num = (uint8_t)(slot + 1u);
+                uint32_t ptype = (uint32_t)rec[0x120] | ((uint32_t)rec[0x121] << 8u);
+                e->is_fc = (ptype == 0x20u) ? 1u : 0u;
+                uint32_t n = 0u;
+                for (; n < 20u; ++n) {
+                    uint8_t ch = rec[0x10u + n];
+                    if (ch == 0u) break;
+                    e->name[n] = (ch >= 0x20u && ch <= 0x7eu) ? (char)ch : ' ';
+                }
+                while (n > 0u && e->name[n - 1u] == ' ') --n;
+                e->name[n] = '\0';
+            }
+            ++found;
+        }
+    }
+    return found;
+}
+
+int ext_cfg_delete_c64_slot(uint32_t idx) {
+    if (idx >= SC_SLOTS || (idx % 64u) < 9u) return 0;
+    uint32_t sel = sc_selector_of(idx);
+    uint32_t ok = SLOTS_DELETE_FN(sel);
+    if (!ok) return 0;
+    uint32_t used = ext_cfg_list_c64_slots(NULL, 0u);
+    __atomic_store_n(&z8_nf_ctrl()->c64_used_slots, used, __ATOMIC_RELEASE);
+    ext_cfg_request_action(Z8_NF_ACT_C64_SYNC);
+    return 1;
 }
 
 void ext_cfg_apply_pref_drive(uint32_t pref_drive) {

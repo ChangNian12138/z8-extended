@@ -30,7 +30,9 @@
  *   21.  0x405352FC (e103162a: mov w1, w22)               -> fp_f2_focus_text_entry  (Photo f2 Page 0x1D1 focus label)
  *   22.  0x40CF9A04 (88020039: strb w8, [x20])            -> sq_pb_group_fix_entry   (Playback reorder group fix)
  *   23.  0x4048B2BC (ffc300d1: sub sp, sp, #0x30)         -> sq_imenu_activate_entry (Video i-menu touch/OK S&Q switch)
- *   24.  0x402F3EB8 (0a791f53: lsl w10, w8, #1)           -> sq_pb_ring_entry       (AVC playback bitstream allocation)
+ *   24.  0x402F3EB8 (0a791f53: lsl w10, w8, #1)           -> sq_pb_ring_entry       (AVC/HEVC playback bitstream allocation)
+ *   25.  0x4048BCE0 (e90340b9: ldr w9, [sp])              -> sq_imenu_release_entry  (Video i-menu tile tap, finger released)
+ *   26.  0x40CFA3D8 (1f1c0071: cmp w0, #0x7)              -> sq_pb_prores_1080p_entry (ProRes 422 1080p 24/25/30p open)
  */
     .section .text.sq_hooks, "ax", %progbits
     .align 2
@@ -530,3 +532,49 @@ sq_pb_ring_entry:
 .Lsq_ring_done:
     b   sq_pb_ring_resume
     .size sq_pb_ring_entry, . - sq_pb_ring_entry
+
+/* ============================================================================
+ * Hook 25: 0x4048BCE0 (ldr w9, [sp]) — i-Menu Touch Release on the Pressed Widget
+ *   [sp] = widget type (0 = tile), [sp, #4] = u16 tile index. Runs before the stock code
+ *   selects by type. x8 stays live for one of the cases (0x4048BD80), so all caller
+ *   registers are kept. If the tile is bound to S&Q, continue where the stock code goes
+ *   after a handled touch (0x4048BE00 sets x9 and w0 again).
+ * ============================================================================ */
+    .global sq_imenu_release_entry
+    .type   sq_imenu_release_entry, %function
+sq_imenu_release_entry:
+    SQ_SAVE_CALLER
+    ldr w0, [sp, #176]
+    ldrh w1, [sp, #180]
+    bl  sq_imenu_on_release
+    cmp w0, #0
+    SQ_RESTORE_CALLER
+    b.ne .Lsq_imenu_release_handled
+    ldr w9, [sp]
+    b   sq_imenu_release_resume
+.Lsq_imenu_release_handled:
+    b   sq_imenu_release_done
+    .size sq_imenu_release_entry, . - sq_imenu_release_entry
+
+/* ============================================================================
+ * Hook 26: 0x40CFA3D8 (cmp w0, #0x7) — ProRes 422 1080p 24/25/30p Playback Open
+ *   Entered from 0x40CFA3D4 (mov w8, #5) with w0 = fps_id (0..6 from 0x40D02BEC)
+ *   and x19 = pr_open_param (0xA0319DCF0). Only callee-saved x19/x21/x25 are live
+ *   across the switch; caller-saved registers are dead at both 0x40CFA454 and
+ *   0x40CFA7B4. Maps fps_id via sq_pb_prores_1080p_fps() (allowing 24/25/30p
+ *   unless SAFE.FLAG is set), stores [x19] = 5 and [x19, #4] = hw_fps, and
+ *   resumes at 0x40CFA454 (or 0x40CFA7B4 on negative return).
+ * ============================================================================ */
+    .global sq_pb_prores_1080p_entry
+    .type   sq_pb_prores_1080p_entry, %function
+sq_pb_prores_1080p_entry:
+    str w8, [x19]
+    stp x29, x30, [sp, #-16]!
+    bl  sq_pb_prores_1080p_fps
+    ldp x29, x30, [sp], #16
+    tbnz w0, #31, .Lsq_pr1080_reject
+    str w0, [x19, #4]
+    b   sq_pb_prores_1080p_ok
+.Lsq_pr1080_reject:
+    b   sq_pb_prores_1080p_reject
+    .size sq_pb_prores_1080p_entry, . - sq_pb_prores_1080p_entry

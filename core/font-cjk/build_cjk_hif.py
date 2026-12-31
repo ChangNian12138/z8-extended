@@ -31,8 +31,8 @@ BASE = 0x40160000
 FONT_PTR_TABLE = 0x42DEC310
 FONT_SIZE_TABLE = 0x42DEC3D0
 
-MAX_BLOB_1 = 0x40951000 - 0x408C6000  # 569,344 B (556 KiB)
-MAX_BLOB_2 = 0x40C00000 - 0x40B8A000  # 483,328 B (472 KiB)
+MAX_BLOB_1 = 0x4093E000 - 0x408C6000  # 491,520 B (480 KiB; 0x40948000..0x4094B000 holds spaf_core)
+MAX_BLOB_2 = 0x40BFB000 - 0x40B8A000  # 462,848 B (452 KiB; 0x40BFB000..0x40C00000 reserved for reserve_font_b)
 
 # Glyph record flags (matching Nikon stock CJK fonts)
 HAS_OUTLINE = 0x0002
@@ -43,8 +43,8 @@ DESCENT = 288
 
 # Curated mandatory CJK punctuation & symbols
 CJK_PUNCTUATION = (
-    "—–·《》【】「」『』‘’“”：；！？，。、（）、…～"
-    "％℃±×÷°′″※§→←↑↓●○◆◇■□▲△★☆"
+    "—–·《》【】「」『』‘’“”：；！？，。、（）、…～〜＆"
+    "％℃±×÷°′″※§→←↑↓●○◆◇■□▲△▶◀★☆"
 )
 
 # Curated Traditional Chinese UI & Photography/FilmSim/Camera Level-2 Han
@@ -59,6 +59,9 @@ EXTRA_PRIORITY_HAN = (
     "飽和對比清晰流暢穩定專業個性層級範圍輕重細粗密疏淺深懷舊華麗極致"
     "膠卷膠片正片負片沖掃紀實風景建築街頭劇場螢幕電影復古黑白單色鮮豔"
     "標準純淨濃淡暖冷褪色反差高光陰影階調"
+    # Additional TC & JA menu/help glyphs for 0-missing 4-language coverage
+    "亂佔側冊協幹廠徵心慣捨掛搶擾攜替樹檻欄瀏爾禮積納緊繪習脫膩葉覺診誌講議賽邏野頂顧鬆黏"
+    "具学挙揃柔柵査歩留真粗結論跳配隠雑久匹局干截跟混"
     # Photography / Film Simulation / Camera Brands / Color Terms (including GB2312 L2)
     "徕禄铬晕褪琥珀绯黛釉朦胧霓翡翠玛瑙珊瑚琉璃橄榄柠檬薰檀"
     "绮绚璀璨熠炫曜曦晖岚岑峻峦汐澄澈澜漪漾瀚淼沐沛沁淳熙炽煜焰煦煊"
@@ -762,6 +765,7 @@ def compact(blob):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--text', type=Path, help='JSON file with the characters that the menus show in sc, tc and ja. They come first')
     ap.add_argument('--stock-main', type=Path, required=True)
     ap.add_argument('--ttf', type=Path, required=True)
     ap.add_argument('--out-dir', type=Path, required=True)
@@ -774,10 +778,12 @@ def main():
     stock = args.stock_main.read_bytes()
     blob2 = extract_stock_font(stock, 2)   # zh-CN
     blob0 = extract_stock_font(stock, 0)   # zh-TW
+    blob13 = extract_stock_font(stock, 13) # JA
     blob18 = extract_stock_font(stock, 18) # full ASCII + symbols
 
     cmap2, gaddr2 = parse_stock_hif_cmap_and_glyphs(blob2)
     cmap0, _ = parse_stock_hif_cmap_and_glyphs(blob0)
+    cmap13, _ = parse_stock_hif_cmap_and_glyphs(blob13)
     cmap18, _ = parse_stock_hif_cmap_and_glyphs(blob18)
 
     # Copy stock Font[2] glyph[0] (.notdef) verbatim
@@ -816,13 +822,26 @@ def main():
 
     stock2_cps = set(cmap2.keys())
     stock0_cps = set(cmap0.keys())
+    stock13_cps = set(cmap13.keys())
     stock18_cps = set(cmap18.keys())
 
     # Build ordered priority queue of codepoints to pack into CJK_EXT_1 (<=556 KiB) and CJK_EXT_2 (<=472 KiB)
-    # Tier 1: CJK punctuation not in Font[2] and not in Font[18]
-    tier1 = [ord(c) for c in CJK_PUNCTUATION if ord(c) not in stock2_cps and ord(c) not in stock18_cps]
-    # Tier 2: Curated mandatory Traditional UI + FilmSim/Camera Han (not in Font[2], OR in Font[2] only if needed for Font[0])
-    tier2 = [ord(c) for c in EXTRA_PRIORITY_HAN if ord(c) not in stock2_cps or ord(c) not in stock0_cps]
+    # Tier 0: Characters of our own texts that the stock font of a language lacks
+    shown = json.loads(args.text.read_text(encoding='utf-8')) if args.text else {}
+    tier0 = sorted({ord(c) for name, cps in (('en', stock2_cps), ('sc', stock2_cps), ('tc', stock0_cps), ('ja', stock13_cps))
+                    for c in shown.get(name, '') if ord(c) not in cps and ord(c) not in stock18_cps})
+    # Tier 1: CJK punctuation missing from any of Font[2]/Font[0]/Font[13] + Font[18]
+    tier1 = [
+        ord(c) for c in CJK_PUNCTUATION
+        if ord(c) not in stock18_cps and (
+            ord(c) not in stock2_cps or ord(c) not in stock0_cps or ord(c) not in stock13_cps
+        )
+    ]
+    # Tier 2: Curated mandatory TC/JA/UI + FilmSim/Camera Han missing from Font[2], Font[0], or Font[13]
+    tier2 = [
+        ord(c) for c in EXTRA_PRIORITY_HAN
+        if ord(c) not in stock2_cps or ord(c) not in stock0_cps or ord(c) not in stock13_cps
+    ]
     # Tier 3: ALL remaining GB2312 Level-1 Han not in Font[2] (100% GB2312 L1 coverage!)
     tier3 = [ord(c) for c in gb1 if ord(c) not in stock2_cps]
     # Tier 4: Simplified Han present in Font[2] but missing from Font[0] (cross-language JA/TC/KO completeness for GB2312 L1!)
@@ -835,7 +854,7 @@ def main():
     ordered_cps = []
     seen = set()
     tier_counts = {}
-    for tname, tlist in [('punct', tier1), ('priority_ui_photo', tier2), ('gb2312_l1', tier3),
+    for tname, tlist in [('own_text', tier0), ('punct', tier1), ('priority_ui_photo', tier2), ('gb2312_l1', tier3),
                          ('cross_lang_l1', tier4), ('big5_trad', tier5), ('gb2312_l2', tier6)]:
         added = 0
         for cp in tlist:
@@ -882,7 +901,7 @@ def main():
     # Preserve the original glyph selection, including all optional characters.
     blob_ext1, runs1, ranges1 = compact(blob_ext1)
     blob_ext2, runs2, ranges2 = compact(blob_ext2)
-    limit1, limit2 = 0x4094B000 - 0x408C6000, 0x40BFB000 - 0x40B8A000
+    limit1, limit2 = 0x4093E000 - 0x408C6000, 0x40BFB000 - 0x40B8A000
     assert len(blob_ext1) <= limit1 and len(blob_ext2) <= limit2
     # Verify zero overlap between CJK_EXT_1 and CJK_EXT_2
     assert not (set(chosen1.keys()) & set(chosen2.keys()))

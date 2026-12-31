@@ -144,6 +144,12 @@ const struct V71r7StillTable *v71r7_lut_still_acquire(uint32_t generation)
     return 0;
 }
 void v71r7_lut_still_release(const struct V71r7StillTable *table) { (void)table; }
+void v71r7_lut_still_prepare(const struct V71r7StillTable *table,
+                             const uint8_t *sc, uint32_t width,
+                             uint32_t height, uint32_t stride)
+{
+    (void)table; (void)sc; (void)width; (void)height; (void)stride;
+}
 int v71r7_lut_review_nv16(uint32_t gen, uint8_t *y, uint8_t *uv,
                           uint32_t width, uint32_t height, uint32_t pitch)
 {

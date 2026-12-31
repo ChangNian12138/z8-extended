@@ -7,8 +7,9 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from core.pipeline.builder import check_paths_for_plan
+from core.pipeline.builder import BASE, _verify_bird_hooks, check_paths_for_plan
 from core.pipeline.registry import REPO_ROOT, audit_bank_overlaps, build_plan, collect_banks, load_registry
 
 
@@ -17,6 +18,7 @@ class ModuleRegistryTests(unittest.TestCase):
         reg = load_registry()
         self.assertIn('full', reg['profiles'])
         self.assertIn('core-no-lut', reg['profiles'])
+        self.assertIn('bird-only', reg['profiles'])
 
         for prof in reg['profiles']:
             for with_nfp in (False, True):
@@ -61,17 +63,27 @@ class ModuleRegistryTests(unittest.TestCase):
             'reserve_slot_a', 'reserve_slot_b', 'reserve_slot_c', 'reserve_slot_d',
         ):
             self.assertIn(req_bank, names)
-        # Guard NFP Log workspace (0x40B0E000..0x40B10000) has zero overlapping banks.
+        # Guard NFP v0.5.2 upstream reserved code/data/RAM regions have zero overlapping banks.
+        nfp_upstream_guards = (
+            ('NFP ap_state',            0x4097F000, 0x40980000),
+            ('NFP pixelshift',          0x40990000, 0x409B0000),
+            ('NFP Log workspace',       0x40B0E000, 0x40B10000),
+            ('NFP Log icon table',      0x40B20000, 0x40B45000),
+        )
         for s in spans:
-            self.assertFalse(
-                s.lo < 0x40B10000 and s.hi > 0x40B0E000,
-                f'Bank {s.owner}/{s.name} ({s.lo:#x}..{s.hi:#x}) overlaps NFP Log workspace',
-            )
-        # Guard relocated auto_hd_aux (0x401E1000..0x401E2000) and shrunk ext_menu/cjk ceilings.
+            for gname, glo, ghi in nfp_upstream_guards:
+                self.assertFalse(
+                    s.lo < ghi and s.hi > glo,
+                    f'Bank {s.owner}/{s.name} ({s.lo:#x}..{s.hi:#x}) overlaps {gname} ({glo:#x}..{ghi:#x})',
+                )
+        # bird-af has no bank: its code lies in the feature zone and its workspaces on the heap.
+        self.assertNotIn('bird_af', names)
+        self.assertNotIn('bird_memory', names)
+        self.assertNotIn('bird_pictures', names)
         by_name = {s.name: s for s in spans}
         self.assertEqual((by_name['ext_menu'].lo, by_name['ext_menu'].hi), (0x401B0000, 0x401E1000))
         self.assertEqual((by_name['auto_hd_aux'].lo, by_name['auto_hd_aux'].hi), (0x401E1000, 0x401E2000))
-        self.assertEqual((by_name['cjk_ext_1'].lo, by_name['cjk_ext_1'].hi), (0x408C6000, 0x4094B000))
+        self.assertEqual((by_name['cjk_ext_1'].lo, by_name['cjk_ext_1'].hi), (0x408C6000, 0x4093E000))
         self.assertEqual((by_name['cjk_ext_2'].lo, by_name['cjk_ext_2'].hi), (0x40B8A000, 0x40BFB000))
 
     def test_ai_af_and_face_priority_registered(self):
@@ -93,11 +105,56 @@ class ModuleRegistryTests(unittest.TestCase):
         self.assertEqual(check_paths_for_plan(p_full), [])
         self.assertEqual(check_paths_for_plan(p_nolut), [])
 
+    def test_bird_af_optional_default_on_and_nfp_clean(self):
+        for profile in ('full', 'core-no-lut', 'bird-only'):
+            on, off = build_plan(profile=profile), build_plan(profile=profile, disable=['bird-af'])
+            self.assertTrue(on['bird_af_enabled'])
+            self.assertFalse(off['bird_af_enabled'])
+            for plan in (on, off):
+                self.assertFalse([b for b in plan['banks'] if b['owner'] == 'module:bird-af'])
+            self.assertEqual(check_paths_for_plan(on), [])
+            self.assertEqual(check_paths_for_plan(off), [])
+
+        # Verify builder.py does not reintroduce static z8_bird_memory/z8_bird_pictures ROM symbols
+        # and preserves -mstrict-align for all bird-af compilation units.
+        builder_src = (REPO_ROOT / 'core/pipeline/builder.py').read_text(encoding='utf-8')
+        self.assertNotIn('z8_bird_memory', builder_src)
+        self.assertNotIn('z8_bird_pictures', builder_src)
+        self.assertNotIn("'-mstrict-align')", builder_src)
+        # The flags of a unit follow the shared ones, which outline: the last of two that contradict each other wins.
+        self.assertIn("[*bird_common, '-O2', ", builder_src)
+        self.assertIn("'-fno-unroll-loops', '-mno-outline']", builder_src)
+        # The hooks and the packet run where the firmware saves no FP registers.
+        self.assertIn("[*bird_common, '-Oz', '-mgeneral-regs-only']", builder_src)
+
+    @patch('core.pipeline.builder.BIRD_AF_HOOKS', ((BASE + 16, '88f8ff97', 'z8_bird_lens', True),))
+    def test_bird_hooks_survive_later_overlays(self):
+        linked = bytes(range(20))
+        final = bytearray(linked)
+        final[8:12] = b'SPAF'
+        _verify_bird_hooks(linked, bytes(final))
+        final[16] ^= 1
+        with self.assertRaisesRegex(ValueError, 'z8_bird_lens'):
+            _verify_bird_hooks(linked, bytes(final))
+
+    def test_bird_only_profile_resolution(self):
+        plan = build_plan(profile='bird-only')
+        plan_nfp = build_plan(profile='bird-only', with_nfp=True)
+        self.assertTrue(plan['bird_af_enabled'])
+        self.assertFalse(plan['lut_3d_enabled'])
+        self.assertTrue(plan_nfp['bird_af_enabled'])
+        self.assertIn('bird-af', plan['enabled_modules'])
+        self.assertIn('lut-3d', plan['disabled_modules'])
+        self.assertEqual(check_paths_for_plan(plan), [])
+        self.assertEqual(check_paths_for_plan(plan_nfp), [])
+
     def test_cli_plan_and_check_paths(self):
         for extra in (
             ['--profile', 'full'],
             ['--profile', 'core-no-lut'],
+            ['--profile', 'bird-only'],
             ['--profile', 'full', '--disable', 'lut-3d'],
+            ['--profile', 'full', '--disable', 'bird-af'],
         ):
             res = subprocess.run(
                 [sys.executable, '-B', str(REPO_ROOT / 'build.py'), '--check-paths', *extra],

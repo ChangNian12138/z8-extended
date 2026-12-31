@@ -1,6 +1,8 @@
 # z8-extended — Nikon Z8 模块化纯 EL1 固件扩展套件（`C 4.71`）
 
-[English](README.md) | **简体中文** · [完整功能与菜单手册](docs/features-and-usage.zh-CN.md) · [AI 一句话打包提示词](docs/ai-build-prompt.zh-CN.md) · [架构与 ROM Bank 地图](docs/architecture.md) · [外部 NFP `v0.5.2` 兼容说明](compat/nfp/README.md) · [macOS 图形打包器](compat/nfp/macos/README.zh-CN.md)
+[English](README.md) | **简体中文** · [完整功能与菜单手册](docs/features-and-usage.zh-CN.md) · [AI 一句话打包提示词](docs/ai-build-prompt.zh-CN.md) · [架构与 ROM Bank 地图](docs/architecture.md) · [外部 NFP `v0.5.2` 兼容说明](compat/nfp/README.md) · [macOS 图形打包器](compat/nfp/macos/README.zh-CN.md) · [贡献指南](CONTRIBUTING.zh-CN.md)
+
+[UI 开发与联调](docs/ui-integration.zh-CN.md) · [SDK、插件及离线预览](https://github.com/YCX81/z8-ui)
 
 `z8-extended` 是面向 **Nikon Z8** 的独立、模块化 **纯 EL1** 固件扩展套件（**`C 4.71` / `04.71.p3`**），严格基于用户自备的尼康官方 `C 3.11`（`Z_8_0311.bin`）固件从源码编译生成。
 
@@ -22,12 +24,15 @@
 
 - **独立内置纯 EL1 运行时与 0 字节安全旁路**：全部扩展原生编译进固件，无需任何外部加载器或插件文件。在存储卡根目录新建空文件夹 **`FWEXT/`**（或在机内 `设定 → Z8 扩展设置` 一键创建）即可启用全部扩展；同时移除 `FWEXT/` 和旧目录 `FENESTRA/`，或在卡根或任一目录放入空文件 `SAFE.FLAG` 即进入 **0 字节安全旁路**（100% 原厂行为）。
 - **深度原生菜单与按键融合**：
-  - **设定菜单第 0 行**：`Z8 扩展设置`（`Page 0x5D5`，10 行统一总控菜单），内置完整多行可滚动 **`?` 帮助查看页（`Page 0x7`）**，覆盖四语（`EN / zh-CN / zh-TW / JA`）共 91 项条目且 Stage 3 中文字形零缺失
+  - **设定菜单第 0 行**：`Z8 扩展设置`（`Page 0x5D5`，11 行统一总控菜单），内置完整多行可滚动 **`?` 帮助查看页（`Page 0x7`）**，覆盖四语（`EN / zh-CN / zh-TW / JA`）共 98 项条目且 Stage 3 中文字形零缺失
   - **照片 `f2` 自定义控制**：`注册人脸优先`（`Page 0x1D1` / `0x221` 第 119 行，支持 A–D 拍摄库 × 16 颗按键 — 短按一键开/关，长按 `600 ms` 直达全屏 2×4 头像网格）
   - **视频拍摄菜单第 45 行**：`慢动作与快动作 (S&Q)`（`Page 0x551`，13 档速率），同步接入 **`g2` 自定义控制第 94 行**与 **`g1` 视频 `i` 菜单第 39 行**
   - **照片拍摄菜单第 47 行** *（可选 `lut-3d`）*：`选择 LUT`（`Page 0x5D6`）
 - **公开版零 USB Hook 规范**：全部实验室 HIL、USB Bulk 写接口（`0x95E4` / `0x95E5`）、USB PTP 诊断（`0x95E0..0x95E3`）、`AFY1` 帧遥测、Core 2 计时与 `usb_unblock` 钩子已彻底移除。所有构建均安装 **0 个 USB PTP ROM Hook**。
 - **非 Fork 外部 `NikonFirmwarePatch v0.5.2` 兼容（`compat/nfp/`）**：本仓库不 Fork、不内置任何上游 `NikonFirmwarePatch` 源码或成品。传入 `--with-nfp /path/to/NikonFirmwarePatch` 即可动态重定位外部未修改原版 [`XinmiaoZhao/NikonFirmwarePatch`](https://github.com/XinmiaoZhao/NikonFirmwarePatch) **`v0.5.2`**（`b01d1a6`）至 `0x40B50000` 以下（原生 `.fp_f2_menu` 位于 `0x40B6B000..0x40B70000` 完整避让 NFP `precapture` + `FAIL_PAGE`；自动剔除 `About NFP` 保留设定菜单第 0 行；6 处共享 Hook 全部协调串联）。
+- **可选单点 AF 外部适配器（`compat/spaf/`）**：面向 South-Bridge `z8-single-point-subject-detection` `v36-lite`。使用 `--with-spaf <外部仓库路径>` 在构建时读取未修改的 `data/`，把 1,552 B core 和 7,600 B arena 重定位到已注册的物理别名安全的 `spaf_core` bank（`0x40948000..0x4094B000`），动态串联 `live_ui_menu_text` 与 NFP Q3 钩子，并为运行期入口加 safe-bypass 门控。仓库不保存预生成二进制 diff。详见 [`compat/spaf/README.md`](compat/spaf/README.md)。实验性，z8-extended 适配层尚未真机验证。
+- **可选卡内 WAV 快门声（`modules/card-wav/`）**：内置可选模块（`--enable card-wav`，默认关闭），基于 [PIPA12344/z8-card-wav](https://github.com/PIPA12344/z8-card-wav) 与 `s3lemming/z9-firmware-patch`（`GPL-3.0-only`）。在设定菜单→照相机声音→快门音类型中添加 `Load WAV from card`，从卡根 `CUSTOM_SOUND/*.WAV` 读取 48 kHz 立体声 16-bit PCM 快门声。已内置 A–E 类型连拍修复（尾段释放点位于 `0x40F9D06C`）、Live Photo 自定义 WAV 播放（上限约 1.365 秒）以及避让 NFP 与 SPAF 的字符串 ID（`0x0FAE..0x0FC2`）。代码和状态直接放入固定大小功能区，不扩增 ROM 体积。
+- **可选 D9 SPAF 组合（`compat/d9/`）**：把 `compat/spaf` 组合到 Z8EX D9 Unified Diag `04.71.d9` 成品包的可复现配方。D9 诊断包的 `hil_lab` 占用 `0x40ADD000..0x40AE6000`，因此 SPAF 重定位到可执行代码区空闲 bank `0x409aa000..0x409ad000`（core `0x409aa000`、arena `0x409ab000`、shim `0x409acdd0`、gates `0x409ace00/0x409ace70/0x409acf00`）；标题 id `0x0C41` → `0x0FAD`；D9 菜单文本处理器 `0x401ED66C`。详见 [`compat/d9/README.md`](compat/d9/README.md)。
 - **零跨仓编译依赖**：内置纯 Python 标准库 `.bin` 封包编解码器（`core/package/z8_package.py`）、原生 macOS SwiftUI 打包器（`compat/nfp/macos/`）及独立 C64/竖屏工具链，单仓即可独立完成构建。
 
 ### 关联仓库
@@ -35,7 +40,7 @@
 | 仓库 | 定位 | 许可证 |
 | :--- | :--- | :--- |
 | **[`YCX81/z8-extended`](https://github.com/YCX81/z8-extended)**（本仓库） | 模块化纯 EL1 固件扩展（`C 4.71`）+ 非 Fork `compat/nfp/`（`v0.5.2`）与 macOS 图形打包器 | `GPL-3.0-only`（[LICENSE](LICENSE)、[NOTICE.md](NOTICE.md)） |
-| **[`YCX81/expeed7-models`](https://github.com/YCX81/expeed7-models)** | EXPEED 7 NeuPro-S 量化模型仓（`PCNNP744`、`PCNNP74R`、`BIRD_C2`、`M1U480`、`FACE_C2`、`BODYNP`、`FACENP_V3_PCS16`、`FACEA1A` / `FACEMDL_A1A`、`LAND5`、`BIRDNP_V2`、`PCNNP*` / `QDATA*`） | 详见仓库 `LICENSE` / `MANIFEST.json` |
+| **[`YCX81/expeed7-models`](https://github.com/YCX81/expeed7-models)** | EXPEED 7 NeuPro-S 量化模型仓（`M1U480`、`FACE_C2`、`BODYNP`、`FACENP_V3_PCS16`、`FACEA1A` / `FACEMDL_A1A`、`LAND5`、`BIRDFIND` / `BIRDEXAM`, `PCNNP*` / `QDATA*`） | 详见仓库 `LICENSE` / `MANIFEST.json` |
 | **[`YCX81/z8-qemu`](https://github.com/YCX81/z8-qemu)** | 统一 QEMU 11.1.1 Nikon Z8 硬件模拟器与交互式 `lab/` | GPL-2.0-or-later |
 
 > [!IMPORTANT]
@@ -51,33 +56,44 @@
 
 | 模块 | 可选开关 | 核心亮点 |
 | :--- | :---: | :--- |
-| **`core/`** | 必选 | 纯 EL1 运行时、设定菜单第 0 行（`Page 0x5D5`）、完整多行可滚动 `?` 帮助查看页（`Page 0x7`，91 项 × 4 语言）、0 字节安全旁路（`SAFE.FLAG` / 新旧目录均不存在）、双卡路由器、Layer 0 所见即所得预览引擎、四语 CJK 字库叠加层、独立 `.bin` 编解码器。 |
+| **`core/`** | 必选 | 纯 EL1 运行时、设定菜单第 0 行（`Page 0x5D5`）、完整多行可滚动 `?` 帮助查看页（`Page 0x7`，98 项 × 4 语言）、0 字节安全旁路（`SAFE.FLAG` / 新旧目录均不存在）、双卡路由器、Layer 0 所见即所得预览引擎、四语 CJK 字库叠加层、独立 `.bin` 编解码器。 |
 | **`modules/face-priority`** | 必选 | **VIP 人脸优先重识别与原生交互（`C 4.71`）**：全面支持照片与**视频模式** VIP 识别（**Core 2 `Slot 35 FACENP V3 + A1A`** + **`BODYNP.BIN`** 人体续追，自动适配 `16:9` 黑边与 Open Gate `3:2` 坐标映射并保持平滑 24 Hz / 120p 帧鲜度节拍）；P0 重识别状态机（1–3 有效帧滑动均值、切换迟滞、灰区 `A1A` 二次复核、交叉冲突暂停与影子保持、与尼康 GID 解耦的身份追踪、小脸冷启动快锁）；**`Z8FaceVault`** 免重录自动特征迁移 + 三级双模型复核；Plane 3 天蓝色 VIP 焦点框；统一照片注册入口（**现场拍照注册** / **从相册选择**，支持竖拍人像注册、相册非人脸误检拦截、单人直录陈旧缓存防护并修复相册注册黑屏）；**全屏 2×4 头像网格**（黑底大图、黄框焦点、白色 `#1` 星标、单一 `+` 号入口、`OK` 置顶、`DISP` 管理）；暗化遮罩 + 白转绿引导框；**1620×1080 零回放高速直出确认与双头像追加对比**；**原生照片 `f2` 自定义控制**（`Page 0x1D1` / `0x221` 第 119 行），支持**实时取景双角标共存**（`LIVE`/`S&Q` 与 `60×60` 人脸优先角标同时显示，并在 `i` 菜单、信息显示、快捷覆盖层和菜单内自动隐藏）。 |
 | **`modules/filmsim-hdf`** | 必选 | **胶片模拟与光学 HDF（`C 4.71`）**：三风格光学 HDF（`标准` / `黑柔` / `白柔`）+ 18 档扭曲环面胶片颗粒（**固件内置洁净室算法合成，免外置文件开箱即用**；亦支持卡上自定义 `ZF_GRAIN.BIN` 自动优先覆盖）、**HDA1 后台异步调色**（连拍安全有界任务池 + 回放延迟提交 DCF，连拍与回放零卡顿）、**HIF10 10-bit HEIF XM6 DSP** 加速、**自动图像查看**等比缩放预览以及 **RAW（`.NEF`）预览**支持。 |
 | **`modules/lut-3d`** | **可选** | 流式 `.cube` 解析器、照片拍摄菜单第 47 行（`Page 0x5D6`）、528 KiB L2 常驻实时预览、静态 JPEG 调色（`.NEF` 零差异）。使用 `--disable lut-3d` / `--profile core-no-lut` 关闭可释放 128 KiB ROM 并保证 EVF/AF-C 稳帧 60 fps（同时完整保留光学 HDF + Zf 颗粒）。 |
-| **`modules/ai-af`** | 必选 | **AI 对焦优化（`C 4.71`）**：**10+5 对焦策略菜单**，新增**第 7 行「副路高清加速」**（默认 **`开启 (自动联动)`**；照片模式支持 `自动` `M1U480.BIN` 480p 30 Hz 全幅高清、`飞鸟` `BIRD_C2.BIN` 局部放大与双 NPU 非对称门控、多鸟追焦迟滞、大鸟防二次缩框 / 严格头眼校验 / Case B 保护及树枝误报抑制、`人物` `FACE_C2.BIN` + `BODYNP.BIN`；视频模式全面支持人物 Core 2 `Slot 35` VIP 与 `Slot 36` `FACE_C2.BIN` + `BODYNP.BIN`，即便 VIP 关闭仍可工作，自动对齐 `16:9` / Open Gate `3:2` 并以 24 Hz 平滑运行；飞鸟与自动高清仅限照片）与**第 8 行「飞鸟主路模型」**（机内菜单实时切换 `稳健单路` `PCNNP744.BIN` ↔ `高召回雷达` `PCNNP74R.BIN`，带 `(RD)`/`(FB)` 角标与安全联锁），配合 RG45 无锁跨核保护、Hook B1 眼部领航 + `37×25` PDAF 景深收敛、CVT1 分模式阈值、Route B 热加载、BirdNP v2 + FaceNP v3（`pcs <= 16`）。 |
+| **`modules/lut-dial`** | **可选** | **前拨轮切换 LUT**：按住已分配「设定优化校准」的按键时，前拨轮在原厂拨轮界面里选择卡上的任意 LUT；还可以把「选择 LUT」放到照片 `i` 菜单的格子里（`f1`）。原厂 20 款创意优化校准仍用前拨轮调节效果级别。只在 LUT 总开关开启时有效，依赖 `lut-3d`。使用 `--disable lut-dial` 可不包含。 |
+| **`modules/hs-rate`** | **可选** | **连拍速度（C30 40 张/秒、C120 140 张/秒）**：将 C30 从 30 张/秒提升到 40 张/秒（支持 FX 和 DX），并将 C120 从 120 张/秒提升到 140 张/秒（FX，最慢快门 1/160 秒），在「设定 → Z8 扩展设置 → 连拍速度」开关，默认关闭。输出走 `compat/nfp`（`v0.5.2`）的 RAW 预拍管线，因此只在带 `--with-nfp`（或 `--with-nfp-bundle`）的构建里启用，其余构建链接零开销桩。使用 `--disable hs-rate` 关闭。 |
+| **`modules/bird-af`** | **可选** | **鸟类对焦增强（beta）**：照片模式下主体识别选「鸟类」即自动运行；自定义设定 a1–a3 与对焦限位器对它同样有效。主路在全画面找鸟（`BIRDFIND.BIN`），副路逐个放大检查（`BIRDEXAM.BIN`，Core 2），同一套规则在树枝、多鸟与短暂丢失时锁住同一只鸟，并按距离层从相位格读取它的距离。使用 `--disable bird-af` 去掉；未装模块或缺少这两个文件时，鸟类由原厂固件处理。 |
+| **`modules/burst-precapture`** | **可选（默认关闭，测试版）** | **CL / CH RAW 预拍**：和 C 系列一样由 `d3` 预拍开关控制，`CL`、`CH` 每一档速度都能用。半按可以一直按住；全按时，保留 `d3` 时间之前到松开为止的照片（每秒 20 张时最多 0.5 秒，选 1 秒也一样）。其余照片在图像处理之前就丢弃，不会把缓存占满。`d3` 关闭时，`CL`、`CH` 和原厂一样。用 `--enable burst-precapture` 启用，见[使用说明](docs/features-and-usage.zh-CN.md#cl--ch-raw-预拍--enable-burst-precapture)。 |
+| **`modules/ai-af`** | 必选 | **AI 对焦优化（`C 4.71`）**：**11+6+5 对焦策略菜单**，新增**第 9 行「副路高清加速」**（默认 **`开启 (自动联动)`**；照片模式支持 `自动` `M1U480.BIN` 480p 30 Hz 全幅高清、`人物` `FACE_C2.BIN` + `BODYNP.BIN`；视频模式全面支持人物 Core 2 `Slot 35` VIP 与 `Slot 36` `FACE_C2.BIN` + `BODYNP.BIN`，即便 VIP 关闭仍可工作，自动对齐 `16:9` / Open Gate `3:2` 并以 24 Hz 平滑运行；自动高清仅限照片），配合 RG45 无锁跨核保护、Hook B1 眼部领航 + `37×25` PDAF 景深收敛、CVT1 分模式阈值、Route B 热加载、FaceNP v3（`pcs <= 16`）。 |
 | **`modules/sq-video`** | 必选 | **双通道慢动作与快动作（S&Q）**：A 通道（H.265/H.264/代理）+ B 通道（ProRes 422 HQ / ProRes RAW HQ / N-RAW）、双 VPS+SPS VUI 与 `NCTG` Tag `0x0016`/`0x0017` 改写、慢动作回放净化器、视频菜单第 45 行（`Page 0x551`）、`g2` 第 94 行、`g1` 视频 `i` 菜单第 39 行。 |
 | **`modules/live-photo`** | 必选 | **连续实况照片**：12 Mbps HEVC 环形缓存（`DCIM/100LIVE_` 原生兼容苹果 iOS / macOS 实况导入）、`PAIRQ.BIN/.BAK` 掉电续传、AF-S `EV_C0` 真实曝光门控、实时取景双角标共存并在菜单/覆盖层自动隐藏、`REC` 键机内直播桥。 |
 | **`modules/c64-slots`** | 必选 | **64 槽位自定义优化校准**：`[FC]C-10..C-64` 双卡持久化、拍摄库 A/B/C/D 切换隔离、独立轮询防抖与关机前同步落盘（切换优化校准后立刻关机也不丢槽位）、`i` 菜单摘要与 `Fn` + 拨盘快切。 |
 | **`modules/portrait-video`** | 必选 | **9:16 竖屏视频**：持久化竖拍录制、原生竖排 OSD/直方图布局、MP4 `tkhd` 旋转标记与兼容 NFP 的回放比例修正。 |
+| **`modules/video-dual-card`** | **可选** | **视频双卡录制**：支持常规视频（H.264 / H.265 / ProRes 422 HQ）双卡同步备份与 RAW 代理（仅主卡 / 仅副卡 / 双卡 / 不写）独立分流，具备原厂空间/目录上限前置检查、单卡异常停录及健康卡 `moov` 保护与按流分档的 FAT32 4 GB 自动停录。可通过 `--disable video-dual-card` 关闭。 |
+| **`modules/dx-fx`** | **可选** | **DX 镜头允许 FX 画幅**：接上 DX 镜头时仍使用你选的影像区域和视频画面尺寸（在 `Z8 扩展设置` 中默认关闭）。使用 `--disable dx-fx` 可不包含。 |
+| **`modules/gyroflow`** | **可选（默认不构建，测试版）** | **Gyroflow 数据**：录制后把陀螺仪、加速度计、卷帘快门和镜头数据写入视频，供 Gyroflow 防抖使用。开启机身防抖时会扣除传感器的移动。N-RAW 另存 `.gcsv` 文件。在 `Z8 扩展设置` 中默认关闭。使用 `--enable gyroflow` 构建，见 [使用说明](docs/features-and-usage.zh-CN.md#112-gyroflow-数据--enable-gyroflow)。 |
 | **`compat/nfp`** | **可选（外部）** | 非 Fork 外部重定位适配器，兼容原版 [`XinmiaoZhao/NikonFirmwarePatch`](https://github.com/XinmiaoZhao/NikonFirmwarePatch) **`v0.5.2`**（`b01d1a6`）：Open-Gate 8.3K/4.1K 3:2 N-RAW、S-Log3/Log3G10、SDR HEIF（含机内 HEIF 润饰与视频角标）、4:3/2.39:1/65:24 裁切画幅（含不裁切 FX RAW、HLG 显影、实时遮罩、标记线、润饰剪裁、C120 剪裁）、像素位移合成、C15/C30 RAW 预拍。 |
+| **`compat/spaf`** | **可选（外部适配器）** | `--with-spaf` 外部适配器，适配 South-Bridge 单点 AF 主体侦测 `v36-lite`：动态重定位 core/arena 到已注册的物理别名安全 `spaf_core` bank，串联当前菜单文本处理器与 NFP Q3 钩子，标题 id 迁到 `0xFAD`，运行期入口加 safe-bypass 门控；提供照片单点 AF 识别框、AF 点框共存、原生「活动拍摄对象侦测选项」菜单与持久化掩码。详见 [`compat/spaf/README.md`](compat/spaf/README.md)。 |
+| **`modules/card-wav`** | **可选（默认关闭）** | 内置卡内自定义 WAV 快门声（`--enable card-wav`）：设定菜单→照相机声音→快门音类型中增加 `Load WAV from card`，从卡根 `CUSTOM_SOUND/` 读取最多 20 个 WAV，CUS 显示/M2SND 持久化，保留原厂 A–E；含 A–E 连拍修复、Live Photo 自定义 WAV 播放（上限 1.365 秒）及避让 NFP/SPAF 的字符串 ID（`0x0FAE..0x0FC2`），放进固定大小功能区不扩增 ROM。 |
+| **`compat/d9`** | **可选（外部组合）** | 针对 D9 Unified Diag 成品包的 `--with-spaf` 组合：SPAF 重定位到 `0x409aa000..0x409ad000`（D9 诊断包占用 `0x40ADD000`），串联 D9 文本处理器，标题 id `0x0C41` → `0x0FAD`，支持预计算补丁 JSON。详见 [`compat/d9/README.md`](compat/d9/README.md)。 |
 
 ---
 
-## 副路高清加速、飞鸟雷达、对焦场景联动与 `?` 帮助页
+## 副路高清加速、对焦场景联动与 `?` 帮助页
 
-在 **「设定 → Z8 扩展设置 → 对焦策略」**（现为主页 **10 行** + **高级设置 >** 5 行）：
+在 **「设定 → Z8 扩展设置 → 对焦策略」**（主页 **11 行**、**鸟类对焦设置 >** 6 行、**高级设置 >** 5 行）：
 
-- **第 7 行「副路高清加速」（默认：`开启 (自动联动)`）**：提供 5 档模式——**`开启 (自动联动)`**、`仅飞鸟双路`、`仅人像放大`、`仅自动高清`、`关闭`。
-  - **照片模式**：`自动` 启用 `M1U480.BIN` 480p 30 Hz 全幅高清检测；`飞鸟` 启用 `BIRD_C2.BIN` 局部高清放大与双 NPU 非对称门控及纯整数 Case B 误报剔除；`人物` 启用 `FACE_C2.BIN` 远景/小脸/单人/交错高清放大与 `BODYNP.BIN` 人体 Re-ID。
-  - **视频模式**：完整支持人物 Core 2——同时覆盖 `Slot 35` VIP 人脸识别（`FACENP V3 + A1A`）与 `Slot 36` `FACE_C2.BIN` + `BODYNP.BIN`（只要「副路高清加速」设为 `开启 (自动联动)` 或 `仅人像放大`，即便 VIP 关闭，视频人物模式也会自动启用高清放大与人体续追），自动处理 `16:9` 上下黑边与 Open Gate `3:2` 坐标对齐，保持平滑 24 Hz 节拍。关闭「副路高清加速」不影响视频 `Slot 35` VIP 识别。`BIRD_C2.BIN` 与 `M1U480.BIN` 严格仅限照片模式。
-- **第 8 行「飞鸟主路模型」**：机内菜单实时切换 **`稳健单路`**（`PCNNP744.BIN`）与 **`高召回雷达`**（`PCNNP74R.BIN`），带 `(RD)`（雷达已生效）与 `(FB)`（缺文件安全回退 V4）角标。当「副路高清加速」为 `关闭` 时选择 `高召回雷达`，系统自动将副路切回 `开启 (自动联动)`；若雷达开启状态下手动关闭副路，主路模型自动安全回退为 `稳健单路`。
-- **第 2 行「跟随主体识别」（默认：`关闭`）**：开启后，人物对应人像活动，动物和鸟类对应飞鸟生态，交通工具和飞机对应交通赛车；自动或关闭沿用手动预设。联动期间场景预设显示为灰色并标注 `A`，关闭联动即恢复手动设置；策略总开关与对焦风格始终独立。
-- **完整多行可滚动 `?` 帮助页（`Page 0x7`）**：在 `Z8 扩展设置`（`Page 0x5D5`）任意行按机身 **`?`** 实体键或点击右上角 **`?`** 图标，即可呼出四语（`EN / zh-CN / zh-TW / JA`、91 项完整条目、Stage 3 中文字形零缺失）多行可滚动帮助说明。下方截图展示较早的菜单布局。
+- **第 1 行「开启鸟类对焦增强（beta）」（默认：`开启`）**：照片模式下主体识别选「鸟类」时，`modules/bird-af` 自动运行，不受下方各行影响；此时场景、风格与稳定类各行显示为灰色。`关闭` 后鸟类使用原厂对焦逻辑。未装该模块的固件没有这一行。
+- **第 2 行「鸟类对焦设置 >」**：飞版对焦的快门挡位、静版和飞版各自的减震、动态区域 AF 的鸟类识别、FTZ 镜头的对焦限制器。其中四项可在 `f2` 里分配给机身或镜头按键。
+- **第 9 行「副路高清加速」（默认：`开启 (自动联动)`）**：提供 4 档模式——**`开启 (自动联动)`**、`仅人像放大`、`仅自动高清`、`关闭`。
+  - **照片模式**：`自动` 启用 `M1U480.BIN` 480p 30 Hz 全幅高清检测；`人物` 启用 `FACE_C2.BIN` 远景/小脸/单人/交错高清放大与 `BODYNP.BIN` 人体 Re-ID。
+  - **视频模式**：完整支持人物 Core 2——同时覆盖 `Slot 35` VIP 人脸识别（`FACENP V3 + A1A`）与 `Slot 36` `FACE_C2.BIN` + `BODYNP.BIN`（只要「副路高清加速」设为 `开启 (自动联动)` 或 `仅人像放大`，即便 VIP 关闭，视频人物模式也会自动启用高清放大与人体续追），自动处理 `16:9` 上下黑边与 Open Gate `3:2` 坐标对齐，保持平滑 24 Hz 节拍。关闭「副路高清加速」不影响视频 `Slot 35` VIP 识别。`M1U480.BIN` 严格仅限照片模式。
+- **第 4 行「跟随主体识别」（默认：`关闭`）**：开启后，人物对应人像活动，动物对应野生动物，交通工具和飞机对应交通赛车；自动或关闭沿用手动预设；鸟类由 `bird-af` 处理，未装时使用原厂对焦逻辑。联动期间场景预设显示为灰色并标注 `A`，关闭联动即恢复手动设置；策略总开关与对焦风格始终独立。
+- **完整多行可滚动 `?` 帮助页（`Page 0x7`）**：在 `Z8 扩展设置`（`Page 0x5D5`）任意行按机身 **`?`** 实体键或点击右上角 **`?`** 图标，即可呼出四语（`EN / zh-CN / zh-TW / JA`、98 项完整条目、Stage 3 中文字形零缺失）多行可滚动帮助说明。下方截图展示较早的菜单布局。
 
 ## 实机 / QEMU 界面一览（`C 4.71`）
 
-| 设定菜单第 0 行：`Z8 扩展设置` | `C 4.71` 扩展设置 10 行主菜单 |
+| 设定菜单第 0 行：`Z8 扩展设置` | `C 4.71` 扩展设置主菜单 |
 | :---: | :---: |
 | ![设定菜单第 0 行](docs/images/v717r25-setup-menu-zh.png) | ![C 4.71 扩展设置主菜单](docs/images/c471-ext-root-zh.png) |
 | **VIP 人脸优先 2×4 全屏头像网格（`C 4.71`）** | **原生照片 `f2` 第 119 行图标 & HUD + 人脸优先菜单** |
@@ -100,7 +116,7 @@
 ```bash
 git clone https://github.com/YCX81/z8-extended.git && cd z8-extended
 
-# 探测本机工具链（Python、Clang 21、LLVM 工具、字体与容器兜底）
+# 探测本机工具链（Python、Clang 21、LLVM 工具、内置字体与容器兜底）
 python3 -B compat/nfp/packager.py --probe-toolchain
 
 # 列出模块、配置档与无冲突 ROM Bank 规划
@@ -116,7 +132,9 @@ bash tests/run_host_c_tests.sh
 
 ### 2. 基于官方 `Z_8_0311.bin` 从源码编译（macOS 原生 LLVM 21 或 Linux / WSL2）
 
-macOS 通过 Homebrew 安装原生 LLVM 21（`brew install llvm@21` + `pip3 install -r requirements.txt`）即可直接编译，无需 Linux 虚拟机。既可直接调用 `build.py`，也可使用 NFP 兼容命令行打包器 `compat/nfp/packager.py`：
+macOS 可用 `brew install llvm@21` 安装 LLVM 21。各平台请在打包所用的 Python 环境中运行 `python3 -m pip install -r requirements.txt`。
+
+`build.py` 和 `compat/nfp/packager.py` 默认使用[仓库内置的 Noto Sans SC](third_party/noto-sans-sc/)，字重为 380。构建时由 `fonttools` 离线读取字体，不搜索系统字体。可用 `--font 路径` 指定其他 TrueType 字体，或用 `--skip-fontzh` 跳过字库叠加。自选字体仍须通过 ROM 容量和字符覆盖率检查。
 
 ```bash
 # 校验官方 Nikon Z8 C 3.11 固件包
@@ -136,7 +154,7 @@ python3 -B compat/nfp/packager.py --patch \
   --profile core-no-lut \
   --version 04.71 --tag p3
 
-# C. 组合 z8-extended C 4.71 + 外部原版 NikonFirmwarePatch v0.5.2（非 Fork）
+# C. 组合 z8-extended C 4.71（full：同时保留 3D LUT + Bird AF 新打鸟 + AI 对焦 + VIP 人脸）+ 外部原版 NikonFirmwarePatch v0.5.2（非 Fork）
 git clone https://github.com/XinmiaoZhao/NikonFirmwarePatch.git /tmp/NikonFirmwarePatch
 python3 -B compat/nfp/packager.py --patch \
   --stock /path/to/Z_8_0311.bin \
@@ -146,8 +164,35 @@ python3 -B compat/nfp/packager.py --patch \
   --groups video-recording,log-colour,still-photo-tools,raw-precapture \
   --version 04.71 --tag p3
 
+# D. 可选：叠加外部单点 AF 主体侦测适配器（South-Bridge v36-lite，外部仓库，不内置数据）
+git clone https://github.com/South-Bridge/z8-single-point-subject-detection.git /tmp/z8-single-point
+# 支持直接传给 build.py，也支持与 --with-nfp 一并传给 compat/nfp/packager.py：
+python3 -B compat/nfp/packager.py --patch \
+  --stock /path/to/Z_8_0311.bin \
+  --output build/z8-extended-plus-nfp-spaf/Z_8_0471.bin \
+  --profile full \
+  --with-nfp /tmp/NikonFirmwarePatch \
+  --with-spaf /tmp/z8-single-point \
+  --groups video-recording,log-colour,still-photo-tools,raw-precapture \
+  --version 04.71 --tag p3
+
 # 校验成品固件包（CRC-16、外层 SHA-1、非 MAIN 原厂区一致性、机型标识与 build_id）
 python3 -B compat/nfp/packager.py --verify build/z8-extended-plus-nfp/Z_8_0471.bin
+
+# E. 可选：内置卡内 CUSTOM_SOUND WAV 快门声（固定体积打包）
+python3 -B build.py \
+  --stock /path/to/Z_8_0311.bin \
+  --output-dir build/z8-extended-wav \
+  --profile full --enable card-wav \
+  --version 04.71 --tag p3
+
+# F. 可选：D9 成品包组合（SPAF，外部仓库）
+python3 -B compat/d9/compose.py \
+  --base /path/to/Z8_0471_d9_Unified_Diag/Z_8_0471.bin \
+  --stock /path/to/Z_8_0311.bin \
+  --with-spaf /tmp/z8-single-point \
+  --output-dir build/z8-d9-spaf \
+  --patch-json build/z8-d9-spaf/d9_spaf_patch.json
 ```
 
 ### 3. macOS 14+ 原生图形打包器（`Z8 Extended Packager.app`）
@@ -181,16 +226,14 @@ open "out/macos/Z8 Extended Packager.app"
 <存储卡根目录>/
 ├── Z_8_0471.bin             # 固件升级完成后请立即删除
 ├── FWEXT/                   # 空文件夹即激活全部纯 EL1 扩展
-│   ├── PCNNP744.BIN         # [可选] 飞鸟主路稳健单路（V4）检测器（将 expeed7-models 中的 PCNNP744_V4.BIN 复制重命名）
-│   ├── PCNNP74R.BIN         # [可选] 飞鸟主路高召回雷达检测器（来自 expeed7-models，与 BIRD_C2.BIN 联动）
-│   ├── BIRD_C2.BIN          # [可选] Core 2 Slot 36 飞鸟高清局部放大与双 NPU 复核（仅照片模式）
 │   ├── M1U480.BIN           # [可选] Core 2 Slot 36 自动模式 480p 30 Hz 全幅高清检测器（仅照片模式）
 │   ├── FACE_C2.BIN          # [可选] Core 2 Slot 36 人物远景/小脸/交错高清放大（照片 + 视频）
 │   ├── BODYNP.BIN           # [可选] 人体 Re-ID 续追模型（照片 + 视频）
+│   ├── BIRDFIND.BIN         # [可选] bird-af 主路找鸟网络（照片鸟类；与 BIRDEXAM.BIN 成对）
+│   ├── BIRDEXAM.BIN         # [可选] bird-af 副路检查网络，Core 2 Slot 35（照片鸟类；与 BIRDFIND.BIN 成对）
 │   ├── FACENP.BIN           # [可选] VIP 人脸优先 96x96 模型（将 FACENP_V3_PCS16.BIN 复制重命名；照片 + 视频）
 │   ├── FACEA1A.BIN          # [可选] ARM64 INT8 双模型交叉复核权重（同时兼容 FACEMDL_A1A.BIN）
 │   ├── LAND5.BIN            # [可选] 5 点人脸关键点对齐模型（同时兼容 LAND5MDL.BIN）
-│   ├── BIRDNP.BIN           # [可选] Wave 2 飞鸟 96x96 眼部/防树枝精修（将 BIRDNP_V2.BIN 复制重命名）
 │   ├── ZF_GRAIN.BIN         # [可选] 自定义 27,588 字节 ZFG1 颗粒表覆盖（非必需——固件内置默认颗粒开箱即用）
 │   ├── LUTS/<分类名>/*.cube  # [可选] 3D/1D .cube LUT（启用 lut-3d 模块时生效）
 │   └── SAFE.FLAG            # [可选] 空文件触发 0 字节安全旁路
@@ -202,12 +245,16 @@ open "out/macos/Z8 Extended Packager.app"
 
 ## 开源协议与署名要求
 
-本仓库整体采用 **`GPL-3.0-only`** 开源协议（详见 [LICENSE](LICENSE) 与 [NOTICE.md](NOTICE.md)）。依据 GPLv3 第 5 条与第 7(b) 条，任何基于本仓库的二次分发、衍生项目、固件打包工具或修改版**必须**：
+本项目代码采用 **`GPL-3.0-only`** 开源协议（详见 [LICENSE](LICENSE) 与 [NOTICE.md](NOTICE.md)）。依据 GPLv3 第 5 条与第 7(b) 条，任何基于本仓库的二次分发、衍生项目、固件打包工具或修改版**必须**：
 
 1. 清晰保留原始版权声明与来源署名（`YCX81/z8-extended`）；
 2. 显著标注修改内容与修改日期；
 3. 以同样的 **`GPL-3.0-only`** 协议公开全部对应源代码（禁止闭源二次打包分发）。
 
 上游致谢与协议边界：
+- 内置的 Noto Sans SC 字体采用 [SIL Open Font License 1.1](third_party/noto-sans-sc/OFL.txt)。
 - `core/layer0/` 与 `modules/lut-3d/` 改编自 PIPA 的 `GPL-3.0-only` LUT 预览与 `.cube` 调色模块（`Fenestra-Z8-C311-source`），用于纯 EL1 静态集成；
 - `compat/nfp/` 面向外部原版 [`XinmiaoZhao/NikonFirmwarePatch`](https://github.com/XinmiaoZhao/NikonFirmwarePatch)（`v0.5.2`，`GPL-3.0-only`）提供非 Fork 动态重定位兼容层，仓库内零内置上游文件。
+- `compat/spaf/` 提供 South-Bridge [`z8-single-point-subject-detection`](https://github.com/South-Bridge/z8-single-point-subject-detection) `v36-lite` 的 GPL-3.0 兼容叠加层；原始数据/功能为 GPL-3.0，默认模块配置不启用。
+- `modules/card-wav/` 将 [PIPA12344/z8-card-wav](https://github.com/PIPA12344/z8-card-wav)（GPL-3.0-only，源自 `s3lemming/z9-firmware-patch`）整合为内置可选模块（`--enable card-wav`）；署名说明见 [`modules/card-wav/NOTICE.md`](modules/card-wav/NOTICE.md)。
+- `compat/d9/` 保存 D9 SPAF 组合配方（不含固件或上游数据）；地址与哈希见 [`compat/d9/profile.py`](compat/d9/profile.py)。

@@ -25,6 +25,9 @@
 #include "z8_auto_hd_decode.h"
 #include "z8_async_af_telem.h"
 #include "z8_ai_res_guard.h"
+#ifndef Z8_M1_ARM64_HOST_TEST
+#include "z8_faceprio_abi.h"
+#endif
 
 /* Bounded Phase A Layer 0 micro-settle retry constants (G05 fake-tear fix) */
 #define Z8_M1_L0_MAX_ATTEMPTS       4u     /* 1 initial + up to 3 retries */
@@ -265,7 +268,18 @@ static void m1_handoff_wait_step(void) {
         z8_rg_yield();
     }
 #else
-    m1_micro_settle(100u);
+    uint64_t daif = 0u;
+    const volatile uint32_t *pcb = (const volatile uint32_t *)0;
+    __asm__ volatile("mrs %0, daif; mrs %1, tpidr_el1" : "=r"(daif), "=r"(pcb));
+    if ((daif & 0x80u) == 0u && pcb != (const volatile uint32_t *)0 &&
+        pcb[0x50u / 4u] == 0u && pcb[0x14u / 4u] != 0u) {
+        /* Sleep 1 ms in uITRON scheduler instead of 31..65 ms CPU busy-spin:
+         * prevents starving APPLV/DISPLAY on CPU0 and eliminates CPU1 prio-inversion
+         * where higher-prio stock CV submitter starved prio-30 z8_fp_worker! */
+        (void)((int32_t (*)(uint32_t))(uintptr_t)UINT64_C(0x40187B00))(1u);
+    } else {
+        m1_micro_settle(100u);
+    }
 #endif
 }
 
@@ -379,15 +393,26 @@ static int m1_ho_claim_stock(Z8Core2LoaderExtTelem *ext) {
     return 0;
 }
 
-static void m1_ho_release_stock(Z8Core2LoaderExtTelem *ext) {
+static void m1_ho_release_owner(Z8Core2LoaderExtTelem *ext, uint32_t part, uint32_t expect_owner) {
     if (!ext) return;
-    if (!m1_ho_mutex_lock(ext, Z8_M1_HO_PART_STOCK)) return;
+    /* Retry the Zero-LL/SC Bakery lock across brief scheduler yields so a
+     * preempted peer always exits its ~20-instruction critical section first. */
+    int locked = 0;
+    for (uint32_t tries = 0u; tries < 8u; ++tries) {
+        locked = m1_ho_mutex_lock(ext, part);
+        if (locked) break;
+        m1_handoff_wait_step();
+    }
     uint32_t hs = __atomic_load_n(&ext->reserved[Z8_C2_RES_HANDOFF_STATE], __ATOMIC_SEQ_CST);
-    if ((hs & Z8_M1_HO_OWNER_MASK) == Z8_M1_HO_STOCK_ASYNC) {
+    if ((hs & Z8_M1_HO_OWNER_MASK) == expect_owner) {
         __atomic_store_n(&ext->reserved[Z8_C2_RES_HANDOFF_STATE],
                          hs & ~Z8_M1_HO_OWNER_MASK, __ATOMIC_SEQ_CST);
     }
-    m1_ho_mutex_unlock(ext, Z8_M1_HO_PART_STOCK);
+    if (locked) m1_ho_mutex_unlock(ext, part);
+}
+
+static void m1_ho_release_stock(Z8Core2LoaderExtTelem *ext) {
+    m1_ho_release_owner(ext, Z8_M1_HO_PART_STOCK, Z8_M1_HO_STOCK_ASYNC);
 }
 
 static void m1_ho_force_reset(Z8Core2LoaderExtTelem *ext) {
@@ -445,14 +470,7 @@ static int m1_ho_claim_active(Z8Core2LoaderExtTelem *ext) {
 }
 
 static void m1_ho_release_active(Z8Core2LoaderExtTelem *ext) {
-    if (!ext) return;
-    if (!m1_ho_mutex_lock(ext, Z8_M1_HO_PART_ACTIVE)) return;
-    uint32_t hs = __atomic_load_n(&ext->reserved[Z8_C2_RES_HANDOFF_STATE], __ATOMIC_SEQ_CST);
-    if ((hs & Z8_M1_HO_OWNER_MASK) == Z8_M1_HO_ACTIVE_WORKER) {
-        __atomic_store_n(&ext->reserved[Z8_C2_RES_HANDOFF_STATE],
-                         hs & ~Z8_M1_HO_OWNER_MASK, __ATOMIC_SEQ_CST);
-    }
-    m1_ho_mutex_unlock(ext, Z8_M1_HO_PART_ACTIVE);
+    m1_ho_release_owner(ext, Z8_M1_HO_PART_ACTIVE, Z8_M1_HO_ACTIVE_WORKER);
 }
 
 static uint32_t m1_rd_u32_le(const uint8_t *p) {
@@ -499,6 +517,15 @@ static uint64_t m1_norm_dram_va(uint64_t p) {
     }
     return p;
 #endif
+}
+
+/* At every submit of Slot 29 the stock dispatcher (0x40C91BF0) turns the pointers of its block into addresses of the
+ * accelerator, where they lie.  So once live view has started, the block holds those.  Takes any form, gives the ARM's. */
+uint64_t z8_m1_slot29_arm_va(uint64_t p) {
+#ifndef Z8_M1_ARM64_HOST_TEST
+    if (p >= UINT64_C(0x40000000) && p < UINT64_C(0x80000000)) return p + UINT64_C(0x9C0000000);
+#endif
+    return m1_norm_dram_va(p);
 }
 
 __attribute__((noinline))
@@ -549,8 +576,20 @@ static int32_t m1_open_ab(const char *tmpl) {
     uint32_t i = 0u;
     while (i < 31u && tmpl[i]) { p[i] = tmpl[i]; ++i; }
     p[i] = '\0';
+    char first = 'A', second = 'B';
+#ifndef Z8_M1_ARM64_HOST_TEST
+    {
+        const volatile Z8NfControlState *nfc = z8_nf_ctrl();
+        if (nfc && __atomic_load_n(&nfc->magic, __ATOMIC_ACQUIRE) == Z8_NF_CTRL_MAGIC &&
+            __atomic_load_n(&nfc->active_drive, __ATOMIC_ACQUIRE) == 2u) {
+            first = 'B';
+            second = 'A';
+        }
+    }
+#endif
+    const char drives[2] = { first, second };
     for (int d = 0; d < 2; ++d) {
-        p[0] = (char)('A' + d);
+        p[0] = drives[d];
 #ifdef Z8_M1_ARM64_HOST_TEST
         const Z8M1Arm64HostOps *ops = __atomic_load_n(&g_host_ops, __ATOMIC_ACQUIRE);
         int32_t fd = (ops && ops->card_open) ? ops->card_open(ops->user, p) : -1;
@@ -646,12 +685,9 @@ static uint32_t m1_get_subj_mode(void) {
     }
     return Z8_C2_SUBJ_UNKNOWN;
 #else
-    /* Prefer Nikon's live Photo/Video Subject Detection register (updates immediately on mode
-     * switch even on blank frames before CVT1 Stage 1 runs), falling back to CVT1 + 0x50. */
-    uint32_t pv = *(const volatile uint32_t *)(uintptr_t)UINT64_C(0x0A03D7C94C);
-    uintptr_t sva = (pv != 0u) ? (uintptr_t)UINT64_C(0x0A03D5C25C)
-                               : (uintptr_t)UINT64_C(0x0A03D48520);
-    uint32_t sm = *(const volatile uint32_t *)sva & 0x0Fu;
+    /* Prefer the subject in effect (it changes at once, even on blank frames before CVT1
+     * Stage 1 runs), falling back to CVT1 + 0x50. */
+    uint32_t sm = z8_subject_in_effect();
     if (sm <= Z8_C2_SUBJ_TRAINS) return sm;
     const volatile uint32_t *cvt = (const volatile uint32_t *)(uintptr_t)Z8_C2_CVT_STATE_VA;
     if (cvt[0] == Z8_C2_CVT_MAGIC) {
@@ -846,24 +882,17 @@ static int m1_is_sep(char c) {
 /* Determine which Core 2 exclusive model is allowed for a given subject mode & cfg policy. */
 static uint32_t m1_select_model_for_mode(uint32_t cfg_sel, uint32_t dflags, uint32_t subj_mode) {
     if (dflags & Z8_M1_DFLAG_NO_MODE_GUARD) {
-        return (cfg_sel == Z8_C2_CFG_MODEL_BIRD) ? Z8_C2_MODEL_BIRD_C2 : Z8_C2_MODEL_M1U384;
+        return Z8_C2_MODEL_M1U384;
     }
     if (cfg_sel == Z8_C2_CFG_MODEL_AUTO) {
-        if (subj_mode == Z8_C2_SUBJ_BIRDS) return Z8_C2_MODEL_BIRD_C2;
         if (subj_mode == Z8_C2_SUBJ_AUTO || subj_mode == Z8_C2_SUBJ_ANIMAL ||
             subj_mode == Z8_C2_SUBJ_VEHICLE || subj_mode == Z8_C2_SUBJ_UNKNOWN) {
             return Z8_C2_MODEL_M1U384;
         }
-        return Z8_C2_MODEL_NONE; /* People / Off / Airplanes -> stock */
+        return Z8_C2_MODEL_NONE; /* People / Birds / Off / Airplanes -> stock */
     }
     if (cfg_sel == Z8_C2_CFG_MODEL_FACE) {
         return Z8_C2_MODEL_NONE; /* People bench only; any Slot 31/32 submit triggers Scheme A restore */
-    }
-    if (cfg_sel == Z8_C2_CFG_MODEL_BIRD) {
-        if (subj_mode == Z8_C2_SUBJ_BIRDS || subj_mode == Z8_C2_SUBJ_UNKNOWN) {
-            return Z8_C2_MODEL_BIRD_C2;
-        }
-        return Z8_C2_MODEL_NONE;
     }
     /* Default: Z8_C2_CFG_MODEL_M1 */
     if (subj_mode == Z8_C2_SUBJ_AUTO || subj_mode == Z8_C2_SUBJ_ANIMAL ||
@@ -874,8 +903,8 @@ static uint32_t m1_select_model_for_mode(uint32_t cfg_sel, uint32_t dflags, uint
 }
 
 static const char *m1_model_path(uint32_t model_id) {
-    if (model_id == Z8_C2_MODEL_FACE_C2) return "A:\\FWEXT\\FACE_C2.BIN";
-    return (model_id == Z8_C2_MODEL_BIRD_C2) ? "A:\\FWEXT\\BIRD_C2.BIN"
+    return (model_id == Z8_C2_MODEL_FACE_C2) ? "A:\\FWEXT\\FACE_C2.BIN"
+         : (model_id == Z8_C2_MODEL_BIRD)    ? "A:\\FWEXT\\BIRDEXAM.BIN"
                                              : "A:\\FWEXT\\M1U384.BIN";
 }
 
@@ -994,7 +1023,6 @@ static int m1_parse_diag_req(Z8M1U384ArmState *st, Z8Core2LoaderExtTelem *ext,
             flags |= Z8_M1_DFLAG_NO_MODE_GUARD;
         } else if (m1_match_prefix(tok, "model=")) {
             if (tok[6] == 'm' && tok[7] == '1' && tok[8] == '\0') cfg_m = Z8_C2_CFG_MODEL_M1;
-            else if (tok[6] == 'b' && tok[7] == 'i' && tok[10] == '\0') cfg_m = Z8_C2_CFG_MODEL_BIRD;
             else if (tok[6] == 'a' && tok[7] == 'u' && tok[10] == '\0') { cfg_m = Z8_C2_CFG_MODEL_AUTO; flags |= Z8_M1_DFLAG_MULTI_MODEL; }
             else if (tok[6] == 'f' && tok[7] == 'a' && tok[10] == '\0') cfg_m = Z8_C2_CFG_MODEL_FACE;
         } else if (m1_match_prefix(tok, "striph=")) {
@@ -1012,7 +1040,7 @@ static int m1_parse_diag_req(Z8M1U384ArmState *st, Z8Core2LoaderExtTelem *ext,
         ++i;
     }
 #ifndef Z8_M1_ARM64_HOST_TEST
-    if (!explicit_mode_b && cfg_m != Z8_C2_CFG_MODEL_BIRD) {
+    if (!explicit_mode_b) {
         flags |= Z8_M1_DFLAG_MODE_A;
     }
 #else
@@ -1207,17 +1235,23 @@ static uint64_t m1_validate_slot29_in_param(uint64_t pool_base) {
     uint64_t gpriv_va = *(const volatile uint64_t *)(b + 0x38u);
     uint32_t gpriv_sz = *(const volatile uint32_t *)(b + 0x40u);
     uint64_t pool_norm  = m1_norm_dram_va(pool_base);
-    uint64_t veh_norm   = m1_norm_dram_va(veh_va);
-    uint64_t ani_norm   = m1_norm_dram_va(ani_va);
-    uint64_t gpriv_norm = m1_norm_dram_va(gpriv_va);
+    uint64_t veh_norm   = z8_m1_slot29_arm_va(veh_va);
+    uint64_t ani_norm   = z8_m1_slot29_arm_va(ani_va);
+    uint64_t gpriv_norm = z8_m1_slot29_arm_va(gpriv_va);
     if (hdr_sz != Z8_C2_SLOT29_MAGIC_SIZE) return 0u;
     if (veh_norm != pool_norm + Z8_C2_STOCK_VEH_OFF || veh_sz != Z8_C2_STOCK_VEH_BYTES) return 0u;
     if (ani_norm != pool_norm + Z8_C2_STOCK_ANI_OFF || ani_sz != Z8_C2_STOCK_ANI_BYTES) return 0u;
-    if (!m1_dram_alias_ok(gpriv_va) || !m1_dram_ok(gpriv_norm) || gpriv_sz < Z8_C2_GPRIVATE_MIN_BYTES) return 0u;
-    if (veh_va != veh_norm)     *(volatile uint64_t *)(b + 0x08u) = veh_norm;
-    if (ani_va != ani_norm)     *(volatile uint64_t *)(b + 0x18u) = ani_norm;
-    if (gpriv_va != gpriv_norm) *(volatile uint64_t *)(b + 0x38u) = gpriv_norm;
+    if (!m1_dram_ok(gpriv_norm) || gpriv_sz < Z8_C2_GPRIVATE_MIN_BYTES) return 0u;
     return s29_norm;
+}
+
+/* The block as the stock dispatcher takes it, right before a submit. */
+void z8_m1_slot29_to_arm(uint64_t s29_in) {
+    for (uint32_t at = 0x08u; at <= 0x38u; at += 0x10u) {
+        volatile uint64_t *p = (volatile uint64_t *)(uintptr_t)(s29_in + at);
+        if (*p) *p = z8_m1_slot29_arm_va(*p);
+    }
+    m1_cache_op((void *)(uintptr_t)s29_in, 0x48u, 0);
 }
 
 /* ============================================================================
@@ -1255,7 +1289,7 @@ static int m1_prepare_hd_mode3_input(
     uint64_t pool_base = m1_get_dsp_pool();
     uint64_t s29_in = m1_validate_slot29_in_param(pool_base);
     if (!s29_in) return 0;
-    uint64_t gpriv_va = m1_norm_dram_va(*(const volatile uint64_t *)(uintptr_t)(s29_in + 0x38u));
+    uint64_t gpriv_va = z8_m1_slot29_arm_va(*(const volatile uint64_t *)(uintptr_t)(s29_in + 0x38u));
     if (!m1_dram_ok(gpriv_va)) return 0;
     uint64_t arena_va = (gpriv_va + 0x18u + 63u) & ~(uint64_t)63u;
     uint32_t plane = in_w * in_h;
@@ -1509,7 +1543,7 @@ static void m1_decode_hd_v5_complete(Z8M1U384ArmState *st, uint32_t infer_us) {
     uint64_t pool_base = m1_get_dsp_pool();
     uint64_t s29_in = m1_validate_slot29_in_param(pool_base);
     if (!s29_in || off_coarse == 0u || off_fine == 0u) return;
-    uint64_t gpriv_va = m1_norm_dram_va(*(const volatile uint64_t *)(uintptr_t)(s29_in + 0x38u));
+    uint64_t gpriv_va = z8_m1_slot29_arm_va(*(const volatile uint64_t *)(uintptr_t)(s29_in + 0x38u));
     if (!m1_dram_ok(gpriv_va)) return;
     uint64_t arena_va = (gpriv_va + 0x18u + 63u) & ~(uint64_t)63u;
 
@@ -1613,7 +1647,7 @@ static void m1_decode_hd_v5_complete(Z8M1U384ArmState *st, uint32_t infer_us) {
 }
 
 /* ============================================================================
- * Streaming Bundle Read & Header/Payload CRC32 Verification (M1U384 & BIRD_C2)
+ * Streaming Bundle Read & Header/Payload CRC32 Verification (M1U384 & FACE_C2)
  * ============================================================================ */
 
 static uint32_t m1_stream_bundle(Z8M1U384ArmState *st, Z8Core2LoaderExtTelem *ext,
@@ -1632,9 +1666,6 @@ static uint32_t m1_stream_bundle(Z8M1U384ArmState *st, Z8Core2LoaderExtTelem *ex
     int32_t fd = m1_open_ab(m1_model_path(model_id));
     if (fd < 0 && model_id == Z8_C2_MODEL_M1U384) {
         fd = m1_open_ab("A:\\FWEXT\\M1U480.BIN");
-    }
-    if (fd < 0 && model_id == Z8_C2_MODEL_FACE_C2) {
-        fd = m1_open_ab("A:\\FWEXT\\BIRD_C2.BIN");
     }
     uint64_t t_after_open = m1_now_us();
     if (!dst_copy) st->t_open_us = m1_delta_u32(t_after_open, t_start);
@@ -1674,18 +1705,18 @@ static uint32_t m1_stream_bundle(Z8M1U384ArmState *st, Z8Core2LoaderExtTelem *ex
             tot     = h[3];
             pay_crc = h[5];
             int magic_ok = 0;
-            if (model_id == Z8_C2_MODEL_BIRD_C2 || model_id == Z8_C2_MODEL_FACE_C2) {
-                magic_ok = ((bmagic == Z8_C2_BIRD_BUNDLE_MAGIC || bmagic == Z8_M1_BUNDLE_MAGIC) &&
+            if (model_id == Z8_C2_MODEL_FACE_C2) {
+                magic_ok = ((bmagic == Z8_C2_BUNDLE_MAGIC || bmagic == Z8_M1_BUNDLE_MAGIC) &&
                             bver >= 1u && bver <= 6u);
+            } else if (model_id == Z8_C2_MODEL_BIRD) {
+                magic_ok = (bmagic == Z8_C2_BUNDLE_MAGIC && bver == 6u);
             } else {
                 magic_ok = (bmagic == Z8_M1_BUNDLE_MAGIC && (bver == 1u || bver == 5u));
             }
-            uint32_t n_regs = h[6];
-            int regs_ok = (n_regs == Z8_M1_NUM_REGS) ||
-                          (model_id == Z8_C2_MODEL_BIRD_C2 && bver == 6u && n_regs == 6u);
             if (!magic_ok || h[2] != Z8_M1_HDR_BYTES ||
                 tot <= Z8_M1_HDR_BYTES || tot > Z8_M1_QDATA_BUDGET_BYTES ||
-                !regs_ok) {
+                (model_id == Z8_C2_MODEL_BIRD ? (h[6] == 0u || h[6] > Z8_C2_BIRD_NUM_REGS)
+                                              : h[6] != Z8_M1_NUM_REGS)) {
                 err = Z8_M1_LERR_BAD_HDR;
                 break;
             }
@@ -1984,9 +2015,6 @@ static void m1_run_diag_bootstrap(Z8M1U384ArmState *st, Z8Core2LoaderExtTelem *e
     if (target_model == Z8_C2_MODEL_NONE) {
         st->load_err = Z8_M1_LERR_MODE_MISMATCH;
         st->last_err = Z8_M1_LERR_MODE_MISMATCH;
-        if (dflags & Z8_M1_DFLAG_CONTINUOUS) {
-            st->load_attempted = 0u;
-        }
         m1_sync_summary_word(st, ext);
         z8_ai_rg_release_reader(hub, Z8_AI_OWN_C2_M1);
         return;
@@ -1996,6 +2024,7 @@ static void m1_run_diag_bootstrap(Z8M1U384ArmState *st, Z8Core2LoaderExtTelem *e
     uint32_t tot = 0u, pay_crc = 0u, bmagic = 0u, bver = 0u;
     uint32_t err = m1_stream_bundle(st, ext, target_model, (uint8_t *)0, &tot, &pay_crc, &bmagic, &bver);
     if (err != Z8_M1_LERR_OK) {
+        st->read_done_us = m1_now_us();
         st->load_err = err;
         st->last_err = err;
         m1_sync_summary_word(st, ext);
@@ -2020,6 +2049,7 @@ static void m1_run_diag_bootstrap(Z8M1U384ArmState *st, Z8Core2LoaderExtTelem *e
     /* 5. Stage 2: IOMMU / Address Mapping Check ONLY (0 B QDATA write) */
     uint64_t pool_base = m1_get_dsp_pool();
     if (!m1_dram_ok(pool_base)) {
+        st->read_done_us = m1_now_us();
         st->load_err = Z8_M1_LERR_BAD_POOL;
         st->last_err = Z8_M1_LERR_BAD_POOL;
         m1_sync_summary_word(st, ext);
@@ -2030,6 +2060,7 @@ static void m1_run_diag_bootstrap(Z8M1U384ArmState *st, Z8Core2LoaderExtTelem *e
     uint32_t b_dsp = 0u, s_dsp = 0u;
     if (!m1_arm_to_dsp32(dst_va, tot, &b_dsp) ||
         !m1_arm_to_dsp32((uint64_t)(uintptr_t)st, (uint32_t)sizeof(Z8M1U384ArmState), &s_dsp)) {
+        st->read_done_us = m1_now_us();
         st->load_err = Z8_M1_LERR_IOMMU;
         st->last_err = Z8_M1_LERR_IOMMU;
         m1_sync_summary_word(st, ext);
@@ -2117,6 +2148,7 @@ static void m1_run_diag_bootstrap(Z8M1U384ArmState *st, Z8Core2LoaderExtTelem *e
     }
 
     m1_cache_op(dst, tot, 0);
+    st->consec_err           = 0u;
     st->load_err             = Z8_M1_LERR_OK;
     st->last_err             = Z8_M1_LERR_OK;
     st->active               = 1u;
@@ -2164,7 +2196,13 @@ static int m1_dispatch_recovery_slot29(Z8M1U384ArmState *st, Z8Core2LoaderExtTel
         return 0;
     }
 
-    m1_cache_op((void *)(uintptr_t)s29_in, 0x48u, 0);
+    /* Serialize s29_in ARM-VA normalization with Core 2 dispatch/probe on CPU2 (PART_M1). */
+    if (!z8_ai_rg_c2_trylock(rg, Z8_AI_C2_PART_M1)) {
+        st->last_err = Z8_M1_LERR_BUSY_SKIP;
+        return 0;
+    }
+    z8_m1_slot29_to_arm(s29_in);
+    z8_ai_rg_c2_unlock(rg, Z8_AI_C2_PART_M1);
 
     uint32_t next_seq = st->seq + 1u;
     if (next_seq == 0u) next_seq = 1u;
@@ -2197,23 +2235,21 @@ static int m1_dispatch_recovery_slot29(Z8M1U384ArmState *st, Z8Core2LoaderExtTel
  * even when Nikon stops submitting stock Slot 31/32!
  * Caller already holds Z8_M1_HO_ACTIVE_WORKER (does NOT hold Z8_AI_OWN_C2_M1 yet). */
 __attribute__((noinline))
-static int m1_active_execute_recovery_slot29(Z8M1U384ArmState *st, Z8Core2LoaderExtTelem *ext,
-                                             volatile Z8AiHubState *hub,
-                                             volatile Z8AiResGuardState *rg) {
+static uint32_t m1_active_execute_recovery_slot29(Z8M1U384ArmState *st, Z8Core2LoaderExtTelem *ext,
+                                                  volatile Z8AiHubState *hub,
+                                                  volatile Z8AiResGuardState *rg) {
     if (!st->qdata_clobbered) {
         ext->restore_pending = 0u;
         m1_sync_summary_word(st, ext);
-        return 1;
+        return Z8_M1_RERR_OK;
     }
     if (z8_ai_rg_m1_is_quarantined(rg)) {
-        st->last_err = Z8_M1_LERR_BUSY_SKIP;
-        return 0;
+        return Z8_M1_LERR_BUSY_SKIP;
     }
 
     uint32_t ep = 0u;
     if (!z8_ai_rg_acquire_reader(hub, Z8_AI_OWN_C2_M1, Z8_AI_RFLAG_CORE2_HW, &ep)) {
-        st->last_err = Z8_M1_LERR_BUSY_SKIP;
-        return 0;
+        return Z8_M1_LERR_BUSY_SKIP;
     }
 
     uint32_t reason = ext->last_restore_reason ? ext->last_restore_reason : Z8_M1_RREASON_MANUAL_DISARM;
@@ -2226,7 +2262,7 @@ static int m1_active_execute_recovery_slot29(Z8M1U384ArmState *st, Z8Core2Loader
             ext->restore_pending = 0u;
             m1_sync_summary_word(st, ext);
             z8_ai_rg_release_reader(hub, Z8_AI_OWN_C2_M1);
-            return 0;
+            return rerr;
         }
     }
 
@@ -2243,10 +2279,16 @@ static int m1_active_execute_recovery_slot29(Z8M1U384ArmState *st, Z8Core2Loader
         st->last_err         = Z8_M1_LERR_RESTORE_FAIL;
         m1_sync_summary_word(st, ext);
         z8_ai_rg_release_reader(hub, Z8_AI_OWN_C2_M1);
-        return 0;
+        return Z8_M1_RERR_BAD_S29_PARAM;
     }
 
-    m1_cache_op((void *)(uintptr_t)s29_in, 0x48u, 0);
+    /* Serialize s29_in ARM-VA normalization under CPU1 Core 2 Bakery lock (PART_DISPATCH),
+     * then unlock BEFORE m1_submit_slot29_sync() (which acquires PART_DISPATCH internally). */
+    if (!z8_ai_rg_c2_trylock(rg, Z8_AI_C2_PART_DISPATCH)) {
+        goto defer_after_copy;
+    }
+    z8_m1_slot29_to_arm(s29_in);
+    z8_ai_rg_c2_unlock(rg, Z8_AI_C2_PART_DISPATCH);
 
     uint32_t next_seq = st->seq + 1u;
     if (next_seq == 0u) next_seq = 1u;
@@ -2258,7 +2300,6 @@ static int m1_active_execute_recovery_slot29(Z8M1U384ArmState *st, Z8Core2Loader
     ext->restore_inflight = 1u;
     ext->restore_pending  = 0u;
     ext->restore_state    = Z8_M1_RESTORE_SLOT29_INFLIGHT;
-    ext->restore_slot29_submits++;
     ext->restore_submit_us = m1_now_us();
 
     uint32_t dt_us = 0u, dsp_st = 0xDEADBEEFu;
@@ -2266,12 +2307,14 @@ static int m1_active_execute_recovery_slot29(Z8M1U384ArmState *st, Z8Core2Loader
 
     uint64_t now = m1_now_us();
     ext->restore_inflight    = 0u;
+    __atomic_store_n(&rg->m1_inflight_seq, 0u, __ATOMIC_SEQ_CST);
+    if (s29_rc == Z8_AI_C2_SLOT29_DEFERRED) goto defer_after_copy;
+
+    ext->restore_slot29_submits++;
     ext->restore_complete_us = now;
     ext->t_restore_slot29_us = dt_us ? dt_us : m1_delta_u32(now, ext->restore_submit_us);
     ext->slot29_last_dsp_st  = dsp_st;
-    __atomic_store_n(&rg->m1_inflight_seq, 0u, __ATOMIC_SEQ_CST);
 
-    int ok = 0;
     if (s29_rc == 0 && dsp_st == 0u) {
         st->qdata_clobbered   = 0u;
         st->safe_bypass_ping  = 0u;
@@ -2293,7 +2336,6 @@ static int m1_active_execute_recovery_slot29(Z8M1U384ArmState *st, Z8Core2Loader
         uint32_t next_ep = __atomic_load_n(&rg->m1_model_epoch, __ATOMIC_SEQ_CST) + 1u;
         if (next_ep == 0u) next_ep = 1u;
         __atomic_store_n(&rg->m1_model_epoch, next_ep, __ATOMIC_SEQ_CST);
-        ok = 1;
     } else {
         st->safe_bypass_ping = 1u;
         st->active           = 0u;
@@ -2307,7 +2349,18 @@ static int m1_active_execute_recovery_slot29(Z8M1U384ArmState *st, Z8Core2Loader
 
     m1_sync_summary_word(st, ext);
     z8_ai_rg_release_reader(hub, Z8_AI_OWN_C2_M1);
-    return ok;
+    return ext->restore_err;
+
+defer_after_copy:
+    /* The loader can start quiescing between the M1 lease and the dispatch
+     * lease. Stock QDATA is already in place, so the old model must stay
+     * inactive until Slot 29 finishes or a new model is loaded. */
+    st->active = st->rt_inited = st->dual_fresh = 0u;
+    ext->restore_state = Z8_M1_RESTORE_COPY_DONE;
+    ext->restore_pending = 1u;
+    m1_sync_summary_word(st, ext);
+    z8_ai_rg_release_reader(hub, Z8_AI_OWN_C2_M1);
+    return Z8_M1_LERR_BUSY_SKIP;
 }
 
 __attribute__((noinline))
@@ -2396,6 +2449,18 @@ void pb_m1_on_submit(void *req_ptr) {
         m1_arm_disarm_or_restore(st, ext, Z8_M1_RREASON_SAFE_BYPASS);
     }
 #endif
+
+    /* Re-arm continuous bootstrap ONLY when subject mode actually changes away from a
+     * mismatched mode (eliminates 30 Hz synchronous FAT32 open() storm while staying
+     * in People/Birds/Airplanes/Off!). */
+    if (!safe_now && st->slot29_done && st->load_attempted && !st->active &&
+        !st->qdata_clobbered && !ext->restore_pending && !ext->restore_inflight &&
+        !st->safe_bypass_ping && (st->diag_flags & Z8_M1_DFLAG_CONTINUOUS) != 0u &&
+        st->load_err == Z8_M1_LERR_MODE_MISMATCH &&
+        m1_get_subj_mode() != ext->last_subj_mode) {
+        st->load_attempted = 0u;
+        st->stage_done     = 0u;
+    }
 
     /* Post-Slot-29 one-time bootstrap (or re-bootstrap after returning to target mode) */
     if (!safe_now && st->slot29_done && !st->load_attempted &&
@@ -2573,6 +2638,16 @@ void pb_m1_on_submit(void *req_ptr) {
     *(volatile uint64_t *)(rq + 0x10u) = (uint64_t)(st->state_dsp_va + 0x100u);
     *(volatile uint64_t *)(rq + 0x18u) = (uint64_t)(st->state_dsp_va + 0x140u);
     m1_sync_summary_word(st, ext);
+}
+
+/* Core 2 is about to start (z8_xm6_c2_on_core2_start): the runtime of Slot 36 has to be initialised again too. */
+void z8_m1_on_core2_start(void) {
+    Z8M1U384ArmState *st = m1_get_state_raw();
+
+    if (st && __atomic_load_n(&st->magic, __ATOMIC_ACQUIRE) == Z8_M1_ARM_MAGIC &&
+        __atomic_load_n(&st->version, __ATOMIC_ACQUIRE) == Z8_M1_ARM_VERSION) {
+        st->rt_inited = 0u;
+    }
 }
 
 uint32_t pb_m1_on_complete(uint32_t cb_code, void *req_ptr) {
@@ -2844,16 +2919,11 @@ uint32_t pb_m1_on_complete(uint32_t cb_code, void *req_ptr) {
             st->last_ani_cnt = (ac > 16u) ? 16u : ac;
             st->last_veh_cnt = (vc > 16u) ? 16u : vc;
             const volatile uint8_t *mgr = m1_get_mgr();
-            if (ext->active_model == Z8_C2_MODEL_BIRD_C2) {
-                m1_write_out_param(orig_out, (uint16_t)st->last_ani_cnt, st->resp.dual.ani_boxes);
-                st->dual_fresh = 0u;
-            } else {
-                m1_write_out_param((orig_slot == 31u) ? orig_out : (mgr ? *(const volatile uint64_t *)(mgr + 1040u) : 0u),
-                                   (uint16_t)st->last_ani_cnt, st->resp.dual.ani_boxes);
-                m1_write_out_param((orig_slot == 32u) ? orig_out : (mgr ? *(const volatile uint64_t *)(mgr + 1496u) : 0u),
-                                   (uint16_t)st->last_veh_cnt, st->resp.dual.veh_boxes);
-                st->dual_fresh = st->mode_a_alt ? 0u : 1u;
-            }
+            m1_write_out_param((orig_slot == 31u) ? orig_out : (mgr ? *(const volatile uint64_t *)(mgr + 1040u) : 0u),
+                               (uint16_t)st->last_ani_cnt, st->resp.dual.ani_boxes);
+            m1_write_out_param((orig_slot == 32u) ? orig_out : (mgr ? *(const volatile uint64_t *)(mgr + 1496u) : 0u),
+                               (uint16_t)st->last_veh_cnt, st->resp.dual.veh_boxes);
+            st->dual_fresh = st->mode_a_alt ? 0u : 1u;
 
             if (!(st->diag_flags & Z8_M1_DFLAG_CONTINUOUS)) {
                 m1_arm_disarm_or_restore(st, ext, Z8_M1_RREASON_ONESHOT_DONE);
@@ -3004,16 +3074,33 @@ int z8_m1_u384_active_tick(uint32_t *out_sleep_ms) {
     }
 #endif
 
-    /* In menu-driven Auto/Auto480 mode, allow seamless re-bootstrap after returning from Birds/People */
+    /* In menu-driven Auto/Auto480 mode:
+     * - Immediately re-bootstrap after returning from Birds/People (OK or MODE_MISMATCH).
+     * - Latch off permanently on ABSENT / corrupt bundle / SAFE.FLAG / DIAG_OFF (0 open storm).
+     * - Retry transient card/alloc/IOMMU errors up to 3 times with 1s/2s/4s exponential backoff. */
     if (st->load_attempted && !st->active && !st->qdata_clobbered &&
         !ext->restore_pending && !ext->restore_inflight && !st->safe_bypass_ping &&
-        ext->active_model == Z8_C2_MODEL_NONE && m1_get_subj_mode() == Z8_C2_SUBJ_AUTO) {
-        uint32_t mw_re = m1_read_menu_c2_word();
-        uint32_t cm_re = z8_nf_c2_word_mode(mw_re);
-        if ((mw_re & Z8_NF_C2_BIT_REQ_OVRD) == 0u &&
-            (cm_re == Z8_AF_C2_AUTO || cm_re == Z8_AF_C2_AUTO480)) {
-            st->load_attempted = 0u;
-            st->stage_done     = 0u;
+        ext->active_model == Z8_C2_MODEL_NONE &&
+        m1_get_subj_mode() == Z8_C2_SUBJ_AUTO) {
+        int rearm = (st->load_err == Z8_M1_LERR_OK || st->load_err == Z8_M1_LERR_MODE_MISMATCH);
+        if (!rearm && st->consec_err < 3u &&
+            (st->load_err == Z8_M1_LERR_READ_IO || st->load_err == Z8_M1_LERR_NO_BOUNCE ||
+             st->load_err == Z8_M1_LERR_BAD_POOL || st->load_err == Z8_M1_LERR_IOMMU ||
+             st->load_err == Z8_M1_LERR_BUSY_SKIP)) {
+            uint64_t backoff_us = UINT64_C(1000000) << st->consec_err;
+            if (m1_elapsed_us(st->read_done_us) >= backoff_us) {
+                st->consec_err++;
+                rearm = 1;
+            }
+        }
+        if (rearm) {
+            uint32_t mw_re = m1_read_menu_c2_word();
+            uint32_t cm_re = z8_nf_c2_word_mode(mw_re);
+            if ((mw_re & Z8_NF_C2_BIT_REQ_OVRD) == 0u &&
+                (cm_re == Z8_AF_C2_AUTO || cm_re == Z8_AF_C2_AUTO480)) {
+                st->load_attempted = 0u;
+                st->stage_done     = 0u;
+            }
         }
     }
 
@@ -3290,6 +3377,36 @@ uint32_t pb_c2_restore_qdata_now(uint32_t reason) {
     return rerr;
 }
 
+uint32_t pb_c2_restore_slot29_sync(uint32_t reason, uint32_t *out_dsp_st) {
+    if (out_dsp_st) *out_dsp_st = 0xDEADBEEFu;
+    Z8M1U384ArmState *st = m1_get_state_raw();
+    if (!st || __atomic_load_n(&st->magic, __ATOMIC_ACQUIRE) != Z8_M1_ARM_MAGIC ||
+        __atomic_load_n(&st->version, __ATOMIC_ACQUIRE) != Z8_M1_ARM_VERSION) {
+        if (out_dsp_st) *out_dsp_st = 0u;
+        return Z8_M1_RERR_OK;
+    }
+    Z8Core2LoaderExtTelem *ext = m1_get_ext();
+    if (!st->qdata_clobbered) {
+        if (out_dsp_st) *out_dsp_st = 0u;
+        return Z8_M1_RERR_OK;
+    }
+    if (!m1_ho_claim_active(ext)) {
+        return Z8_M1_LERR_BUSY_SKIP;
+    }
+    if (!st->qdata_clobbered) {
+        m1_ho_release_active(ext);
+        if (out_dsp_st) *out_dsp_st = 0u;
+        return Z8_M1_RERR_OK;
+    }
+    volatile Z8AiHubState *hub = m1_get_hub();
+    volatile Z8AiResGuardState *rg = z8_ai_rg_state();
+    ext->last_restore_reason = reason ? reason : Z8_M1_RREASON_MANUAL_DISARM;
+    uint32_t ret = m1_active_execute_recovery_slot29(st, ext, hub, rg);
+    if (out_dsp_st && ret != Z8_M1_LERR_BUSY_SKIP) *out_dsp_st = ext->slot29_last_dsp_st;
+    m1_ho_release_active(ext);
+    return ret;
+}
+
 uint32_t pb_c2_prepare_model(uint32_t target_model, uint32_t subj_mode, uint64_t img_arm_va) {
     Z8M1U384ArmState *st = m1_get_state();
     if (!st) return Z8_M1_LERR_SAFE_FLAG;
@@ -3307,8 +3424,7 @@ uint32_t pb_c2_prepare_model(uint32_t target_model, uint32_t subj_mode, uint64_t
         return Z8_M1_LERR_OK;
     }
     if (target_model != Z8_C2_MODEL_M1U384 &&
-        target_model != Z8_C2_MODEL_BIRD_C2 &&
-        target_model != Z8_C2_MODEL_FACE_C2) {
+        target_model != Z8_C2_MODEL_BIRD && target_model != Z8_C2_MODEL_FACE_C2) {
         return Z8_M1_LERR_BAD_REQ;
     }
     if (st->active && ext->active_model == target_model) {

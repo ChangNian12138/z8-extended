@@ -60,7 +60,7 @@ int z8_fs_stage_hdf_run_ex(uint32_t hdf_level, uint64_t shot_id, uint32_t count,
 
     if (count == 1U && analysis_index == 0U && !planes[0].is_full_res &&
         planes[0].format == Z8_FS_INT_FMT_NV12 &&
-        planes[0].width == 1024U && (planes[0].height == 682U || planes[0].height == 680U) &&
+        planes[0].width == 1024U && (planes[0].height == 682U || planes[0].height == 680U || planes[0].height == 576U) &&
         planes[0].y_stride >= 1024U && planes[0].c_stride >= 1024U &&
         planes[0].y_bytes >= (size_t)planes[0].y_stride * planes[0].height &&
         planes[0].c_bytes >= (size_t)planes[0].c_stride * (planes[0].height >> 1)) {
@@ -75,7 +75,8 @@ int z8_fs_stage_hdf_run_ex(uint32_t hdf_level, uint64_t shot_id, uint32_t count,
     if (count == 1U && analysis_index == 0U && !planes[0].is_full_res &&
         planes[0].format == Z8_FS_INT_FMT_NV12 &&
         planes[0].width == 1280U &&
-        planes[0].height >= 850U && planes[0].height <= 856U && (planes[0].height & 1U) == 0U &&
+        ((planes[0].height >= 850U && planes[0].height <= 856U) || planes[0].height == 720U) &&
+        (planes[0].height & 1U) == 0U &&
         planes[0].y_stride >= 1280U && planes[0].c_stride >= 1280U &&
         planes[0].y_bytes >= (size_t)planes[0].y_stride * planes[0].height &&
         planes[0].c_bytes >= (size_t)planes[0].c_stride * (planes[0].height >> 1)) {
