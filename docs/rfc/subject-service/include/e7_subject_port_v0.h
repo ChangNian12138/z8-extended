@@ -5,8 +5,11 @@
 #define E7_SUBJECT_PORT_V0_H
 #include "e7_subject_service_v0.h"
 #define E7_PORT_REVISION 5u
-/* COPROC_RELOAD: the Port can reset, rewrite and cold-start the coprocessor
- * inside apply and restore_factory. Without it no plan may change its code. */
+/* COPROC_RELOAD allows the Port to reset, rewrite and cold-start the
+ * coprocessor inside apply and restore_factory. Its own ready signal can
+ * return during the handshake. An independent gate must still block all
+ * external submissions until commit. Without this capability no plan may
+ * change coprocessor code. */
 enum { E7_PORT_STATIC=1u, E7_PORT_LIVE=2u, E7_PORT_COPROC_RELOAD=4u };
 enum { E7_MATCH=1, E7_DIFFERENT=2, E7_UNPROVEN=3 };
 typedef struct E7Prepared E7Prepared;
@@ -22,8 +25,10 @@ typedef struct {
      * activation advanced by one. */
     int32_t (*reserve)(void *, E7Plan *);
     void (*unreserve)(void *, uint64_t resources);
-    /* Reads every file it needs. E7_BUSY: internal storage was remounted during a
-     * read. Nothing is kept and the worker may try again from the first byte. */
+    /* Read, verify and close files before close_gate, free of accelerator
+     * locks. Persist settings asynchronously after commit. The Port ensures
+     * DMA coherency in both directions. On a remount during a read, discard
+     * partial data and return E7_BUSY for a bounded retry from byte zero. */
     int32_t (*prepare)(void *, const E7Plan *, E7Prepared **);
     void (*release)(void *, E7Prepared *);
     /* All times below are absolute monotonic deadlines in microseconds.
@@ -41,9 +46,10 @@ typedef struct {
      * stale, because recovery does not depend on the request or the card. */
     int32_t (*commit)(void *, E7Prepared *, const E7Plan *, uint64_t health,
                       uint32_t target, uint64_t deadline);
-    /* After commit, gate open. Make a session that started earlier pick up the
-     * committed owner and icon. Idempotent, never by synthetic shutter or AF-ON
-     * input. Failure keeps the commit and is retried from the service worker. */
+    /* After commit, gate open. Track detection and HUD independently. Retry
+     * only pending work, without synthetic shutter or AF-ON input. Check
+     * e7_same_stamp before each retry and under owner synchronization at each
+     * publication. Discard stale work. Pending refresh keeps the commit. */
     int32_t (*refresh)(void *, E7Stamp, uint64_t deadline);
     void (*isolate)(void *, uint64_t resources); /* idempotent, also after commit */
 } E7SubjectPortV0;

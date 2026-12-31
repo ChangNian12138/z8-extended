@@ -1,9 +1,9 @@
 # 03 · EXPEED 7 AF Extensions RFC v0.2
 
-**评审稿 · 双眼接口供本轮评审 · 异步事件接口为探索性附录**　[总览](README.md) · [主体服务](01-subject-service.md) · [主体包](02-subject-package.md)  
+**第 4 节同帧双眼接口已冻结 · 异步事件接口为探索性附录**　[总览](README.md) · [主体服务](01-subject-service.md) · [主体包](02-subject-package.md)
 [异步与测距接口](include/e7_af_extensions_v0.h) · [同帧双眼接口](include/e7_af_strategy_v0.h)
 
-**Decision requested.** Please review the same-frame eye profile in section 4, which is meant for BH-02d. Its candidate limit, eye roles and input rules apply only within that profile. Native Bird AF and VIP keep their existing state machines and timings. The event adapter in section 2 is exploratory. No runtime depends on it yet, and it should not hold up the rest of the RFC.
+**Frozen contract.** Section 4 freezes the optional same-frame eye profile at source revision 3. On the documented 754 path, both trimmed dimensions must be positive and the longer side must meet the negotiated extent. During occlusion, return `E7_AF_OK` with two `E7_AF_NO_INDEX` values to advance the guard on frame acceptance and skip ordinary fallback. `E7_AF_PASS` discards staged changes and allows fallback. The event adapter in section 2 remains exploratory.
 
 ## 1. 接入方式由能力决定
 
@@ -49,15 +49,33 @@
 
 ## 4. 可选同帧双眼配置
 
-为保持评审连续性，`e7_af_strategy_v0.h` 单独保留 API 家族 0、修订 2。旧 v0.1 pick 函数签名需要重新编译。仅此配置使用 32 个候选、4 个输入、六种部位的上限。E7Session.epoch 为该实例局部代次，适配器另行绑定完整 E7Stamp，不能简单截断后复用。
+`e7_af_strategy_v0.h` 保留 API 家族 0，**采用源修订 3**。结构布局与修订 2 相同，但尺寸门槛与主动不选眼的语义有变化。注册时必须核对修订号并拒绝混用。仅此配置使用 32 个候选、4 个输入、六种部位的上限。E7Session.epoch 为实例局部代次，适配器另行绑定完整 E7Stamp，不能简单截断后复用。
 
-1. 先协商双 bank、同帧 HEAD、眼候选的有效来源及门槛。min_eye_px 只在能够说明尺寸坐标的分支上应用，0 表示原厂。建议按检测输入像素的短边衡量，待作者确认。必须在原厂尺寸过滤前生效。8 和 2 仅为 Z5II 示例，不能覆盖鸟类按类别、尺度和分支执行的过滤。
-2. 初始化未知父框为 0xFF。parent_index 指本帧 HEAD，head 仍是检测头来源标签。按同一画面平面使用 0–65535 左闭右开端点。V3.3C 的目标字段从来源字段读取，body ← body_alt、head ← head、eye_left ← eye_left，单眼保持 E7_SIDE_UNKNOWN。vehicle 暂作实验基线。
-3. 同一配置内串行消费有效输入，再调用 on_frame、可选 score、pick、roi。暂存排名和上下文。先沿用原选择，失效时取保留项中最高分，平分取最小索引。主目标缺失时两项均为 NO_INDEX。副眼为同一主体的另一只真实眼，禁止跨头、重复或虚构左右。父框不明且归属证据不足时退为单眼。只有主目标驱动当帧窗口。
-4. 允许左右切眼和取消，输入归菜单优先。E7_AF_DETECT_CROP 在此旧接口中保留禁用。需要未来裁剪时独立申请 E7_CROP。PASS 放弃该帧建议，FAULT 或非法输出撤销对应策略。模型可信时才可进入经过验证的基础处理。设备失步按服务规范隔离。
+### 4.1 尺寸与来源
+
+激活前协商双 bank、同帧 HEAD、候选来源和 `E7_AF_EYE_ADMISSION`。`requested_min_eye_px` 为请求值，`E7Session.min_eye_px` 为协商结果，0 沿用原厂过滤。非零门槛必须在原厂尺寸过滤丢弃候选前生效。Port 应先确认具体机型、网络和路径采用的坐标、裁边及比较规则，无法保证时不提供该能力。必需能力缺失按第 1 节处理。
+
+按 [Z5II C1.20 的 754 参考场景 S1](https://github.com/YCX81/z8-extended/issues/13#issuecomment-8191173192)，先用实际 ROI 参数反变换到 384×256 公共 AF 平面，中心计入偏移，宽高只缩放。对称裁边后的宽高必须均为正，再对通过其他条件的眼框检查 `max(w', h') >= extent`。7×8 可过 8 像素门槛。示例中的贴边 8×8 和 ROI 内 11×11 均变为 6×6，可过 2，无法过 8。8 与 2 只作该路径的对照值，其他机型和网络需分别验证，鸟类保留自身按类别、尺度和分支执行的过滤。
+
+同一帧候选映射到 `E7Frame.width × height` 所指的公共平面，端点左闭右开，取值范围 0–65535。未知父框初始化为 0xFF。`parent_index` 指本帧 HEAD，`head` 和 `bank` 保留为来源标签。V3.3C 的目标字段从来源字段读取，body ← body_alt、head ← head、eye_left ← eye_left，单眼保持 E7_SIDE_UNKNOWN。vehicle 暂作实验基线。
+
+### 4.2 选择与回退
+
+同一配置内串行消费有效输入，再调用 `on_frame`、可选 `score` 和 `pick`。排名与策略状态先暂存，在所属帧通过校验并被接受后才提交。按下表处理 `pick` 结果。
+
+| 返回值 | 行为 |
+|---|---|
+| `E7_AF_OK`，有主目标 | 主目标须在当前帧的保留项中。只有主目标可驱动当帧窗口或传给 `roi`。副眼若存在，必须是同帧保留项中同一主体的另一只真实眼。禁止跨头、重复或虚构左右。父框不明且归属证据不足时退为单眼。 |
+| `E7_AF_OK`，两项均为 `E7_AF_NO_INDEX` | 策略主动不选眼。接受该帧时保留保护计数的更新。跳过默认项、最高分回退和 `roi`。Port 可沿用原生保持，或在确认归属后退回同一头部。不得重新选中被压制的眼，也不得切到其他头部。 |
+| `E7_AF_PASS` | 策略放弃该帧建议，丢弃暂存的选择和策略状态变更。普通回退优先沿用有效默认项，失效时取保留项中最高分，平分取最小索引。无可用项时不选目标。 |
+| `E7_AF_FAULT` 或非法输出 | 撤销对应策略。仅有副眼、主副索引相同、索引越界或指向未保留项均属非法。模型可信时才可进入经过验证的基础处理。设备失步按服务规范隔离。 |
+
+允许左右切眼和取消，输入归菜单优先。`E7_AF_DETECT_CROP` 在此接口中保留禁用。需要未来裁剪时独立申请 `E7_CROP`。
 
 ## 5. 验收与回归
 
 现有算法保持对照组。比较未接入、接入但未激活、激活三种构建的行为、RAM/栈/ROM、调度等待、掉帧、p50/p95/p99/最大延迟及异常次数。原生逐帧路径不得引入通用分配、卡访问、阻塞或强制 EL0 往返。未激活扩展不分配策略上下文。旁路不调用策略。
 
-鸟类增加多鸟、树枝遮挡、快速转向、延迟副路、反复切换及重新捕获。真实模型评估分别报告 Idle 800/801、AF-ON 600/400 的负样本净帧率，并报告误锁、头眼命中和合焦结果。VIP 验证未知身份、运动误关联、图库内容保持和照片录像切换。双路检查撕裂、原厂提交优先、过期结果及资源完全归还。BH-02d 另需作者的连续帧向量验证。模拟器框跟随不能替代实拍合焦。
+鸟类增加多鸟、树枝遮挡、快速转向、延迟副路、反复切换及重新捕获。真实模型评估分别报告 Idle 800/801、AF-ON 600/400 的负样本净帧率，并报告误锁、头眼命中和合焦结果。VIP 验证未知身份、运动误关联、图库内容保持和照片录像切换。双路检查撕裂、原厂提交优先、过期结果及资源完全归还。模拟器框跟随不能替代实拍合焦。
+
+BH-02d 另按[作者的参考场景](https://github.com/YCX81/z8-extended/issues/13#issuecomment-8191173192)验收。S2 第 3–5 帧、S3 第 2–4 帧、S8 第 2 帧的默认项均指向对侧眼。BH-02d 在这 7 帧必须返回 `E7_AF_OK` 和两个 `E7_AF_NO_INDEX`。验收时分别检查最终回退和保护计数。S3 第 5 帧为连续第 4 个单眼帧，此时才允许翻侧，副眼必须为空。S8 还需确认另一头部的候选未受影响。S4–S7 需补齐逐帧输入后再做完整回放。各机型在单眼期间保留计时器、参考眼坐标重合时的处理差异应单独记录。校验参考数据或索引合法性无法证明策略已经按预期运行。

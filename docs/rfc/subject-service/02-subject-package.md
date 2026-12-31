@@ -1,8 +1,8 @@
 # 02 · EXPEED 7 Subject Package RFC v0.2
 
-**评审稿 · 兼容现有 ZSP2**　[总览](README.md) · [主体服务](01-subject-service.md) · [AF 扩展](03-af-extensions.md) · [内部包视图](include/e7_subject_package_v0.h) · [ZSP2 适配](include/e7_zsp2_adapter_v0.h)
+**首版包接口已冻结 · 兼容 ZSP2 v2**　[总览](README.md) · [主体服务](01-subject-service.md) · [AF 扩展](03-af-extensions.md) · [内部包视图](include/e7_subject_package_v0.h) · [ZSP2 适配](include/e7_zsp2_adapter_v0.h)
 
-**Decision requested.** Keep the single-model ZSP2 reader. Resolve legacy assets and native runtimes into the same internal package description. Select a built-in strategy by subject key, layout and part map, so new weights need no firmware update. Validate formats per role and compatibility across roles. The review manifests below do not define a new on-card format.
+**Frozen contract.** The ZSP2 v2 byte format stays unchanged. The package adapter resolves each subject by its key, network layout and part map. Register each new subject separately to opt into BH-02d. Compatible weight updates require no firmware change. The example manifests are test fixtures.
 
 ## 1. 三种输入，共用一份解析结果
 
@@ -64,9 +64,11 @@
 
 表中不含权重摘要。需要严格固定权重的原生模块在自己的验证器中保留该要求。
 
+**FurryKON 的授权范围。** [ye602a 在 #13 中确认](https://github.com/YCX81/z8-extended/issues/13#issuecomment-8191173192)，BH-02d 原创策略 C 源码及参考测试场景可按 `GPL-3.0-only OR CC-BY-NC-SA-4.0` 提供。实际引入时仍需核对各文件的许可声明。权重、RANK 表和图标继续遵循作者原有的数据许可及例外条款。本 RFC 未引入策略实现或模型资产。
+
 ## 4. 多模型角色与验证
 
-以下 JSON 是评审和测试夹具。现行卡端不解析这些文件。多模型分发容器及版本协商另行评审，本轮可先用原文件加载器注册。
+以下 JSON 仅用于说明和测试。现行卡端不解析这些文件。多模型分发容器及版本协商另行评审，现阶段沿用原文件加载器注册。
 
 | 夹具 | 角色与约束 |
 |---|---|
@@ -97,6 +99,6 @@
 | 跨机身一致性 | 原厂载荷 CRC32 `a00b1350`、V3.3C `eedc884b`，与 Z5II 和 Z6III 作者公布的数值相同。 |
 | 有效参数重建 | 从原厂只替换有效参数，重建完整 V3.3C 载荷差异 0 B。 |
 
-**仅限已核对的 pcnnp754-v1 布局。** 保持 ZSP2 总长 1,506,592 B。建议在导出和机身加载两端对额外槽位逐字节核对可信基线，不一致时拒绝。这一检查和下述非零次正规数检查均为新增提案，现有读取器只拒绝非有限值。有效 FP16 采用该配置的正常有限值或正负零规则，排除非零次正规数。展开的固定字节来源为本机可信基线。不截短物理流，不将该规则外推至其他 754 修订、700、740、744、750、Large-744 或第三方骨架。
+**仅限已核对的 pcnnp754-v1 布局。** 保持 ZSP2 总长 1,506,592 B。导出端和机身加载端须按该布局逐字节核对额外槽位与可信基线，不一致时拒绝。现有通用读取器的数值检查只拒绝非有限值，槽位和非零次正规数检查由该布局的验证器补足。有效 FP16 采用该配置的正常有限值或正负零规则，排除非零次正规数。展开的固定字节来源为本机可信基线。不截短物理流，不将该规则外推至其他 754 修订、700、740、744、750、Large-744 或第三方骨架。
 
 [主体样例](examples/SUBJECT.JSON) 与 [对焦样例](examples/FOCUS.JSON) 沿用 V3.3C 映射。旧 ID `ye602a.furrykon.v33c.zsp2` 改为 `ye602a.furrykon` 后，运行时键从 `734b41df` 变为 `6fd05601`，仅 ID 与头 CRC 字段变化。两份包及各阶段摘要见[完整记录](evidence/754-comparison.json)。

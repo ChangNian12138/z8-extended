@@ -8,6 +8,15 @@ typedef struct { const E7Runtime *rt; void *ctx; E7Plan plan; } E7Owner; /* rt N
 typedef struct { uint64_t change, recover, refresh; } E7Deadlines;       /* absolute, ascending */
 typedef struct { uint32_t target, state; int32_t error; } E7Outcome;     /* target 0: nothing changed */
 
+/* The worker owns a synchronized snapshot. A queued job carries only the stamp.
+ * The Port rechecks it before publication. Discard E7_STALE without changing
+ * the replacement owner's state. Never retry the whole switch for a redraw. */
+static inline int32_t e7_refresh_ref(const E7SubjectPortV0 *p, const E7Owner *live,
+                                     E7Stamp job, uint64_t deadline) {
+    if (!live || !e7_same_stamp(live->plan.stamp,job)) return E7_STALE;
+    return p->refresh(p->ctx,job,deadline);
+}
+
 static inline E7Outcome e7_switch_ref(const E7SubjectPortV0 *p, E7Owner *live,
                                      const E7Runtime *rt, E7Plan plan, E7Deadlines t) {
     E7Outcome out={E7_NO_TARGET,live->rt?E7_STAGE_RUNNING:E7_STAGE_READY,E7_OK};
@@ -96,7 +105,11 @@ recover:
 
 refresh:
     out.state=live->rt?E7_STAGE_RUNNING:E7_STAGE_READY;
-    if (p->refresh(p->ctx,live->plan.stamp,t.refresh)!=E7_OK) out.state=E7_STAGE_ATTACHED;
+    /* STALE cancels this job. Only a pending refresh should be retried. */
+    {
+        int32_t result=e7_refresh_ref(p,live,live->plan.stamp,t.refresh);
+        if (result!=E7_OK && result!=E7_STALE) out.state=E7_STAGE_ATTACHED;
+    }
 stop:
     if (ctx) rt->deactivate(ctx);
 release:

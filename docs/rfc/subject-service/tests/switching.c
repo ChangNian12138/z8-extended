@@ -14,6 +14,8 @@ static struct {
     uint64_t media, mount;
     uint32_t match;
     E7Prepared prepared;
+    E7Stamp published;
+    int ready, early_af, delay_icon, icon, changes, redraws;
 } w;
 static int ctx_id[4]={0,1,2,3};
 static int fails(void) {
@@ -45,11 +47,23 @@ static int32_t p_compare(void *c,E7Prepared *o,uint64_t d,uint32_t *m) { (void)c
 static int32_t p_apply(void *c,E7Prepared *o,uint64_t d) {
     (void)c; (void)o; (void)d; assert(!w.gate && !w.writing[OLD] && !w.inflight);
     w.wrote=1; w.model=0; /* half written if it fails */
-    STEP; w.model=w.to_stock?STOCK:NEW; return 0;
+    w.ready=0;
+    STEP; w.model=w.to_stock?STOCK:NEW;
+    w.ready=1; /* internal handshake alone must not publish this owner */
+    assert(!w.gate);
+    return 0;
 }
-static int32_t p_restore(void *c,E7Prepared *o,uint64_t d) { (void)c; (void)o; (void)d; assert(!w.gate && !w.writing[NEW] && !w.writing[OLD] && !w.inflight); w.wrote=1; w.model=0; STEP; w.model=STOCK; return 0; }
+static int32_t p_restore(void *c,E7Prepared *o,uint64_t d) {
+    (void)c; (void)o; (void)d;
+    assert(!w.gate && !w.writing[NEW] && !w.writing[OLD] && !w.inflight);
+    w.wrote=1; w.ready=0; w.model=0;
+    STEP; w.model=STOCK; w.ready=1;
+    assert(!w.gate);
+    return 0;
+}
 static int32_t p_verify(void *c,E7Prepared *o,uint32_t t,uint64_t d) {
     (void)c; (void)o; (void)d; STEP;
+    assert(w.ready && !w.gate);
     return w.model==(t==E7_FACTORY?STOCK:NEW)?0:E7_REJECT;
 }
 static int32_t p_bind(void *c,E7Prepared *o,uint32_t t,uint64_t d) { (void)c; (void)o; (void)d; assert(!w.gate && !w.inflight); w.wrote=1; w.route=0; STEP; w.route=t==E7_FACTORY?STOCK:NEW; return 0; }
@@ -59,9 +73,20 @@ static int32_t p_commit(void *c,E7Prepared *o,const E7Plan *p,uint64_t h,uint32_
     STEP;
     if (t!=E7_FACTORY && p->stamp.media!=w.media) return E7_STALE;
     w.owner=t==E7_FACTORY?STOCK:t==E7_PREVIOUS?w.owner:NEW;
+    assert(w.ready);
+    w.published=p->stamp;
+    if (w.early_af) w.session=w.owner;
     w.gate=1; return 0;
 }
-static int32_t p_refresh(void *c,E7Stamp s,uint64_t d) { (void)c; (void)s; (void)d; assert(w.gate); STEP; w.session=w.owner; return 0; }
+static int32_t p_refresh(void *c,E7Stamp s,uint64_t d) {
+    (void)c; (void)d; assert(w.gate); STEP;
+    /* Model the Port's synchronized check and update. */
+    if (!e7_same_stamp(w.published,s) || w.media!=s.media) return E7_STALE;
+    if (w.session!=w.owner) { w.session=w.owner; ++w.changes; }
+    if (w.delay_icon) return E7_BUSY;
+    if (w.icon!=w.owner) { w.icon=w.owner; ++w.redraws; }
+    return 0;
+}
 static void p_isolate(void *c,uint64_t r) { (void)c; (void)r; w.gate=0; w.isolated=1; }
 static const E7SubjectPortV0 port={E7_PORT_REVISION,sizeof(port),E7_PORT_STATIC,NULL,p_reserve,p_unreserve,
     p_prepare,p_release,p_close,p_drain,p_compare,p_apply,p_restore,p_verify,p_bind,p_commit,p_refresh,p_isolate};
@@ -77,7 +102,7 @@ static unsigned seen[6], attached, cases, ejects, remounts;
 
 static E7Owner begin(int from_old,int to_new,uint32_t match) {
     int start=from_old?OLD:STOCK;
-    w=(__typeof__(w)){.gate=1,.model=start,.route=start,.owner=start,.session=start,.match=match,.media=1,.mount=1};
+    w=(__typeof__(w)){.gate=1,.ready=1,.icon=start,.model=start,.route=start,.owner=start,.session=start,.match=match,.media=1,.mount=1};
     if (match==E7_MATCH) w.model=to_new?NEW:STOCK; /* same bytes already resident */
     E7Owner live={0};
     live.plan.stamp=(E7Stamp){5,1,1,5};
@@ -154,7 +179,42 @@ static unsigned run(int from_old,int to_new,uint32_t match,unsigned a,unsigned b
     assert(!w.device && w.contexts==(live.rt!=NULL) && w.reserved==(o.target==E7_ISOLATED));
     return w.step;
 }
+/* Reproduce the observed split between detection and the HUD on a mock.
+ * Each changed generation is injected first before dispatch and then
+ * between dispatch and publication. No stale request may reach the HUD. */
+static void delayed_icon(void) {
+    E7Owner live=begin(0,1,E7_DIFFERENT);
+    E7Plan plan={2,{6,1,1,5},E7_PHOTO,E7_SELECTED,E7_CHANGE,NULL,0};
+    w.early_af=1;
+    w.delay_icon=1;
+    E7Outcome o=e7_switch_ref(&port,&live,&rt,plan,when);
+    assert(!o.error && o.target==E7_SELECTED && o.state==E7_STAGE_ATTACHED);
+    assert(w.gate && w.session==NEW && w.icon==STOCK && !w.changes && !w.redraws);
+    E7Stamp job=live.plan.stamp;
+    assert(e7_refresh_ref(&port,&live,job,400)==E7_BUSY);
+    w.delay_icon=0;
+    assert(e7_refresh_ref(&port,NULL,job,450)==E7_STALE);
+    E7Stamp moved[4]={job,job,job,job};
+    ++moved[0].activation; ++moved[1].mode; ++moved[2].media; ++moved[3].lease;
+    for (unsigned i=0;i<4;i++) {
+        unsigned step=w.step;
+        E7Owner next=live;
+        next.plan.stamp=moved[i];
+        assert(e7_refresh_ref(&port,&next,job,500)==E7_STALE && w.step==step);
+        w.published=moved[i];
+        assert(e7_refresh_ref(&port,&live,job,500)==E7_STALE && w.step==step+1);
+        assert(w.session==NEW && w.icon==STOCK && !w.changes && !w.redraws);
+    }
+    w.published=job;
+    assert(e7_refresh_ref(&port,&live,job,600)==E7_OK);
+    assert(e7_refresh_ref(&port,&live,job,700)==E7_OK);
+    assert(w.session==NEW && w.icon==NEW && !w.changes && w.redraws==1);
+    rt.deactivate(live.ctx);
+    puts("PASS: independent gate, active AF with delayed HUD, four stale stamps at two boundaries, one redraw");
+}
+
 int main(void) {
+    delayed_icon();
     assert(e7_port_ok(&port) && e7_runtime_ok(&rt));
     for (int from=0;from<2;from++) for (int to=0;to<2;to++)
         for (uint32_t match=E7_MATCH;match<=E7_UNPROVEN;match++) {

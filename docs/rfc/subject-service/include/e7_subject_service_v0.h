@@ -12,7 +12,8 @@ enum { E7_NO_TARGET=0, E7_FACTORY=1, E7_BASE=2, E7_SELECTED=3, E7_PREVIOUS=4, E7
 enum { E7_CHANGE=1, E7_AREA=2, E7_MODE=3, E7_EJECT=4, E7_BYPASS=5,
        E7_SHUTDOWN=6, E7_DEVICE_FAULT=7, E7_FORMAT=8,
        E7_REMOUNT=9 }; /* internal storage was mounted again, the card did not change */
-/* ATTACHED: committed, but the running detection session still has to be refreshed. */
+/* ATTACHED means committed with detection or HUD refresh pending.
+ * Detection can already be active while the old icon is still visible. */
 enum { E7_STAGE_READY=1, E7_STAGE_RUNNING=2, E7_STAGE_PAUSED=3, E7_STAGE_FAILED=4,
        E7_STAGE_ATTACHED=5 };
 typedef struct {
@@ -60,6 +61,8 @@ typedef struct {
     void (*deactivate)(void *);                /* once per successful prepare or adopt */
     int32_t (*get_status)(const void *, E7Status *);
 } E7Runtime;
+/* Compare a pending refresh with a coherent snapshot of the current owner.
+ * The caller must synchronize the final check with publication. */
 static inline int e7_same_stamp(E7Stamp a, E7Stamp b) {
     return a.activation && a.lease && a.activation==b.activation &&
            a.mode==b.mode && a.media==b.media && a.lease==b.lease;

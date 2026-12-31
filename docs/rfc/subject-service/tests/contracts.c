@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only
- * Isolated examples for the proposed contract, with mock rather than device resources. */
+ * Isolated v0.2 contract examples with mock device resources. */
 #include "e7_subject_port_v0.h"
 #include "e7_af_extensions_v0.h"
 #include "e7_runtime_registry_v0.h"

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only
- * A real FurryKON ZSP2 through the existing reader and the proposed adapter. */
+ * A real FurryKON ZSP2 through the existing reader and the v0.2 adapter. */
 #include "zsp2.h"
 #include "e7_zsp2_adapter_v0.h"
 #include <assert.h>
