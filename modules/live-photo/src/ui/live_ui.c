@@ -641,15 +641,22 @@ static __attribute__((section(".reserve_slot_a"),noinline,minsize)) void icon32_
             (void)FN(0x403f0b5c,uint32_t (*)(void *,void *))(d->surface,d->object);
         if(FN(0x403f0b58,void *(*)(uint32_t,void *))(0x7fe0u,d->surface)!=d->object) {
             valid=valid&&icon32_owner(d,p);
+#if defined(Z8_UI_LVGL) && Z8_UI_LVGL
+            uint32_t z8ui_erased=0u,z8ui_flushed=0u;
+#endif
             if(valid) {
                 uint32_t previously_painted=(u->icon_backing!=0)||(u->aux_backing!=0);
 #if defined(Z8_UI_LVGL) && Z8_UI_LVGL
                 if(!u->z8ui_face_mode && u->z8ui_release_pending) {
-                    if(icon32_flush_z8ui_release(d,p)) u->z8ui_release_pending=0u;
+                    z8ui_flushed=icon32_flush_z8ui_release(d,p)?1u:0u;
                 }
-                uint32_t pub_main=(u->z8ui_face_mode
-                    ?icon32_paint_z8ui(d,p,1,&u->icon_backing,d->scene,1u)
-                    :icon32_paint(d,p,1,&u->icon_backing))==1u;
+                uint32_t pub_main=0u;
+                if(u->z8ui_face_mode) {
+                    pub_main=icon32_paint_z8ui(d,p,1,&u->icon_backing,d->scene,1u)==1u;
+                    z8ui_erased=pub_main;
+                } else {
+                    pub_main=icon32_paint(d,p,1,&u->icon_backing)==1u;
+                }
 #else
                 uint32_t pub_main=icon32_paint(d,p,1,&u->icon_backing)==1u;
 #endif
@@ -665,8 +672,7 @@ static __attribute__((section(".reserve_slot_a"),noinline,minsize)) void icon32_
             }
             u->icon_backing=0;u->aux_backing=0;
 #if defined(Z8_UI_LVGL) && Z8_UI_LVGL
-            u->z8ui_face_mode=0u;
-            if(valid) u->z8ui_release_pending=0u;
+            icon32_z8ui_finish_hide(&u->z8ui_face_mode,&u->z8ui_release_pending,valid,z8ui_erased,z8ui_flushed);
 #endif
             atomic_store_explicit(&d->attached,0u,memory_order_release);
         }

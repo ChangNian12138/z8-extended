@@ -234,6 +234,19 @@ restore:
 static inline uint32_t icon32_paint(FxNativeDisplay *d,const FxNativeDisplayProfile *p,int erase,uintptr_t *last_backing) {
     return icon32_paint_scene(d,p,erase,last_backing,d->scene);
 }
+#if defined(Z8_UI_LVGL) && Z8_UI_LVGL
+static inline void icon32_z8ui_finish_hide(uint8_t *face_mode, uint8_t *release_pending,
+                                           uint32_t valid, uint32_t z8ui_erased,
+                                           uint32_t z8ui_flushed) {
+    uint8_t was_face = *face_mode;
+    *face_mode = 0u;
+    if (was_face) {
+        *release_pending = (valid && z8ui_erased) ? 0u : 1u;
+    } else if (valid && z8ui_flushed) {
+        *release_pending = 0u;
+    }
+}
+#endif
 #if defined(Z8_UI_LVGL) && Z8_UI_LVGL && !defined(V71R7_HOST_TEST)
 extern uint32_t z8_face_lvgl_paint_locked(int32_t vx,int32_t vy,int32_t vw,int32_t vh,
                                           int32_t surf_h,uint8_t clear_transp);

@@ -116,7 +116,8 @@ static uint32_t mock_host_sync_state(void *h, uint32_t v, uint32_t l, uint32_t f
     (void)h; (void)v; (void)l; (void)f;
     return 0u;
 }
-static uint32_t mock_host_close(void *h) { (void)h; return 0u; }
+static int g_mock_close_calls = 0;
+static uint32_t mock_host_close(void *h) { (void)h; ++g_mock_close_calls; return 0u; }
 static uint32_t g_mock_focus = 0u;
 static int g_mock_defer_pending = 0;
 static uint32_t mock_host_get_focus(const void *h) { (void)h; return g_mock_focus; }
@@ -417,6 +418,34 @@ int main(void) {
     memset(&m, 0, sizeof(m));
     assert(ext_z8ui_build_model(&u, &m) == 0);
     assert(m.rows[3].checked == 0u && m.rows[4].checked == 1u);
+
+    /* 8. Non-first-open Z8UI failure fallback (first_open==0, relayout==0) must close
+     *    the active host and reset u.bound=0 so apply_layout() still runs even when Z8UI
+     *    row_count and native 14-row fallback count are both 14 (5 dynamic modules). */
+    u.view = VIEW_ROOT;
+    u.bound = 1u;
+    u.z8ui_active = 1u;
+    u.z8ui_strip_back = 1u;
+    u.z8ui_content_hidden = 1u;
+    u.widgets_leased = 0u;
+    u.z8ui_host = (void *)(uintptr_t)0x1234u;
+    u.page = fake_page;
+    uint32_t z8ui_h = 0u;
+    uint32_t z8ui_cnt = ext_layout_and_hash(&u, z8ui_page(VIEW_ROOT), &g_snap, EXT_LANG_EN, 1u, &z8ui_h);
+    u.row_count = z8ui_cnt;
+    g_mock_close_calls = 0;
+    ext_z8ui_fallback_on_fail(&u, fake_page);
+    assert(g_mock_close_calls == 1);
+    assert(u.z8ui_active == 0u);
+    assert(u.z8ui_strip_back == 0u);
+    assert(u.z8ui_content_hidden == 0u);
+    assert(u.bound == 0u);
+    uint32_t fb2_h = 0u;
+    uint32_t fb2_cnt = ext_layout_and_hash(&u, z8ui_page(VIEW_ROOT), &g_snap, EXT_LANG_EN, 0u, &fb2_h);
+    assert(fb2_cnt == EXT_CHILD_ROWS);
+    /* Native render condition (!u.bound || relayout || fb2_cnt != u.row_count) MUST be true */
+    assert(!u.bound || fb2_cnt != u.row_count);
+    u.z8ui_host = NULL;
 
     printf("PASS: Z8UI dynamic feature model + Bird AF settings + Safe Bypass native fallback\n");
     return 0;

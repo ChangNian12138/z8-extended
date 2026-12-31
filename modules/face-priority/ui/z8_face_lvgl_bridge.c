@@ -20,8 +20,15 @@ extern void *memset(void *dst, int c, size_t n);
 #define Z8_FACE_LVGL_SEC
 #endif
 
+#ifndef V71R7_HOST_TEST
 #define Z8_ROM_LANGUAGE()         (((uint32_t (*)(void))(uintptr_t)UINT64_C(0x4032db54))())
 #define Z8_ROM_HEAP_ALLOC(sz, fl) (((void *(*)(uint32_t, uint32_t))(uintptr_t)UINT64_C(0x40d2c408))((sz), (fl)))
+#else
+extern uint32_t z8_face_bridge_test_lang(void);
+extern void *z8_face_bridge_test_alloc(uint32_t sz, uint32_t fl);
+#define Z8_ROM_LANGUAGE()         z8_face_bridge_test_lang()
+#define Z8_ROM_HEAP_ALLOC(sz, fl) z8_face_bridge_test_alloc((sz), (fl))
+#endif
 
 typedef struct {
     z8_font_chain_t    chain;
@@ -69,6 +76,28 @@ static Z8_FACE_LVGL_SEC bool z8_shared_font_rasterize_a8(void *ud, uint32_t unic
     return ft->rasterize_a8(&sl->chain, sl->scratch, unicode, dst, stride, box_w, box_h);
 }
 
+static Z8_FACE_LVGL_SEC void z8_shared_font_apply(const Z8UiEntryTableAbi *tbl,
+                                                  const z8_font_entry_table_t *ft,
+                                                  void *host, volatile Z8UiSharedState *st,
+                                                  Z8SharedFontGlue *fg, uint32_t lang) {
+    static const uint16_t k_px[3] = { 28u, 24u, 19u };
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        fg->slots[i].scratch = &fg->scratch;
+        if (!ft->chain_init_stock(&fg->slots[i].chain, lang, k_px[i])) return;
+        fg->provs[i].get_glyph_dsc = z8_shared_font_get_dsc;
+        fg->provs[i].rasterize_a8  = z8_shared_font_rasterize_a8;
+        fg->provs[i].user_data     = &fg->slots[i];
+    }
+    if (tbl->host_set_fonts(host,
+                            &fg->provs[0], fg->slots[0].chain.line_height, fg->slots[0].chain.base_line,
+                            &fg->provs[1], fg->slots[1].chain.line_height, fg->slots[1].chain.base_line,
+                            &fg->provs[2], fg->slots[2].chain.line_height, fg->slots[2].chain.base_line) == 0u) {
+        fg->lang = lang;
+        fg->ready = 1u;
+        __atomic_store_n(&st->font_lang, lang, __ATOMIC_RELEASE);
+    }
+}
+
 Z8_FACE_LVGL_SEC void *z8_z8ui_shared_host_get(uint32_t lang) {
     const Z8UiEntryTableAbi *tbl = z8_face_entry_get();
     if (!tbl || !tbl->host_bytes) return NULL;
@@ -98,7 +127,6 @@ Z8_FACE_LVGL_SEC void *z8_z8ui_shared_host_get(uint32_t lang) {
     void *host = (void *)hp;
     const z8_font_entry_table_t *ft = z8_font_entry_get();
     if (ft && tbl->host_set_fonts) {
-        static const uint16_t k_px[3] = { 28u, 24u, 19u };
         uintptr_t fp = __atomic_load_n(&st->shared_font_glue, __ATOMIC_ACQUIRE);
         if (fp == 0u) {
             uintptr_t exp = 0u;
@@ -107,26 +135,7 @@ Z8_FACE_LVGL_SEC void *z8_z8ui_shared_host_get(uint32_t lang) {
                 Z8SharedFontGlue *fg = (Z8SharedFontGlue *)Z8_ROM_HEAP_ALLOC((uint32_t)sizeof(Z8SharedFontGlue), 0u);
                 if (fg) {
                     memset(fg, 0, sizeof(Z8SharedFontGlue));
-                    int ok = 1;
-                    for (uint32_t i = 0u; i < 3u; ++i) {
-                        fg->slots[i].scratch = &fg->scratch;
-                        if (!ft->chain_init_stock(&fg->slots[i].chain, lang, k_px[i])) {
-                            ok = 0;
-                            break;
-                        }
-                        fg->provs[i].get_glyph_dsc = z8_shared_font_get_dsc;
-                        fg->provs[i].rasterize_a8  = z8_shared_font_rasterize_a8;
-                        fg->provs[i].user_data     = &fg->slots[i];
-                    }
-                    if (ok) {
-                        fg->lang = lang;
-                        fg->ready = 1u;
-                        __atomic_store_n(&st->font_lang, lang, __ATOMIC_RELEASE);
-                        (void)tbl->host_set_fonts(host,
-                                                  &fg->provs[0], fg->slots[0].chain.line_height, fg->slots[0].chain.base_line,
-                                                  &fg->provs[1], fg->slots[1].chain.line_height, fg->slots[1].chain.base_line,
-                                                  &fg->provs[2], fg->slots[2].chain.line_height, fg->slots[2].chain.base_line);
-                    }
+                    z8_shared_font_apply(tbl, ft, host, st, fg, lang);
                     fp = (uintptr_t)fg;
                     __atomic_store_n(&st->shared_font_glue, fp, __ATOMIC_RELEASE);
                 } else {
@@ -138,27 +147,7 @@ Z8_FACE_LVGL_SEC void *z8_z8ui_shared_host_get(uint32_t lang) {
         } else if (fp > 1u) {
             Z8SharedFontGlue *fg = (Z8SharedFontGlue *)fp;
             if (!fg->ready || fg->lang != lang) {
-                int ok = 1;
-                for (uint32_t i = 0u; i < 3u; ++i) {
-                    fg->slots[i].scratch = &fg->scratch;
-                    if (!ft->chain_init_stock(&fg->slots[i].chain, lang, k_px[i])) {
-                        ok = 0;
-                        break;
-                    }
-                    fg->provs[i].get_glyph_dsc = z8_shared_font_get_dsc;
-                    fg->provs[i].rasterize_a8  = z8_shared_font_rasterize_a8;
-                    fg->provs[i].user_data     = &fg->slots[i];
-                }
-                if (ok) {
-                    if (tbl->host_set_fonts(host,
-                                            &fg->provs[0], fg->slots[0].chain.line_height, fg->slots[0].chain.base_line,
-                                            &fg->provs[1], fg->slots[1].chain.line_height, fg->slots[1].chain.base_line,
-                                            &fg->provs[2], fg->slots[2].chain.line_height, fg->slots[2].chain.base_line) == 0u) {
-                        fg->lang = lang;
-                        fg->ready = 1u;
-                        __atomic_store_n(&st->font_lang, lang, __ATOMIC_RELEASE);
-                    }
-                }
+                z8_shared_font_apply(tbl, ft, host, st, fg, lang);
             }
         }
     }

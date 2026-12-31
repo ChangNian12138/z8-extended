@@ -827,6 +827,22 @@ static void ext_z8ui_mirror_focus(ExtUiCtx *u, const ExtZ8UiEntryTable *tbl) {
 }
 
 EXT_Z8UI_SEC_AUX
+static void ext_z8ui_close(ExtUiCtx *u);
+
+EXT_Z8UI_SEC_AUX
+static void ext_z8ui_fallback_on_fail(ExtUiCtx *u, uint8_t *page) {
+    if (u->z8ui_active) {
+        ext_z8ui_close(u);
+    }
+    if (u->z8ui_content_hidden) {
+        ext_z8ui_set_native_content_vis(page, 1u);
+        u->z8ui_content_hidden = 0u;
+    }
+    u->z8ui_active = 0u;
+    u->z8ui_strip_back = 0u;
+    u->bound = 0u;
+}
+
 static void ext_z8ui_close(ExtUiCtx *u) {
     if (!u) return;
     const ExtZ8UiEntryTable *tbl = ext_z8ui_table();
@@ -1786,13 +1802,7 @@ static void render_view(ExtUiCtx *u, uint8_t *page, int relayout, int restore_ro
             return;
         }
         /* Z8UI open/alloc failed: restore native content and fall back to native 0x5D5. */
-        if (u->z8ui_content_hidden) {
-            ext_z8ui_set_native_content_vis(page, 1u);
-            u->z8ui_content_hidden = 0u;
-        }
-        u->z8ui_active = 0u;
-        u->z8ui_strip_back = 0u;
-        if (first_open) u->bound = 0u;
+        ext_z8ui_fallback_on_fail(u, page);
         cnt = ext_layout_and_hash(u, table, &snap, lang, 0u, &h);
     }
 #else

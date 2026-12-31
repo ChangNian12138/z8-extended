@@ -869,8 +869,22 @@ PY
   "${GC_LD_FLAGS[@]}" -o "$TMPDIR_TESTS/test_z8ui_features_host"
 "$TMPDIR_TESTS/test_z8ui_features_host"
 
+echo "Host ASan+UBSan: Z8UI LiveView release-pending transition & shared font init retry (test_z8ui_lifecycle_host.c)"
+"$CC" "${ASAN_FLAGS[@]}" -DV71R7_HOST_TEST=1 \
+  -I"$ROOT/core/include" \
+  -I"$ROOT/core/display/include" \
+  -I"$ROOT/core/font/include" \
+  -I"$ROOT/core/ui" \
+  -I"$ROOT/modules/live-photo/src/ui" \
+  -I"$ROOT/modules/face-priority/ui" \
+  "$ROOT/tests/test_z8ui_lifecycle_host.c" \
+  "$ROOT/modules/face-priority/ui/z8_face_lvgl_bridge.c" \
+  -o "$TMPDIR_TESTS/test_z8ui_lifecycle_host"
+"$TMPDIR_TESTS/test_z8ui_lifecycle_host"
+
 echo "Host ASan+UBSan: modules/card-wav adapter, burst types A-E, Live Photo hook, relocated IDs and WAV/profile codec (test_card_wav_host.c)"
 "$CC" "${ASAN_FLAGS[@]}" -DCARD_WAV_HOST_TEST=1 \
+  -I"$ROOT/core/include" \
   -I"$ROOT/modules/card-wav/src" \
   "$ROOT/tests/test_card_wav_host.c" \
   "$ROOT/modules/card-wav/src/adapter.c" \
