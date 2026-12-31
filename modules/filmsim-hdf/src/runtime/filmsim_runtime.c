@@ -1958,7 +1958,12 @@ static void filmsim_photo_worker_step(struct filmsim_runtime_context *ctx)
                 }
             }
         }
-        z8_nfsp_worker_pair(pick, peer);
+        struct z8_nfsp_pipe_ctx pipe;
+        pipe.slot_count = Z8_NFSP_SLOT_COUNT;
+        for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
+            pipe.slots[i] = slots[i];
+        }
+        z8_nfsp_worker_pair_pipe(pick, peer, &pipe);
     } else {
         for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
             if (ph[i] != Z8_NFSP_IDLE && ph[i] != Z8_NFSP_PENDING) {

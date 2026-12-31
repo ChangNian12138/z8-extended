@@ -16,9 +16,11 @@
 
 #if defined(__aarch64__) && defined(__ELF__) && !defined(FILMSIM_HOST_TEST) && !defined(V71R7_HOST_TEST)
 #define XM6_PIPE_SECT __attribute__((section(".face_reid_p0.text.photo_pipe"),noinline,minsize))
+#define XM6_NFSP_PIPE_SECT __attribute__((section(".nfsp_pipe"),noinline))
 #define XGP_TEXT __attribute__((section(".core2_hd.xgp"),noinline,minsize))
 #else
 #define XM6_PIPE_SECT
+#define XM6_NFSP_PIPE_SECT
 #define XGP_TEXT
 #endif
 
@@ -1926,7 +1928,7 @@ static uint32_t xm6_calc_grain_strip_rows(uint32_t width, uint32_t height)
     if ((uint64_t)width * (uint64_t)height <= UINT64_C(4000000)) {
         return xm6_calc_still_strip_rows(width, height, 0);
     }
-    uint32_t sr = 2560000U / width;
+    uint32_t sr = 5120000U / width;
     sr &= ~15U;
     if (sr < 32U) {
         sr = 32U;
@@ -2236,6 +2238,46 @@ static uint16_t xm6_dispatch_still_sub_locked(struct z8_xm6_bridge *b,
                                        dsp_status_out, elapsed_us_out, hung_dma_out);
 }
 
+/* Split submit/wait variant for Stage 3 so the photo worker can run CPU work
+ * (next-shot LUT / auxiliary ARM planes) while the DSP strip is in flight. */
+static XM6_NFSP_PIPE_SECT uint16_t xm6_start_still_sub_locked(struct z8_xm6_bridge *b,
+                                           uint32_t src_y_dsp, uint32_t src_c_dsp,
+                                           uint32_t dst_y_dsp, uint32_t dst_c_dsp,
+                                           uint32_t width, uint32_t height,
+                                           uint32_t y_stride, uint32_t c_stride,
+                                           uint8_t hdf_level, uint32_t fmt_code,
+                                           uint32_t still_ext_ws_dsp,
+                                           const Z8Xm6StillSubParam *sub_src,
+                                           uint32_t timeout_ms,
+                                           uint64_t *t0_out)
+{
+    Z8Xm6DmaSlots *slots = xm6_slots(b);
+    uint32_t sub_dsp = 0U, in_dsp = 0U, out_dsp = 0U;
+    if (!z8_xm6_core0_arm_to_dsp32(b, (uint64_t)(uintptr_t)&slots->still_sub,
+                                   (uint32_t)sizeof(slots->still_sub), &sub_dsp)) {
+        xm6_set_last_err(b, Z8_XM6_ERR_IOMMU_OOB);
+        return Z8_XM6_ERR_IOMMU_OOB;
+    }
+    slots->still_sub = *sub_src;
+    z8_xm6_dcache_civac(b, &slots->still_sub, (uint32_t)sizeof(slots->still_sub));
+
+    Z8Xm6HdfFusedArgs fargs;
+    memset(&fargs, 0, sizeof(fargs));
+    fargs.fused_flags = Z8_XM6_HDF_FLAG_STILL_SUBPARAM;
+    fargs.gtile_dsp   = sub_dsp;
+    uint16_t err = xm6_prepare_hdf_dsp_locked(b, src_y_dsp, src_c_dsp, dst_y_dsp, dst_c_dsp,
+                                              width, height, y_stride, c_stride,
+                                              hdf_level, Z8_XM6_HDF_MODE_STILL_GENERAL, fmt_code,
+                                              still_ext_ws_dsp, Z8_XM6_HDF_EXT_WS_BYTES,
+                                              &fargs, &in_dsp, &out_dsp);
+    if (err != Z8_XM6_ERR_OK) {
+        return err;
+    }
+    *t0_out = xm6_submit_async_locked(b, Z8_XM6_SLOT_HDF, in_dsp, out_dsp,
+                                      timeout_ms, 0);
+    return Z8_XM6_ERR_OK;
+}
+
 static void xm6_fill_still_sub_grain(Z8Xm6StillSubParam *sub,
                                      const Z8Xm6GrainIn *gpreset)
 {
@@ -2296,7 +2338,7 @@ static int xm6_map_still_step_err(struct z8_xm6_bridge *b,
 
 /* ---- Still Photo Integration Entry Points (V71.7-r19 Interleaved + Fused) ---- */
 
-static int xm6_still_hdf_exec(struct z8_xm6_bridge *b, uint8_t xm6_mode,
+static XM6_NFSP_PIPE_SECT int xm6_still_hdf_exec(struct z8_xm6_bridge *b, uint8_t xm6_mode,
                               uint64_t src_y_dma, uint64_t src_c_dma,
                               uint64_t dst_y_dma, uint64_t dst_c_dma,
                               uint32_t width, uint32_t height,
@@ -2307,6 +2349,7 @@ static int xm6_still_hdf_exec(struct z8_xm6_bridge *b, uint8_t xm6_mode,
                               uint8_t intensity, uint8_t size,
                               uint8_t blur_mode, uint8_t reduced_res,
                               uint32_t prng_seed, const void *zf_raw_buf,
+                              Z8Xm6StillIdleFn idle, void *idle_ctx,
                               uint32_t *elapsed_us_out)
 {
     if (elapsed_us_out) {
@@ -2370,7 +2413,9 @@ static int xm6_still_hdf_exec(struct z8_xm6_bridge *b, uint8_t xm6_mode,
     int full_ok = full_src_ok && full_dst_ok;
 
     uint32_t grid_b = 1U, gh = 1U;
-    uint32_t strip_target = xm6_calc_still_strip_rows(width, height, is_nv12);
+    uint32_t strip_target = fused_grain
+                                ? xm6_calc_grain_strip_rows(width, height)
+                                : xm6_calc_still_strip_rows(width, height, is_nv12);
 
     /* Pre-flight IOMMU dry-run when any plane crosses a 512 MiB window boundary:
      * guarantees 0 Core 0 acquisitions and 0 partial writes on unmappable planes! */
@@ -2406,7 +2451,9 @@ static int xm6_still_hdf_exec(struct z8_xm6_bridge *b, uint8_t xm6_mode,
         }
     }
 
-    int use_single_shot = (full_ok && (uint64_t)width * (uint64_t)height <= UINT64_C(1500000));
+    int use_single_shot = (full_ok &&
+                           (uint64_t)width * (uint64_t)height <=
+                               (fused_grain ? UINT64_C(2000000) : UINT64_C(1500000)));
     uint64_t xgp_wall0 = hw_time_us(b);
     if (use_single_shot) {
         if (!xm6_still_acquire_core0(b, xm6_mode)) {
@@ -2681,11 +2728,18 @@ static int xm6_still_hdf_exec(struct z8_xm6_bridge *b, uint8_t xm6_mode,
         uint32_t dsp_st = Z8_XM6_DSP_STATUS_SENTINEL;
         uint32_t step_us = 0U;
         int hung_dma = 0;
-        uint16_t err = xm6_dispatch_still_sub_locked(b, sy_dsp, sc_dsp, dy_dsp, dc_dsp,
-                                                     width, height, y_stride, c_stride,
-                                                     hdf_level, fmt_code, still_ext_ws_dsp,
-                                                     &sub, Z8_XM6_TIMEOUT_STILL_MS,
-                                                     &dsp_st, &step_us, &hung_dma);
+        uint64_t t0 = 0U;
+        uint16_t err = xm6_start_still_sub_locked(b, sy_dsp, sc_dsp, dy_dsp, dc_dsp,
+                                                  width, height, y_stride, c_stride,
+                                                  hdf_level, fmt_code, still_ext_ws_dsp,
+                                                  &sub, Z8_XM6_TIMEOUT_STILL_MS, &t0);
+        if (err == Z8_XM6_ERR_OK && idle) {
+            idle(idle_ctx, r0 + rcnt, 1u);
+        }
+        if (err == Z8_XM6_ERR_OK) {
+            err = xm6_wait_finish_locked(b, Z8_XM6_SLOT_HDF, t0, Z8_XM6_TIMEOUT_STILL_MS, 0,
+                                         &dsp_st, &step_us, &hung_dma);
+        }
         if (err != Z8_XM6_ERR_OK ||
             (!hold_core0 && __atomic_load_n(&b->waiters, __ATOMIC_ACQUIRE) != 0U)) {
             xm6_release_core0(b);
@@ -2747,7 +2801,7 @@ int z8_xm6_still_hdf(struct z8_xm6_bridge *b, uint8_t xm6_mode,
     return xm6_still_hdf_exec(b, xm6_mode, src_y_dma, src_c_dma, dst_y_dma, dst_c_dma,
                               width, height, y_stride, c_stride, y_span, c_span,
                               hdf_level, fmt_code, 0, 0U, 0U, 0U, 0U, 0U, 0,
-                              elapsed_us_out);
+                              NULL, NULL, elapsed_us_out);
 }
 
 int z8_xm6_still_hdf_fused(struct z8_xm6_bridge *b, uint8_t xm6_mode,
@@ -2766,7 +2820,27 @@ int z8_xm6_still_hdf_fused(struct z8_xm6_bridge *b, uint8_t xm6_mode,
                               width, height, y_stride, c_stride, y_span, c_span,
                               hdf_level, fmt_code, 1, intensity, size,
                               blur_mode, reduced_res, prng_seed, zf_raw_buf,
-                              elapsed_us_out);
+                              NULL, NULL, elapsed_us_out);
+}
+
+XM6_NFSP_PIPE_SECT int z8_xm6_still_hdf_fused_prep(struct z8_xm6_bridge *b, uint8_t xm6_mode,
+                                uint64_t src_y_dma, uint64_t src_c_dma,
+                                uint64_t dst_y_dma, uint64_t dst_c_dma,
+                                uint32_t width, uint32_t height,
+                                uint32_t y_stride, uint32_t c_stride,
+                                uint32_t y_span, uint32_t c_span,
+                                uint8_t hdf_level, uint32_t fmt_code,
+                                uint8_t intensity, uint8_t size,
+                                uint8_t blur_mode, uint8_t reduced_res,
+                                uint32_t prng_seed, const void *zf_raw_buf,
+                                Z8Xm6StillIdleFn idle, void *idle_ctx,
+                                uint32_t *elapsed_us_out)
+{
+    return xm6_still_hdf_exec(b, xm6_mode, src_y_dma, src_c_dma, dst_y_dma, dst_c_dma,
+                              width, height, y_stride, c_stride, y_span, c_span,
+                              hdf_level, fmt_code, 1, intensity, size,
+                              blur_mode, reduced_res, prng_seed, zf_raw_buf,
+                              idle, idle_ctx, elapsed_us_out);
 }
 
 static XM6_PIPE_SECT int xm6_still_grain_exec(struct z8_xm6_bridge *b, uint8_t xm6_mode,
@@ -3964,7 +4038,8 @@ static const Z8Xm6BridgeOps k_z8_xm6_ops = {
     .record_fallback = z8_xm6_record_fallback,
     .fold_grain_seed = z8_xm6_fold_grain_seed,
     .still_hdf_fused = z8_xm6_still_hdf_fused,
-    .still_grain_pipe = z8_xm6_still_grain_pipe
+    .still_grain_pipe = z8_xm6_still_grain_pipe,
+    .still_hdf_fused_prep = z8_xm6_still_hdf_fused_prep
 };
 
 void z8_xm6_bridge_init(struct z8_xm6_bridge *b, const Z8Xm6HwOps *hw)

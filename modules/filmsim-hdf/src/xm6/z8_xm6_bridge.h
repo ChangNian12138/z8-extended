@@ -315,6 +315,10 @@ typedef struct {
 /* Optional per-strip CPU prep hook run after XM6 submission while the DSP strip
  * is in flight. row_end is the exclusive LUT coverage required by upcoming grain. */
 typedef int (*Z8Xm6GrainPrepFn)(void *ctx, uint32_t row_end, uint32_t xm6_running);
+/* Optional CPU work hook for fused HDF+Grain Stage 3: runs after each strip is
+ * submitted and while the DSP strip is in flight. rows_done is the exclusive
+ * Stage 3 row boundary of the strip just submitted. */
+typedef void (*Z8Xm6StillIdleFn)(void *ctx, uint32_t rows_done, uint32_t xm6_running);
 
 /* Indirect vtable stored in .rodata so z8_native_filmsim_photo.c & pipeline stages
  * can invoke XM6 without hard-linking z8_xm6_bridge.c in standalone host tests. */
@@ -361,6 +365,20 @@ typedef struct {
                              uint32_t prng_seed, const void *zf_raw_buf,
                              Z8Xm6GrainPrepFn prep, void *prep_ctx,
                              uint32_t *elapsed_us_out);
+    /* Same fused Still HDF+Grain path with a CPU work hook during Stage 3
+     * strip flight. NULL/legacy ops fall back to still_hdf_fused. */
+    int  (*still_hdf_fused_prep)(struct z8_xm6_bridge *b, uint8_t xm6_mode,
+                                 uint64_t src_y_dma, uint64_t src_c_dma,
+                                 uint64_t dst_y_dma, uint64_t dst_c_dma,
+                                 uint32_t width, uint32_t height,
+                                 uint32_t y_stride, uint32_t c_stride,
+                                 uint32_t y_span, uint32_t c_span,
+                                 uint8_t hdf_level, uint32_t fmt_code,
+                                 uint8_t intensity, uint8_t size,
+                                 uint8_t blur_mode, uint8_t reduced_res,
+                                 uint32_t prng_seed, const void *zf_raw_buf,
+                                 Z8Xm6StillIdleFn idle, void *idle_ctx,
+                                 uint32_t *elapsed_us_out);
 } Z8Xm6BridgeOps;
 
 /* 64B-aligned DMA parameter block layout stored inside dma_param_raw */
@@ -518,6 +536,18 @@ int  z8_xm6_still_hdf_fused(struct z8_xm6_bridge *b, uint8_t xm6_mode,
                             uint8_t blur_mode, uint8_t reduced_res,
                             uint32_t prng_seed, const void *zf_raw_buf,
                             uint32_t *elapsed_us_out);
+int  z8_xm6_still_hdf_fused_prep(struct z8_xm6_bridge *b, uint8_t xm6_mode,
+                                 uint64_t src_y_dma, uint64_t src_c_dma,
+                                 uint64_t dst_y_dma, uint64_t dst_c_dma,
+                                 uint32_t width, uint32_t height,
+                                 uint32_t y_stride, uint32_t c_stride,
+                                 uint32_t y_span, uint32_t c_span,
+                                 uint8_t hdf_level, uint32_t fmt_code,
+                                 uint8_t intensity, uint8_t size,
+                                 uint8_t blur_mode, uint8_t reduced_res,
+                                 uint32_t prng_seed, const void *zf_raw_buf,
+                                 Z8Xm6StillIdleFn idle, void *idle_ctx,
+                                 uint32_t *elapsed_us_out);
 
 int  z8_xm6_still_grain(struct z8_xm6_bridge *b, uint8_t xm6_mode,
                         uint64_t src_y_dma, uint64_t dst_y_dma,

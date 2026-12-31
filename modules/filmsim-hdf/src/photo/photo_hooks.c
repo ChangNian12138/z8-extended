@@ -256,7 +256,7 @@ static int z8_np_begin_nfsp(struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_C
         }
         /* PLAY can delay cleanup after all seven JPEG calls have
          * returned. Only the older, fully acknowledged slot may go. */
-        if (cfg->raw_apply == Z8_RAW_APPLY_OFF && !(wait_i & 15u)) {
+        if (!(wait_i & 15u)) {
             int retired = 0;
             for (unsigned i = 0u; i < Z8_NFSP_SLOT_COUNT; ++i) {
                 if (z8_nfsp_retire_encoded(slots[i], seq)) {
@@ -842,6 +842,12 @@ uint64_t z8_np_hook_engine_ex(uint64_t engine, void *params, uint64_t outer,
             __atomic_fetch_add(&owner->job2_grain_bypasses, 1u, __ATOMIC_RELAXED);
         } else {
             memcpy((uint8_t *)params + 0x20u, local + 0x20u, 0x28u);
+        }
+        if (engine_slot == Z8_NFSP_SLOT_NEF_PREVIEW) {
+            /* Job 2 has returned (or was retried with stock params); the
+             * private plane is no longer referenced by the NEF preview. */
+            __atomic_fetch_or(&owner->job2_grain_bypasses, Z8_NFSP_JOB2_DONE_BIT,
+                              __ATOMIC_RELEASE);
         }
         z8_nfsp_engine_end(owner, result);
     }

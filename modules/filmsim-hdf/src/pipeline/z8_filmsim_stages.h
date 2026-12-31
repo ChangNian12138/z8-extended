@@ -63,6 +63,23 @@ int z8_fs_stage_hdf_run_ex(uint32_t hdf_level, uint64_t shot_id, uint32_t count,
                            void *workspace, size_t workspace_bytes,
                            int (*cancelled)(void *), void *cancel_ctx, int still_smp);
 
+typedef void (*z8_fs_hdf_clean_fn)(void *ctx, uint8_t *y, uint32_t y_bytes,
+                                   uint8_t *c, uint32_t c_bytes);
+
+int z8_fs_stage_hdf_prepare(uint32_t hdf_level, uint64_t shot_id,
+                            const z8_fs_stage_plane *plane,
+                            void *workspace, size_t workspace_bytes,
+                            int (*cancelled)(void *), void *cancel_ctx,
+                            int still_smp);
+
+int z8_fs_stage_hdf_composite_rows(uint32_t hdf_level, uint64_t shot_id,
+                                   const z8_fs_stage_plane *plane,
+                                   void *workspace, size_t workspace_bytes,
+                                   uint32_t row_begin, uint32_t row_end,
+                                   int (*cancelled)(void *), void *cancel_ctx,
+                                   int still_smp, int dirty,
+                                   z8_fs_hdf_clean_fn clean_fn, void *clean_ctx);
+
 /* Stage 2: Nikon Zf 18-level Silver-Halide Grain (z8_zf_grain) */
 int z8_fs_stage_grain_run(uint32_t zf_intensity,
                           uint32_t zf_size,

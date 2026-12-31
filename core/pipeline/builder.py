@@ -1606,6 +1606,15 @@ SECTIONS {{
   }}
   ASSERT(. <= 0x401b0000, "AI core bank 0x401A3000..0x401B0000 exhausted")
 
+  /* Shared NFSP cross-frame pipeline + auxiliary-plane worker bank.
+   * Stock 0x40AE6000..0x40AEF900 is zero-filled and unused by every
+   * extension bank (overlay hil_lab ends at 0x40AE6000; reserve_lang_c
+   * starts at 0x40AEF900). */
+  .nfsp_pipe 0x40ae6000 : {{
+    *(.nfsp_pipe .nfsp_pipe.*)
+  }}
+  ASSERT(. <= 0x40aef900, "nfsp pipe bank 0x40AE6000..0x40AEF900 exhausted")
+
   .ext_menu ALIGN(0x401b0000 + SIZEOF(.shared_helpers), 16) : {{
     *filmsim_17-photo_hooks.c.o(.r463_ext)
     *filmsim_14-filmsim_runtime.c.o(.text.filmsim_live_worker_entry)
@@ -2060,6 +2069,7 @@ SECTIONS {{
         'face_ux_font': (0x40B1B000, 0x40B20000),
         'face_ux_p0':   (0x40B49000, 0x40B50000),
         'r463_ext':     (0x40B5F000, 0x40B62000),
+        'nfsp_pipe':    (0x40AE6000, 0x40AEF900),
     }
     symbols: dict[str, int] = {}
     regions: dict[str, list] = {k: [] for k in bounds}

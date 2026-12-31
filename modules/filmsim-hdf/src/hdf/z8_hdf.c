@@ -12,6 +12,7 @@
 #define HDF_GRID_N1_CAP    19200U
 #define HDF_GRID_N2_CAP     6144U
 #define HDF_VROW_PAD         40U
+#define HDF_PREP_MAGIC  UINT32_C(0x50464448) /* 'HDFP' */
 
 typedef struct {
     uintptr_t first, end;
@@ -118,6 +119,7 @@ typedef struct {
     uint32_t gw2, gh2, gws2;
     uint32_t source_index;
     uint32_t completed, cancelled;
+    uint32_t prep_magic;
     uint32_t k_q12;
     uint32_t w1, w2, w3;
     uint32_t white_scale_q8[3];
@@ -452,13 +454,36 @@ typedef struct {
     uint32_t level, monochrome, dirty;
     int (*cancelled)(void *);
     void *cancel_context;
+    uint32_t row_base;
+    z8_hdf_row_clean_fn clean_fn;
+    void *clean_ctx;
 } StillHdfStripe;
 
 _Static_assert(sizeof(StillHdfStripe) <= 128U, "SMP inline context limit");
 
-#if defined(__aarch64__) && defined(__ELF__) && !defined(FILMSIM_HOST_TEST)
-__attribute__((section(".reserve_lang_b.hdf_rows"), noinline))
-#endif
+static __attribute__((noinline)) void hdf_stripe_clean(const StillHdfStripe *j,
+                                                       const StillHdfPlane *p,
+                                                       uint32_t first, uint32_t done)
+{
+    if (done <= first) return;
+    uint32_t y0 = j->row_base + first;
+    uint32_t n = done - first;
+    uint32_t y_bytes = (n - 1U) * p->y_stride + p->width;
+    uint8_t *yp = p->y + (size_t)y0 * p->y_stride;
+    uint8_t *cp = 0;
+    uint32_t c_bytes = 0U;
+    if (p->c) {
+        uint32_t c0 = (p->format == Z8_HDF_YCBCR420) ? (y0 >> 1) : y0;
+        uint32_t last = y0 + n - 1U;
+        uint32_t c1 = (p->format == Z8_HDF_YCBCR420) ? (last >> 1) : last;
+        uint32_t cn = c1 - c0 + 1U;
+        cp = p->c + (size_t)c0 * p->c_stride;
+        c_bytes = (cn - 1U) * p->c_stride + p->width;
+    }
+    j->clean_fn(j->clean_ctx, yp, y_bytes, cp, c_bytes);
+}
+
+__attribute__((noinline))
 static void still_composite_rows(void *opaque, uint32_t first, uint32_t end, unsigned lane)
 {
     const StillHdfStripe *j = (const StillHdfStripe *)opaque;
@@ -467,11 +492,13 @@ static void still_composite_rows(void *opaque, uint32_t first, uint32_t end, uns
     HdfRowScratch *scratch = &ws->u.s3.rows[lane];
     const StillHdfPlane *p = &j->plane;
     uint32_t gw = ws->gw, gh = ws->gh, gws = ws->gws;
-    for (uint32_t y = first; y < end; ++y) {
-        if (__atomic_load_n(&ws->cancelled, __ATOMIC_ACQUIRE)) return;
+    uint32_t r = first;
+    for (; r < end; ++r) {
+        uint32_t y = j->row_base + r;
+        if (__atomic_load_n(&ws->cancelled, __ATOMIC_ACQUIRE)) break;
         if (lane == 0U && (y || j->dirty) && j->cancelled && j->cancelled(j->cancel_context)) {
             __atomic_store_n(&ws->cancelled, 1U, __ATOMIC_RELEASE);
-            return;
+            break;
         }
         uint32_t gy0, gy1, fy_q8;
         vcoord_map(y, p->height, gh, &gy0, &gy1, &fy_q8);
@@ -508,7 +535,10 @@ static void still_composite_rows(void *opaque, uint32_t first, uint32_t end, uns
                                      scratch->tile_scratch, p->width,
                                      j->level, j->monochrome, cmode, ws->u.s3.plan);
     }
-    __atomic_fetch_add(&ws->completed, end - first, __ATOMIC_RELEASE);
+    if (j->clean_fn) hdf_stripe_clean(j, p, first, r);
+    if (r == end) {
+        __atomic_fetch_add(&ws->completed, end - first, __ATOMIC_RELEASE);
+    }
 }
 
 static void still_sample_rows(void *opaque, uint32_t first, uint32_t end, unsigned lane)
@@ -607,8 +637,16 @@ static __attribute__((noinline)) int still_dispatch(const z8_hdf_job *job, HdfWo
         const z8_hdf_plane *p, int still_smp, uint32_t dirty, int sample)
 {
     StillHdfStripe stripe = {
-        ws, {p->y, p->c, p->width, p->height, p->y_stride, p->c_stride, p->format},
-        job->level, job->monochrome, dirty, job->cancelled, job->cancel_context
+        .ws = ws,
+        .plane = {p->y, p->c, p->width, p->height, p->y_stride, p->c_stride, p->format},
+        .level = job->level,
+        .monochrome = job->monochrome,
+        .dirty = dirty,
+        .cancelled = job->cancelled,
+        .cancel_context = job->cancel_context,
+        .row_base = 0U,
+        .clean_fn = 0,
+        .clean_ctx = 0
     };
     Z8HdfSmpStripeFn fn = sample ? still_sample_rows : still_composite_rows;
     uint32_t rows = sample ? ws->gh : p->height;
@@ -634,25 +672,60 @@ static __attribute__((noinline)) int still_dispatch(const z8_hdf_job *job, HdfWo
     return Z8_HDF_OK;
 }
 
+static __attribute__((noinline)) int still_dispatch_rows(
+        const z8_hdf_job *job, HdfWorkspace *ws, const z8_hdf_plane *p,
+        int still_smp, uint32_t dirty, uint32_t row_begin, uint32_t row_end,
+        z8_hdf_row_clean_fn clean_fn, void *clean_ctx)
+{
+    StillHdfStripe stripe = {
+        .ws = ws,
+        .plane = {p->y, p->c, p->width, p->height, p->y_stride, p->c_stride, p->format},
+        .level = job->level,
+        .monochrome = job->monochrome,
+        .dirty = dirty,
+        .cancelled = job->cancelled,
+        .cancel_context = job->cancel_context,
+        .row_base = row_begin,
+        .clean_fn = clean_fn,
+        .clean_ctx = clean_ctx
+    };
+    uint32_t rows = row_end - row_begin;
+    __atomic_store_n(&ws->completed, 0U, __ATOMIC_RELAXED);
+    __atomic_store_n(&ws->cancelled, 0U, __ATOMIC_RELAXED);
+    if (still_smp && p->format == Z8_HDF_YCBCR422 &&
+        p->width >= 1024U && p->height >= 256U &&
+        !(((uintptr_t)p->y | (uintptr_t)p->c | p->y_stride | p->c_stride) & 63U)) {
+        (void)v71r7_smp_ensure_started();
+        if (v71r7_smp_run_stripes_copy(UINT64_C(0x01000000), rows, 16U,
+                                       still_composite_rows, &stripe, sizeof(stripe), 0U)) {
+            __atomic_store_n(&ws->cancelled, 1U, __ATOMIC_RELEASE);
+            return Z8_HDF_HUNG_SMP;
+        }
+    } else {
+        still_composite_rows(&stripe, 0U, rows, 0U);
+    }
+    if (__atomic_load_n(&ws->completed, __ATOMIC_ACQUIRE) != rows)
+        return Z8_HDF_CANCELLED_DIRTY;
+    return Z8_HDF_OK;
+}
+
 int z8_hdf_apply_styled(const z8_hdf_job *job, uint32_t style,
                         const z8_hdf_optics *optics,
                         void *workspace, size_t workspace_bytes) {
     return z8_hdf_apply_styled_ex(job, style, optics, workspace, workspace_bytes, 0);
 }
 
-int z8_hdf_apply_styled_ex(const z8_hdf_job *job, uint32_t style,
-                           const z8_hdf_optics *optics,
-                           void *workspace, size_t workspace_bytes, int still_smp) {
-    if (!job) return Z8_HDF_E_ARGUMENT;
-    if (job->level == Z8_HDF_OFF) return Z8_HDF_DISABLED;
-    if (style >= Z8_HDF_STYLE_COUNT) return Z8_HDF_E_ARGUMENT;
-
+static int hdf_prepare_common(const z8_hdf_job *job, uint32_t style,
+                              const z8_hdf_optics *optics,
+                              void *workspace, size_t workspace_bytes,
+                              int still_smp, uint32_t *source_idx_out) {
+    HdfWorkspace *ws = (HdfWorkspace *)workspace;
     uint32_t source_idx = 0;
     int rc = validate_job(job, optics, workspace, workspace_bytes, &source_idx);
     if (rc != Z8_HDF_OK) return rc;
+    ws->prep_magic = 0U;
     if (is_cancelled(job)) return Z8_HDF_CANCELLED;
 
-    HdfWorkspace *ws = (HdfWorkspace *)workspace;
     const z8_hdf_plane *src = &job->planes[source_idx];
 
     /* Choose smallest integer block size B >= 1 fitting inside HDF_GRID_N0_CAP */
@@ -737,11 +810,29 @@ int z8_hdf_apply_styled_ex(const z8_hdf_job *job, uint32_t style,
 
     if (is_cancelled(job)) return Z8_HDF_CANCELLED;
 
+    *source_idx_out = source_idx;
+    return Z8_HDF_OK;
+}
+
+int z8_hdf_apply_styled_ex(const z8_hdf_job *job, uint32_t style,
+                           const z8_hdf_optics *optics,
+                           void *workspace, size_t workspace_bytes, int still_smp) {
+    if (!job) return Z8_HDF_E_ARGUMENT;
+    if (job->level == Z8_HDF_OFF) return Z8_HDF_DISABLED;
+    if (style >= Z8_HDF_STYLE_COUNT) return Z8_HDF_E_ARGUMENT;
+
+    uint32_t source_idx = 0;
+    int rc = hdf_prepare_common(job, style, optics, workspace, workspace_bytes,
+                                still_smp, &source_idx);
+    if (rc != Z8_HDF_OK) return rc;
+    HdfWorkspace *ws = (HdfWorkspace *)workspace;
+    (void)source_idx;
+
     /* ---- Stage 3: Fused L1-Tiled Bilinear Upsample & Shoulder Composite - */
     int dirty = 0;
     for (uint32_t pi = 0; pi < job->count; ++pi) {
         const z8_hdf_plane *p = &job->planes[pi];
-        build_upsample_map(p->width, gw, ws->u.s3.gx_arr, ws->u.s3.fx_arr);
+        build_upsample_map(p->width, ws->gw, ws->u.s3.gx_arr, ws->u.s3.fx_arr);
         if (!job->monochrome)
             hdf_still_plan_row(ws->u.s3.plan, p->width, ws->u.s3.gx_arr, ws->u.s3.fx_arr);
 
@@ -751,6 +842,50 @@ int z8_hdf_apply_styled_ex(const z8_hdf_job *job, uint32_t style,
     }
 
     return Z8_HDF_OK;
+}
+
+int z8_hdf_prepare_styled_ex(const z8_hdf_job *job, uint32_t style,
+                             const z8_hdf_optics *optics,
+                             void *workspace, size_t workspace_bytes, int still_smp) {
+    if (!job || job->count != 1U || job->analysis_index != 0U)
+        return Z8_HDF_E_ARGUMENT;
+    if (job->level == Z8_HDF_OFF) return Z8_HDF_DISABLED;
+    if (style >= Z8_HDF_STYLE_COUNT) return Z8_HDF_E_ARGUMENT;
+
+    uint32_t source_idx = 0;
+    int rc = hdf_prepare_common(job, style, optics, workspace, workspace_bytes,
+                                still_smp, &source_idx);
+    if (rc != Z8_HDF_OK) return rc;
+    HdfWorkspace *ws = (HdfWorkspace *)workspace;
+    const z8_hdf_plane *p = &job->planes[0];
+    build_upsample_map(p->width, ws->gw, ws->u.s3.gx_arr, ws->u.s3.fx_arr);
+    if (!job->monochrome) {
+        hdf_still_plan_row(ws->u.s3.plan, p->width, ws->u.s3.gx_arr, ws->u.s3.fx_arr);
+    }
+    ws->prep_magic = HDF_PREP_MAGIC;
+    (void)source_idx;
+    return Z8_HDF_OK;
+}
+
+int z8_hdf_composite_rows(const z8_hdf_job *job, void *workspace, size_t workspace_bytes,
+                          uint32_t row_begin, uint32_t row_end,
+                          int still_smp, int dirty,
+                          z8_hdf_row_clean_fn clean_fn, void *clean_ctx) {
+    if (!job || job->count != 1U || job->analysis_index != 0U)
+        return Z8_HDF_E_ARGUMENT;
+    if (job->level == Z8_HDF_OFF) return Z8_HDF_DISABLED;
+
+    uint32_t source_idx = 0;
+    int rc = validate_job(job, NULL, workspace, workspace_bytes, &source_idx);
+    if (rc != Z8_HDF_OK) return rc;
+    HdfWorkspace *ws = (HdfWorkspace *)workspace;
+    if (ws->prep_magic != HDF_PREP_MAGIC) return Z8_HDF_E_ARGUMENT;
+    const z8_hdf_plane *p = &job->planes[0];
+    if (row_begin >= row_end || row_end > p->height) return Z8_HDF_E_ARGUMENT;
+    if (is_cancelled(job)) return Z8_HDF_CANCELLED;
+    (void)source_idx;
+    return still_dispatch_rows(job, ws, p, still_smp, (uint32_t)(dirty != 0),
+                               row_begin, row_end, clean_fn, clean_ctx);
 }
 
 int z8_hdf_apply_ex(const z8_hdf_job *job, const z8_hdf_optics *optics,

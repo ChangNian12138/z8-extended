@@ -32,6 +32,10 @@
 /* Bits 1..4 identify private planes submitted to the synchronous
  * JPEG engine. Bit 0 is reserved for HIF. Cleared on every claim. */
 #define Z8_NFSP_FLAG_JPEG_PLANES           UINT8_C(0x1e)
+/* job2_grain_bypasses stores a 31-bit cumulative counter in the low bits and
+ * a per-shot "NEF Job 2 no longer needs the private plane" bit on top. */
+#define Z8_NFSP_JOB2_DONE_BIT              UINT32_C(0x80000000)
+#define Z8_NFSP_JOB2_COUNT_MASK            UINT32_C(0x7fffffff)
 
 enum z8_nfsp_phase {
     Z8_NFSP_IDLE = 0,
@@ -191,6 +195,15 @@ void     z8_nfsp_worker(struct z8_native_filmsim_photo *p);
 /* Optional peer is the other persistent NFSP slot of the same CPU2 worker. */
 void     z8_nfsp_worker_pair(struct z8_native_filmsim_photo *p,
                              const struct z8_native_filmsim_photo *peer);
+/* Burst-pipeline context: allows the current shot's XM6 Stage 3 flight time to
+ * pre-LUT the next PENDING slot and run auxiliary planes on the CPU0 helper. */
+struct z8_nfsp_pipe_ctx {
+    struct z8_native_filmsim_photo *slots[Z8_NFSP_SLOT_COUNT];
+    uint32_t slot_count;
+};
+void     z8_nfsp_worker_pair_pipe(struct z8_native_filmsim_photo *p,
+                                  const struct z8_native_filmsim_photo *peer,
+                                  struct z8_nfsp_pipe_ctx *pipe);
 void     z8_nfsp_cancel(struct z8_native_filmsim_photo *p);
 void     z8_nfsp_cancel_pool(struct z8_native_filmsim_photo *p);
 void     z8_nfsp_reclaim_cancelled(struct z8_native_filmsim_photo *p, int can_free_quar);

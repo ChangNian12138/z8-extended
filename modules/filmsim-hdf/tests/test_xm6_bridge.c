@@ -1736,7 +1736,7 @@ static void test_group_c_timeout_cancel_breaker_reset(const uint8_t *zf_raw,
     psim_build_shot(&psim, &sp, 1U);
     struct z8_native_filmsim_photo ph_async;
     run_nfsp_shot(&ph_async, &psim, &cfg, 99U);
-    assert(env.submit_calls == 1U && env.sleep_calls >= 3U); /* V71.8: size=2 blur=5 fused in 1 submit! */
+    assert(env.submit_calls == 2U && env.sleep_calls >= 3U); /* Main still splits HDF + Grain */
     assert(rt->xm6.still_ok == 1U && rt->xm6.breaker_tripped == 0U);
     assert(memcmp(ph_async.planes[0].y, gold_y, y_b) == 0);
     assert(memcmp(ph_async.planes[0].uv, gold_c, c_b) == 0);
@@ -1811,11 +1811,11 @@ static void test_group_c_timeout_cancel_breaker_reset(const uint8_t *zf_raw,
     assert((st.xm6_runtime_flags & Z8_XM6_FLAG_BREAKER_TRIPPED) == 0U);
     assert(st.xm6_last_err == Z8_XM6_ERR_OK);
 
-    /* Shot after reset resumes XM6 hardware acceleration cleanly (1 fused submit) */
+    /* Shot after reset resumes XM6 hardware acceleration cleanly (HDF + Grain) */
     env.submit_calls = 0U;
     struct z8_native_filmsim_photo ph_recovered;
     run_nfsp_shot(&ph_recovered, &psim, &cfg, 99U);
-    assert(env.submit_calls == 1U && rt->xm6.still_ok == 1U);
+    assert(env.submit_calls == 2U && rt->xm6.still_ok == 1U);
     assert(memcmp(ph_recovered.planes[0].y, gold_y, y_b) == 0);
     assert(memcmp(ph_recovered.planes[0].uv, gold_c, c_b) == 0);
     z8_nfsp_retire(&ph_recovered, psim.outer_addr);
@@ -1961,7 +1961,7 @@ static void test_group_d_still_hdf_grain_0diff(const uint8_t *zf_raw,
         run_nfsp_shot(&ph_x, &psim_x, &cfg_xm6, (uint32_t)(100U + ci));
         if (cases[ci].hdf != Z8_HDF_OFF) {
             assert(z8_photo_perf_telem()->nfsp_last_hdf_us > 0U);
-            assert(z8_photo_perf_telem()->nfsp_last_grain_us == 0U);
+            assert(z8_photo_perf_telem()->nfsp_last_grain_us > 0U);
         } else {
             assert(z8_photo_perf_telem()->nfsp_last_hdf_us == 0U);
             assert(z8_photo_perf_telem()->nfsp_last_grain_us > 0U);
@@ -6181,7 +6181,7 @@ static void test_group_p_v71r19_interleave_fused_mirror(const uint8_t *zf_raw,
         uint32_t w = 256U, h = 192U, yb = w * h, cb = w * h;
         uint32_t tw = 128U, th = 96U, tyb = tw * th;
 
-        /* (p4a) Full-frame fused call site (size=1 -> blur 3): 1 Slot 41 call, 0 Slot 39 calls, 0 copy/clean! */
+        /* (p4a) Full-frame split main call site (size=1 -> blur 3): 1 Slot 41 + 1 Slot 39, 0 copy/clean! */
         reset_host_dram_bump(&rt->xm6, 2U * yb);
         fill_scene_nv(g_host_dram, g_host_dram + yb, w, h, w, w, 0, 71U);
         PhotoPlaneSpec sp = {
@@ -6207,7 +6207,7 @@ static void test_group_p_v71r19_interleave_fused_mirror(const uint8_t *zf_raw,
         env.slot41_calls = 0U; env.slot39_calls = 0U;
         struct z8_native_filmsim_photo ph_x, ph_a;
         run_nfsp_shot(&ph_x, &px, &cfg_x, 701U);
-        assert(env.slot41_calls == 1U && env.slot39_calls == 0U);
+        assert(env.slot41_calls == 1U && env.slot39_calls == 1U);
         assert(px.map_source_calls == 0U && px.clean_calls == 0U);
         run_nfsp_shot(&ph_a, &pa, &cfg_a, 701U);
         assert(memcmp(ph_x.planes[0].y, ph_a.planes[0].y, yb) == 0);
@@ -6254,7 +6254,7 @@ static void test_group_p_v71r19_interleave_fused_mirror(const uint8_t *zf_raw,
 
         env.slot41_calls = 0U; env.slot39_calls = 0U;
         run_nfsp_shot(&ph_x, &px, &cfg_x, 702U);
-        assert(env.slot41_calls == 4U && env.slot39_calls == 0U); /* V71.8: ALL 4 planes (incl. MAIN size=2 blur=5) fused in S41! */
+        assert(env.slot41_calls == 4U && env.slot39_calls == 1U); /* MAIN split: HDF on S41 + Grain on S39; aux planes stayed fused */
         /* Compare 0-diff against 2-pass XM6 (still_hdf_fused=NULL) across ALL 4 planes! */
         const Z8Xm6BridgeOps *orig_ops = rt->xm6.ops;
         Z8Xm6BridgeOps ops_2pass = *orig_ops;
@@ -6289,7 +6289,7 @@ static void test_group_p_v71r19_interleave_fused_mirror(const uint8_t *zf_raw,
 
         env.slot41_calls = 0U; env.slot39_calls = 0U; rt->xm6.still_ok = 0U;
         run_nfsp_shot(&ph_x, &px, &cfg_x, 703U);
-        assert(env.slot41_calls == 1U && env.slot39_calls == 0U && rt->xm6.still_ok == 1U);
+        assert(env.slot41_calls == 1U && env.slot39_calls == 1U && rt->xm6.still_ok == 1U);
         assert(px.map_source_calls == 2U && px.clean_calls == 2U); /* Y + UV copied & cleaned once! */
         run_nfsp_shot(&ph_a, &pa, &cfg_a, 703U);
         assert(memcmp(ph_x.planes[0].y, ph_a.planes[0].y, yb) == 0);

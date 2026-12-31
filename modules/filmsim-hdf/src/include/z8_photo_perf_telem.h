@@ -29,12 +29,16 @@
 #define Z8_FPT_FLAG_SLOT_Y_STRADDLE (1u << 5)
 #define Z8_FPT_FLAG_MAIN_LUT_DIRECT (1u << 6) /* native NV16 -> graded shadow, no copy_rows */
 #define Z8_FPT_FLAG_MAIN_LUT_EXACT  (1u << 7) /* complete 24-bit 3D table used */
+#define Z8_FPT_FLAG_MAIN_HDF_ARM    (1u << 8) /* main HDF ran on ARM in banded pipeline with XM6 grain */
 #define Z8_FPT_FLAG_MAIN_LUT_SPARSE (1u << 9) /* demand-filled 24-bit table during a burst */
 #define Z8_FPT_FLAG_MAIN_PIPE       (1u << 10) /* banded LUT overlapped with XM6 grain */
 #define Z8_FPT_FLAG_MAIN_LUT_PAGE          (1u << 11) /* exact page-directory cache used */
 #define Z8_FPT_FLAG_MAIN_LUT_PAGE_PARTIAL  (1u << 12) /* slow block fell back to band/scalar path */
 #define Z8_FPT_FLAG_MAIN_LUT_PAGE_EVICT    (1u << 13) /* prepare evicted cold pages */
 #define Z8_FPT_FLAG_MAIN_LUT_PAGE_OVERFLOW (1u << 14) /* page lookup overflowed/busy during shot */
+#define Z8_FPT_FLAG_MAIN_AUX_ARM           (1u << 15) /* aux planes finished on CPU0 ARM helper during main XM6 */
+#define Z8_FPT_FLAG_MAIN_PRELUT_HIT        (1u << 16) /* this shot consumed a pre-LUT from the previous shot */
+#define Z8_FPT_FLAG_MAIN_PRELUT_NEXT       (1u << 17) /* this shot's XM6 window completed next-shot pre-LUT */
 
 /* Bitmask values for review_last_flags */
 #define Z8_FPT_RV_FLAG_WAIT       (1u << 0) /* bounded Auto Review NFSP/HDA wait entered */
