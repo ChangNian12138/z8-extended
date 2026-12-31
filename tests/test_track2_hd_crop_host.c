@@ -761,6 +761,17 @@ static void run_2000_round_stress_test(stress_report_t *rep) {
     uint64_t hold_cnt_acc = 0u;
 
     for (uint32_t r = 0u; r < STRESS_ROUNDS; ++r) {
+        /* A fast host can finish all crops before the 73 Hz producer gets
+         * 51 turns. Spread the work across at least 62 real publications,
+         * without changing the producer period or weakening any assertion.
+         * Time out a stalled producer instead of hanging the test. */
+        if (r && r % 32u == 0u) {
+            uint64_t start = host_now_us(NULL);
+            while (__atomic_load_n(&ring.flip_count, __ATOMIC_ACQUIRE) < r / 32u) {
+                assert(host_now_us(NULL) - start < 5000000u);
+                host_sleep_us(100u);
+            }
+        }
         uint32_t ti = r % 3u;
         uint32_t ri = (r / 3u) & 3u;
         uint32_t sh = ((r & 4u) == 0u) ? 8u : 16u;
