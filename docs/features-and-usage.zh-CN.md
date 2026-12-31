@@ -4,7 +4,7 @@
 
 本手册是 **`z8-extended` `C 4.71`（`04.71.p3`）** 面向 **Nikon Z8（原厂固件 `C 3.11`）** 的权威用户参考，涵盖全部原生菜单项、按键交互、存储卡文件结构、模型部署与安全回退流程。
 
-全部功能原生编译进 EL1 固件运行，**无需任何外部加载器或插件文件**，且**安装 0 个 USB PTP 钩子**。
+全部功能原生编译进 EL1 固件运行，**无需任何外部加载器或插件文件**，且**默认公开发布构建安装 0 个 USB PTP 钩子**。
 
 ---
 
@@ -23,8 +23,9 @@
 11. [竖屏录像（跨重启持久化 9:16 录像与原生竖屏 OSD）](#11-竖屏录像跨重启持久化-916-录像与原生竖屏-osd)
 12. [诊断与恢复默认（`Z8 扩展设置 → 诊断与恢复默认`）](#12-诊断与恢复默认z8-扩展设置--诊断与恢复默认)
 13. [可选外部上游 NFP `v0.5.2` 非 Fork 叠加（`--with-nfp`）](#13-可选外部上游-nfp-v052-非-fork-叠加--with-nfp)
-14. [刷机、应急安全旁路与回退原厂检查清单](#14-刷机应急安全旁路与回退原厂检查清单)
-15. [DX 镜头允许 FX 画幅（`DXFX0/1.CFG`）](#15-dx-镜头允许-fx-画幅dxfx01cfg)
+14. [可选只读 USB 诊断探针（`--enable usb-diag`）](#14-可选只读-usb-诊断探针--enable-usb-diag)
+15. [刷机、应急安全旁路与回退原厂检查清单](#15-刷机应急安全旁路与回退原厂检查清单)
+16. [DX 镜头允许 FX 画幅（`DXFX0/1.CFG`）](#16-dx-镜头允许-fx-画幅dxfx01cfg)
 
 ---
 
@@ -37,7 +38,7 @@
 | **基准官方固件** | Nikon Z8 **`C 3.11`**（`Z_8_0311.bin`，严格 `99,051,117` 字节，SHA-256 `d67413c2ede6b9ce8887175f20700bd9fbad2a973a4820968c45503d15d80d96`） |
 | **默认输出版本 / Tag** | **`C 4.71`**（`--version 04.71 --tag p3` → `Z_8_0471.BIN`） |
 | **运行架构** | **独立内置纯 EL1**：全部模块直接编译进固件；卡根建空目录 `FWEXT/` 即启用，无目录或放 `SAFE.FLAG` 即 0 字节安全旁路 |
-| **USB PTP 洁净** | **0 个 USB PTP ROM 钩子**——所有实验性 HIL、USB Bulk 写内存（`0x95E4`/`0x95E5`）、USB PTP 诊断（`0x95E0..0x95E3`）、`AFY1` 帧遥测、Core 2 计时与 `usb_unblock` 钩子已彻底移除。 |
+| **默认公开发布 USB 洁净** | **默认安装 0 个 USB PTP ROM 钩子**——所有实验性 HIL、USB Bulk 写内存（`0x95E4`/`0x95E5`）、`AFY1` 帧遥测、Core 2 计时与 `usb_unblock` 钩子已彻底清除。仅在显式传入 `--enable usb-diag` 时才开启纯只读 `0x95E0..0x95E3` 诊断。 |
 | **模块化构建方案** | `--profile full`（全功能模块）· `--profile core-no-lut`（关闭 `lut-3d`，链接零开销标量桩、释放 128 KiB ROM，稳跑 60 fps HDF + 颗粒） |
 | **外部 NFP 兼容层** | 非 fork 动态重定位对接官方 [`XinmiaoZhao/NikonFirmwarePatch`](https://github.com/XinmiaoZhao/NikonFirmwarePatch) **`v0.5.2`**（`b01d1a6`），通过 `--with-nfp` 按需叠加 |
 | **防砖构建门禁** | 全部零重叠 ROM Bank 校验（含 `+118.75 KiB` 9 个 `reserve_*` 扩展区、6 张重复语言表共享 `share_tables.py`、`.auto_hd_aux` 迁移至 `0x401E1000..0x401E2000` 并确保 `0x40B0E000..0x40B10000` NFP Log 录影工作区 100% 零填充守卫）、彻底退役并清零原 `.enroll_ux`（`0x40A06000..0x40A10000`）、硬锁 `.ai_ext < 0x4097F000`、双模物理别名碰撞扫描（`ALIAS_DELTA = 0x9CF600000`）、Host C11 ASan/UBSan/TSan 全套单测及多阶段 QEMU 门禁 |
@@ -498,13 +499,15 @@
 | :---: | :---: |
 | ![C 4.71 诊断页](images/c471-ext-diag-zh.png) | ![固件版本 C 4.71](images/c471-firmware-zh.png) |
 
+*(注：左图示例来自启用 `--enable usb-diag` 的 QEMU 测试镜像，因此显示 `USB:ON`；默认公开发布构建因零 USB 钩子将显示 **`USB:OFF`**。)*
+
 | 行号 | 显示格式 | 字段含义与操作 |
 | :-: | :--- | :--- |
 | 0 | `< 返回上一级` | 返回 `Z8 扩展设置` 根目录。 |
 | 1 | `固件: C 4.71r2 AI+S&Q EL1` | 确认运行 `C 4.71` 纯净 EL1 运行时（与原厂「固件版本」一致）。 |
 | 2 | `配置保存: OK <n> ERR <n>` | 本次开机所有双槽 `.CFG` 落盘成功与失败次数。 |
 | 3 | `LP:<tx> FS:<stills> XM6:<xm6_ok>` | 实况封装张数（`LP`）、胶片模拟/HDF 静照张数（`FS`）、CEVA-XM6 硬件加速张数（`XM6`）。 |
-| 4 | `LUT:<grades> C64:<slots>` | LUT 调色次数和已载入 C64 扩展槽位。 |
+| 4 | `LUT:<grades> C64:<slots> USB:<ON\|OFF>[(<reqs>)]` | LUT 调色次数、已载入 C64 扩展槽位及可选只读 USB 诊断状态（默认公开版为 `USB:OFF`）。 |
 | 5 | `恢复全部默认设置` | **双次 `OK` 确认**（`再次按 OK 确认恢复默认!` → `已恢复默认设置`）：重置全部子模块配置并清零当前 LUT（安全旁路下禁用）。 |
 
 ---
@@ -537,6 +540,23 @@
 
 > [!CAUTION]
 > **刷回原厂必读红线**：如果使用 `--with-nfp` 并在相机内切过 `4:3` / `2.39:1` / `65:24` 照片裁切，**刷回官方原厂固件（如 `Z_8_0311.bin`）之前，务必先把照片拍摄菜单的「选择图像区域」改回 `FX`**！
+
+---
+
+## 14. 可选只读 USB 诊断探针（`--enable usb-diag`）
+
+默认公开发布构建安装 **0 个 USB PTP ROM 钩子**（诊断页显示 `USB:OFF`）。若构建时显式传入 `--enable usb-diag`，则开启纯只读诊断（仅 `0x95E0..0x95E3`，固件端硬拒绝所有写内存/写卡/MMIO/Shell 操作，安全旁路下 0 字节休眠）：
+
+```bash
+# Windows 免换驱动原生 WPD：pip install comtypes
+# macOS / Linux：pip3 install pyusb + libusb（macOS 先执行 killall -9 PTPCamera ptpcamerad 2>/dev/null || true）
+python3 modules/usb-diag/host/z8_nf_probe.py info
+python3 modules/usb-diag/host/z8_nf_probe.py selftest-ro
+python3 modules/usb-diag/host/z8_nf_probe.py snap --count 5 --interval 1.0 --out z8.json
+python3 modules/usb-diag/host/z8_nf_probe.py bird
+```
+
+`bird` 打印鸟类对焦花的时间：worker 的一个回合，回合里的取图、切块和匹配、其余部分，以及对焦读数。每项给出次数、最近一次、最大值和平均值，单位是微秒。这条命令需要构建时启用 `bird-af`。
 
 ---
 
@@ -602,7 +622,7 @@
 
 ---
 
-## 14. 刷机、应急安全旁路与回退原厂检查清单
+## 15. 刷机、应急安全旁路与回退原厂检查清单
 
 1. **拷贝前独立校验**：确认 `verify.py --check-package <输出目录>/Z_8_0471.BIN`（或 `compat/nfp/packager.py --verify <输出目录>/Z_8_0471.BIN`）返回 `passed: true`、严格 `99,051,117` 字节且 CRC-16 / SHA-1 全部通过。
 2. **准备存储卡**：将 `Z_8_0471.BIN` 拷入存储卡根目录，并在卡根目录新建空的 `FWEXT/` 目录（按需放入来自 `YCX81/expeed7-models` 的可选模型、`.cube` LUT，或可选自定义 `ZF_GRAIN.BIN` 覆盖——胶片颗粒本身已内置开箱即用），然后安全弹出存储卡。
@@ -614,7 +634,7 @@
 
 ---
 
-## 15. DX 镜头允许 FX 画幅（`DXFX0/1.CFG`）
+## 16. DX 镜头允许 FX 画幅（`DXFX0/1.CFG`）
 
 原厂固件 `C 3.11` 接上带触点的 DX 镜头（Z 卡口 DX，或经 FTZ 接装的 F 卡口 DX）后，会把影像区域强制切到 DX。这一行把这条规则关掉，用法和 D850 上把「自动 DX 裁切」设为 `OFF` 相同：用 DX 镜头拍全画幅，再自行裁切。
 

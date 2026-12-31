@@ -52,7 +52,7 @@
    - 必须兼顾全部构建矩阵：**`--profile full`**、**`--profile core-no-lut`** 以及 **`--with-nfp`**（注意 `share_tables.py` 与多语言表重定位在纯版和 NFP 版下的差异）。
 3. **0 字节安全旁路与默认零 USB 写/HIL 钩子**
    - 运行时扩展须遵循 `FWEXT/`（及兼容旧目录 `FENESTRA/`）与 **`SAFE.FLAG`** 的 0 字节安全旁路语义，旁路时保持 100% 原厂行为。
-   - 所有构建必须保持 **0 个 USB PTP 写/HIL 钩子**；仓库不提供 USB PTP 诊断模块。
+   - 默认公开构建必须保持 **0 个 USB PTP 写/HIL 钩子**；只读 USB 诊断仅在显式开启 `--enable usb-diag` 时链接。
 4. **协议与洁净室边界（`GPL-3.0-only`）**
    - 所有源码文件（`.c` / `.h` / `.S` / `.py` / `.sh` / `.swift`）头部必须包含 `SPDX-License-Identifier: GPL-3.0-only`。
    - 严禁提交尼康原厂固件（`.bin` / `.main`）、密钥、神经网络权重（独立托管于 [`YCX81/expeed7-models`](https://github.com/YCX81/expeed7-models)）、个人绝对路径或凭据。

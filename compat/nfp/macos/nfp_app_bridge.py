@@ -808,7 +808,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument('--z8-extended-root', type=Path, default=None, help='Path to z8-extended repository root')
     ap.add_argument('--upstream-nfp', type=Path, default=None, help='Path to unmodified external upstream NFP git checkout')
     ap.add_argument('--profile', default=None, help='z8-extended profile (full | core-no-lut; defaults to bridge_config.json or full)')
-    ap.add_argument('--enable', action='append', default=[], help='Enable an optional module')
+    ap.add_argument('--enable', action='append', default=[], help='Enable optional module (e.g. usb-diag)')
     ap.add_argument('--disable', action='append', default=[], help='Disable optional module (e.g. lut-3d)')
     ap.add_argument('--skip-fontzh', action='store_true', help='Skip Stage 3 CJK font overlay')
     ap.add_argument('--allow-nfp-superset', action='store_true',

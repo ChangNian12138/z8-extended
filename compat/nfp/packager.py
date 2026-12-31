@@ -1105,7 +1105,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 
     # Profiles & Modules
     ap.add_argument('--profile', default='full', help='z8-extended profile: full | core-no-lut | bird-only (default: full)')
-    ap.add_argument('--enable', action='append', default=[], help='Enable optional module (e.g. --enable card-wav)')
+    ap.add_argument('--enable', action='append', default=[], help='Enable optional module (e.g. --enable usb-diag)')
     ap.add_argument('--disable', action='append', default=[], help='Disable optional module (e.g. --disable lut-3d)')
 
     # Upstream NFP (non-fork external checkout)

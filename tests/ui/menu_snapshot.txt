@@ -812,8 +812,8 @@
        ? Shows how many dual-slot / CRC32 config writes succeeded / or failed since boot.
    3 | LP:12 FS:0 XM6:0
        ? Displays runtime counters for / Live Photo, Film/HDF / processing, and XM6 DSP jobs.
-   4 | LUT:0 C64:23
-       ? Displays active LUT / applications and C64 custom / slot usage.
+   4 | LUT:0 C64:23 USB:ON(7)
+       ? Displays active LUT / applications, C64 custom slot / usage, and USB diagnostics / status.
    5 | Reset All Defaults
        ? Press OK twice to reset all / extension configs to factory / defaults. Your photos and VIP / face gallery are not deleted.
 [zh-CN]
@@ -826,8 +826,8 @@
        ? 显示本次开机以来双槽 / CRC32 配置文件写入的成功 / 与失败次数。
    3 | LP:12 FS:0 XM6:0
        ? 显示实况拍摄、胶片/柔光 / 处理与 XM6 协处理器的累 / 计运行次数。
-   4 | LUT:0 C64:23
-       ? 显示 LUT 调色次数、自定 / 义滤镜槽用量。
+   4 | LUT:0 C64:23 USB:ON(7)
+       ? 显示 LUT 调色次数、自定 / 义滤镜槽用量与 USB 诊断 / 通道状态。
    5 | 恢复全部默认设置
        ? 连续按两次 OK 将全部扩展 / 开关与参数恢复默认值。 / 放心：不会删除你的照片或 / 已注册人脸库。
 [zh-TW]
@@ -840,8 +840,8 @@
        ? 顯示本次開機以來雙槽 / CRC32 設定檔寫入的成功與 / 失敗次數。
    3 | LP:12 FS:0 XM6:0
        ? 顯示實況拍攝、膠片/柔光 / 處理與 XM6 協處理器的累 / 計運作次數。
-   4 | LUT:0 C64:23
-       ? 顯示 LUT 調色次數、自訂 / 濾鏡槽用量。
+   4 | LUT:0 C64:23 USB:ON(7)
+       ? 顯示 LUT 調色次數、自訂 / 濾鏡槽用量與 USB 診斷通 / 道狀態。
    5 | 恢復全部預設值
        ? 連續按兩次 OK 將全部擴展 / 開關與參數恢復預設值。 / 放心：不會刪除你的照片或 / 已註冊人臉庫。
 [ja]
@@ -854,8 +854,8 @@
        ? 起動後の設定ファイル保存の / 成功・失敗回数を表示します。
    3 | LP:12 FS:0 XM6:0
        ? ライブフォト、グレイン/HDF、 / XM6 処理の動作回数を表示し / ます。
-   4 | LUT:0 C64:23
-       ? LUT 適用数、カスタム設定使 / 用数を表示します。
+   4 | LUT:0 C64:23 USB:ON(7)
+       ? LUT 適用数、カスタム設定使 / 用数、USB 状態を表示します。
    5 | 全設定を初期化
        ? OK を 2 回押すと拡張設定を / 初期化します。 / 写真や登録済み顔データは削 / 除されません。
   OK 0
@@ -884,10 +884,10 @@
     first row < Back | now LP:12 FS:0 XM6:0
   OK 4
     -> view 5 row 0 target 0x68c
-    first row < Back | now LUT:0 C64:23
+    first row < Back | now LUT:0 C64:23 USB:ON(7)
   OKx2 4
     -> view 5 row 4 target 0x68c
-    first row < Back | now LUT:0 C64:23
+    first row < Back | now LUT:0 C64:23 USB:ON(7)
   OK 5
     -> view 5 row 0 target 0x68c
     first row < Back | now Tap OK again to Reset!

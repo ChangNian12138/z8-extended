@@ -37,9 +37,10 @@ class SpafAdapterTests(unittest.TestCase):
         self.assertEqual(len(banks), 1)
         self.assertEqual((banks[0]['lo'], banks[0]['hi']), ('0x40948000', '0x4094B000'))
 
-        # Coexists cleanly with full profile (including bird-af + lut-3d + NFP)!
-        plan = build_plan(profile='full', with_nfp=True, with_spaf=True)
+        # Coexists cleanly with full profile (including explicit usb-diag + bird-af + lut-3d + NFP)!
+        plan = build_plan(profile='full', enable=['usb-diag'], with_nfp=True, with_spaf=True)
         self.assertTrue(plan['compat_spaf_enabled'])
+        self.assertTrue(plan['usb_diag_enabled'])
         names = {b['name'] for b in plan['banks']}
         self.assertIn('spaf_core', names)
         self.assertIn('bird-af', plan['enabled_modules'])

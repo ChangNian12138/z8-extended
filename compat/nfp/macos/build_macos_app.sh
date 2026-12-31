@@ -38,7 +38,7 @@ Attach non-fork bridge to an external upstream NikonFirmwarePatch macOS App:
   --attach-nfp-app <App.app>  Create a bridged COPY of upstream Z8 Patch Builder.app
   --upstream-nfp <dir>        Path to unmodified upstream NikonFirmwarePatch checkout
   --profile <full|core-no-lut>
-  --enable <module>           Optional module to enable (repeatable)
+  --enable <module>           Optional module to enable (e.g. usb-diag; repeatable)
   --disable <module>          Optional module to disable (e.g. lut-3d; repeatable)
   --skip-fontzh               Skip Stage 3 CJK font overlay
   --allow-nfp-superset        Compose audited 4-group NFP bundle on subset selection

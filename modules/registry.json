@@ -119,6 +119,17 @@
       "banks": [],
       "summary": "Pipeline A (H.265/H.264/Proxy) & Pipeline B (ProRes 422 HQ / ProRes RAW HQ / N-RAW) S&Q with dual VPS+SPS VUI & NCTG Tag 0x0016 rewrite, Video Menu Row 45 (Page 0x551), g2 Row 94, and g1 Video i-Menu Row 39 (linked inside core ext_menu bank)."
     },
+    "usb-diag": {
+      "name": "Optional Read-Only USB PTP Diagnostics & Host Probe (Default OFF)",
+      "path": "modules/usb-diag",
+      "license": "GPL-3.0-only",
+      "optional": true,
+      "default_enabled": false,
+      "stub_source": "modules/usb-diag/stub/usb_diag_stub.c",
+      "depends": ["core"],
+      "banks": [],
+      "summary": "Optional strictly read-only EL1 USB PTP diagnostic hooks (0x95E0..0x95E3; hard-rejects memory write/card write/MMIO/shell) and cross-platform host probe z8_nf_probe.py. Disabled by default (zero USB ROM hooks); opt in via --enable usb-diag."
+    },
     "bird-af": {
       "name": "Bird AF (Finder + Examiner, One Set of Rules, Own Focus)",
       "path": "modules/bird-af",
@@ -294,15 +305,15 @@
   },
   "profiles": {
     "full": {
-      "description": "All native z8-extended photography modules (Live Photo + FilmSim/HDF + 3D LUT + C64 + Portrait + Native S&Q + Bird AF + AI AF Policy/B1/CVT1/FaceNP + VIP Face Priority Re-ID; no USB diagnostic hooks)",
+      "description": "All native z8-extended photography modules (Live Photo + FilmSim/HDF + 3D LUT + C64 + Portrait + Native S&Q + Bird AF + AI AF Policy/B1/CVT1/FaceNP + VIP Face Priority Re-ID; zero USB diagnostic hooks by default — opt in via --enable usb-diag)",
       "modules": ["live-photo", "filmsim-hdf", "lut-3d", "c64-slots", "portrait-video", "sq-video", "dx-fx", "video-dual-card", "bird-af", "ai-af", "face-priority", "hs-rate", "lut-dial"]
     },
     "core-no-lut": {
-      "description": "High-framerate 60 fps profile without 3D LUT (keeps Live Photo + FilmSim/3-Style HDF + Zf Grain + C64 + Portrait + Native S&Q + Bird AF + AI AF + VIP Face Priority; links the zero-overhead LUT stub and frees 128 KiB ROM)",
+      "description": "High-framerate 60 fps profile without 3D LUT (keeps Live Photo + FilmSim/3-Style HDF + Zf Grain + C64 + Portrait + Native S&Q + Bird AF + AI AF + VIP Face Priority; links zero-overhead LUT & USB diag stubs and frees 128 KiB ROM)",
       "modules": ["live-photo", "filmsim-hdf", "c64-slots", "portrait-video", "sq-video", "dx-fx", "video-dual-card", "bird-af", "ai-af", "face-priority", "hs-rate"]
     },
     "bird-only": {
-      "description": "Focused 60 fps Bird AF profile (enables bird-af + required shared EL1 runtime deps while disabling optional lut-3d; links the zero-overhead LUT stub. Phase 1 retains shared face-priority/ai-af runtime hooks for l0_tap & AF telemetry; Phase 2 lifts those 4 shared hooks into core/ai-af to allow --disable face-priority)",
+      "description": "Focused 60 fps Bird AF profile (enables bird-af + required shared EL1 runtime deps while disabling optional lut-3d and usb-diag; links zero-overhead LUT & USB diag stubs. Phase 1 retains shared face-priority/ai-af runtime hooks for l0_tap & AF telemetry; Phase 2 lifts those 4 shared hooks into core/ai-af to allow --disable face-priority)",
       "modules": ["live-photo", "filmsim-hdf", "c64-slots", "portrait-video", "sq-video", "dx-fx", "bird-af", "ai-af", "face-priority", "hs-rate"]
     }
   }

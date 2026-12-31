@@ -189,6 +189,7 @@ def build_plan(
         'enabled_modules': enabled,
         'disabled_modules': disabled,
         'lut_3d_enabled': lut_3d_enabled,
+        'usb_diag_enabled': 'usb-diag' in enabled,
         'bird_af_enabled': bird_af_enabled,
         # Modules that the linker places, and where it starts.
         'zone_modules': [m for m in enabled if m in automatic],

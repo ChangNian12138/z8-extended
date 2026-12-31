@@ -159,6 +159,7 @@ void z8_face_enroll_cancel(void) { printf("    enroll cancel\n"); }
 void z8_p0_grid_open(uint8_t c) { printf("    face grid %u\n", c); }
 void z8_face_insp_open(uint32_t s) { printf("    face samples %u\n", s); }
 int  z8_fp_photo_session(uint32_t t, uint32_t c) { printf("    photo session %u %u\n", t, c); return (int)g_session; }
+uint32_t z8_nf_ptp_status_ui(uint32_t *n) { *n = 7u; return 1u; }
 
 /* ---- driver --------------------------------------------------------------- */
 static void put(const uint16_t *s, uint32_t n) {

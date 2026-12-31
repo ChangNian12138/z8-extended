@@ -5,7 +5,7 @@ Standalone Pure-EL1 runtime (zero dependency on external loaders or z8-qemu), an
 NikonFirmwarePatch fork. Starts solely from the user's official Nikon Z8 C3.11
 stock firmware (Z_8_0311.bin) and this repository's modular sources:
   - core/     : shared Pure-EL1 runtime, display lib, ext_menu, Layer 0, CJK font, packager
-  - modules/  : live-photo, filmsim-hdf, lut-3d (optional!), c64-slots, portrait-video, sq-video, ai-af, face-priority
+  - modules/  : live-photo, filmsim-hdf, lut-3d (optional!), c64-slots, portrait-video, sq-video, usb-diag (optional, default OFF!), ai-af, face-priority
   - compat/nfp: optional non-fork external NikonFirmwarePatch v0.5.2 relocator & composer
 """
 from __future__ import annotations
@@ -533,6 +533,16 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
     else:
         req += [
             r / 'modules/lut-3d/stub/lut_stub.c',
+        ]
+    if plan.get('usb_diag_enabled'):
+        req += [
+            r / 'modules/usb-diag/el1/z8_nf_ptp.c',
+            r / 'modules/usb-diag/el1/z8_nf_ptp_trampoline.S',
+            r / 'modules/usb-diag/host/z8_nf_probe.py',
+        ]
+    else:
+        req += [
+            r / 'modules/usb-diag/stub/usb_diag_stub.c',
         ]
     if plan.get('bird_af_enabled'):
         req += [r / 'modules/bird-af' / name for name in (*BIRD_AF_UNITS, *BIRD_AF_PARTS)]
@@ -1408,7 +1418,7 @@ SECTIONS {
     print(f'  [Stage 0 DONE] stage0.main SHA-256 = {sha256_bytes(img)}', flush=True)
 
     # ── Stage 1: Modular Pure-EL1 Payload (LUT enabled OR zero-overhead stub) ──
-    print(f"=== [Stage 1] Compiling modular EL1 payload (lut-3d={'ON' if plan['lut_3d_enabled'] else 'STUB'}, automatic placement={', '.join(plan['zone_modules']) or 'none'}) ===", flush=True)
+    print(f"=== [Stage 1] Compiling modular EL1 payload (lut-3d={'ON' if plan['lut_3d_enabled'] else 'STUB'}, usb-diag={'ON' if plan.get('usb_diag_enabled') else 'OFF/STUB'}, automatic placement={', '.join(plan['zone_modules']) or 'none'}) ===", flush=True)
     s1 = out / 'stage1'
     obj = s1 / 'objects'
     obj.mkdir(parents=True, exist_ok=True)
@@ -1423,6 +1433,8 @@ SECTIONS {
     ext_menu_dir = REPO_ROOT / 'core/runtime/ext_menu'
     c64_src_dir = REPO_ROOT / 'modules/c64-slots/src'
     sq_src_dir = REPO_ROOT / 'modules/sq-video/src'
+    ptp_src_dir = REPO_ROOT / 'modules/usb-diag/el1'
+    ptp_stub_dir = REPO_ROOT / 'modules/usb-diag/stub'
     aio_src = REPO_ROOT / 'modules/ai-af'
     aio_inc = aio_src / 'include'
     aio_m1 = aio_src / 'm1'
@@ -1549,7 +1561,7 @@ SECTIONS {
     )
     absent_exports = obj / 'z8_absent_exports.S'
     absent_exports.write_text(absent_source(zone_modules, manifests), encoding='utf-8')
-    # 1e. Ext menu + slotcard + pair_journal + sq-video + xm6_c2_probe
+    # 1e. Ext menu + slotcard + pair_journal + optional usb-diag + sq-video + xm6_c2_probe
     ext_flags = [
         *display_flags,
         '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-Oz', '-std=c11', '-ffreestanding', '-fno-builtin',
@@ -1557,7 +1569,7 @@ SECTIONS {
         '-ffunction-sections', '-fdata-sections', '-mgeneral-regs-only', '-mstrict-align',
         '-moutline', '-mno-outline-atomics', '-Wall', '-Wextra', '-Werror',
         '-I', str(ext_menu_dir), '-I', str(REPO_ROOT / 'core/ui'), '-I', str(c64_src_dir), '-I', str(sq_src_dir),
-        '-I', str(inc_dir), '-I', str(disp_inc), '-I', str(REPO_ROOT / 'core/font/include'),
+        '-I', str(ptp_src_dir), '-I', str(inc_dir), '-I', str(disp_inc), '-I', str(REPO_ROOT / 'core/font/include'),
         '-I', str(filmsim_src / 'include'), '-I', str(layer0_dir), '-I', str(lut_core_dir),
         '-I', str(live_src / 'ui'), '-I', str(live_src / 'codec'), '-I', str(live_src / 'codec/freestanding'),
         '-I', str(fp_src), '-I', str(fp_src / 'include'), '-I', str(fp_src / 'integration'),
@@ -1586,6 +1598,7 @@ SECTIONS {
         *(REPO_ROOT / src for src in ui_page_sources()),
         c64_src_dir / 'slotcard.c',
         live_src / 'codec/pair_journal.c',
+        (ptp_src_dir / 'z8_nf_ptp.c') if plan.get('usb_diag_enabled') else (ptp_stub_dir / 'usb_diag_stub.c'),
         sq_src_dir / 'sq_engine.c',
         sq_src_dir / 'sq_native_ui.c',
         sq_tables,
@@ -1598,6 +1611,8 @@ SECTIONS {
         ext_objs.append(o)
         cc_pool.add([live_clang, *ext_flags, *(bird_ui if src_p.name == 'ext_menu_ui.c' else []), '-c', str(src_p), '-o', str(o)], o)
     ext_asm_srcs = [sq_src_dir / 'sq_hooks.S']
+    if plan.get('usb_diag_enabled'):
+        ext_asm_srcs.insert(0, ptp_src_dir / 'z8_nf_ptp_trampoline.S')
     for asm_p in ext_asm_srcs:
         o = obj / f'v71nf_ext_{asm_p.name}.o'
         ext_objs.append(o)
@@ -1656,7 +1671,7 @@ SECTIONS {
         '-fno-pic', '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
         '-ffunction-sections', '-fdata-sections', '-mstrict-align', '-moutline', '-mno-outline-atomics',
         '-Wall', '-Wextra', '-Werror',
-        '-I', str(aio_src), '-I', str(aio_inc),
+        '-I', str(aio_src), '-I', str(aio_inc), '-I', str(ptp_src_dir),
         '-I', str(fp_src), '-I', str(fp_src / 'include'), '-I', str(fp_src / 'integration'), '-I', str(fp_src / 'xm6_neupro'),
         '-I', str(fp_src / 'reid_engine'), '-I', str(fp_src / 'a1a'), '-I', str(fp_src / 'bodynp'), '-I', str(fp_ui),
         '-I', str(aio_m1), '-I', str(ext_menu_dir), '-I', str(inc_dir),
@@ -2044,6 +2059,7 @@ SECTIONS {{
   .reserve_slot_a 0x40b55000 : {{
     *v71nf_c2hd_z8_hd_crop.c.o(.core2_hd.text.hd_crop* .text* .rodata*)
     *v71nf_bnp_z8_hd_crop_neon.c.o(.nv12_bgr_neon* .text* .rodata*)
+    *v71nf_ext_z8_nf_ptp_trampoline.S.o(.text*)
     *(EXCLUDE_FILE(*v71r7_b1_layer0_provider.c.o) .reserve_slot_a .reserve_slot_a.*)
   }}
   ASSERT(SIZEOF(.reserve_slot_a) <= 0x3000, "reserve_slot_a overflow")
@@ -2139,7 +2155,8 @@ SECTIONS {{
     *filmsim_10-z8_hdf_async.c.o(.text.z8_hdf_async_hard_suspend .text.z8_hdf_async_on_card_change .text.hda_claim_slot_for_capture .text.z8_hdf_async_release_if_dormant)
     *filmsim_14-filmsim_runtime.c.o(.text.filmsim_runtime_playback_enter .text.filmsim_photo_worker_step)
     *v71nf_aicore_z8_sim_align.c.o(.text.z8_nv12_crop_land5_roi_48x48_rgb0 .text.sim_sample_uv_q8)
-    *v71nf_ext_*.o(.text*)
+    *v71nf_ext_z8_nf_ptp.c.o(.text.z8_nf_ptp_init .text.z8_nf_ptp_disconnect .text.z8_nf_ptp_enable .text.z8_nf_ptp_hello .text.z8_nf_ptp_submit .text.z8_nf_ptp_fetch .text.z8_nf_ptp_control .text.z8_nf_ptp_extend_operations)
+    *v71nf_ext_*.o(EXCLUDE_FILE(*v71nf_ext_z8_nf_ptp.c.o) .text*)
     *v71nf_aiext_z8_subject_policy_v2.c.o(.text.pol_extract_cand)
     *filmsim_20-z8_xm6_bridge.c.o(.text*)
     *v71nf_r10_z8_hook_b1_af_roi.c.o(.text.b1_probe_box_cells)
@@ -2150,7 +2167,8 @@ SECTIONS {{
     *(.ext_menu .ext_menu.*)
     *(.filmsim.pw)
     . = ALIGN(16);
-    *v71nf_ext_*.o(.rodata*)
+    *v71nf_ext_z8_nf_ptp.c.o(.rodata*)
+    *v71nf_ext_*.o(EXCLUDE_FILE(*v71nf_ext_z8_nf_ptp.c.o) .rodata*)
     *filmsim_20-z8_xm6_bridge.c.o(.rodata*)
     *v71nf_c2hd_z8_m1_u384_arm64.c.o(.rodata*)
   }}
@@ -2293,6 +2311,7 @@ SECTIONS {{
     *v71nf_r10_z8_hook_b1_af_roi.c.o(.text*)
     *v71nf_aiext_z8_ai_async_loader.c.o(.text*)
     *v71nf_aiext_z8_cv_thresh.c.o(.text*)
+    *v71nf_ext_z8_nf_ptp.c.o(.text.handle_* .text.execute_* .text.publish_* .text.z8_nf_ptp_poll* .text.z8_nf_ptp_quiesce .text.z8_nf_ptp_status_ui .text.z8_nf_ptp_active)
     *v71nf_c2hd_z8_m1_u384_arm64.c.o(.text.m1_rd_u32_le)
     *v71nf_fc2z_z8_people_async_coord.c.o(.face_c2_zoom.text.z8_fhb1_run_bodynp_and_commit .face_c2_zoom.text.z8_fhb1_apply_fc2z_to_geom .face_c2_zoom.text.z8_fhb1_fill_p0_body_obs)
     *(.af_r113.r116)
@@ -2323,6 +2342,7 @@ SECTIONS {{
     *v71nf_bnp_z8_bodynp_runtime.c.o(.bodynp_v1.text.z8_bodynp_tpl_clear .bodynp_v1.text.z8_body_mbox_* .bodynp_v1.text.bnp_zero_mem .bodynp_v1.text.bnp_read_u32_le .bodynp_v1.text.bnp_copy_* .bodynp_v1.text.z8_bodynp_cosine_q7_to_q15_scalar .bodynp_v1.text.z8_bodynp_cloth_hist_from_rgb888 .bodynp_v1.text.z8_bodynp_cloth_hist_cosine_q15)
     *v71nf_aicore_z8_ai_bluebox.c.o(.face_ux_p0)
     *v71nf_fc2z_z8_people_async_coord.c.o(.face_c2_zoom.text.z8_fhb1_people_worker_step .face_c2_zoom.text.fhb_ensure_body_model)
+    *v71nf_ext_z8_nf_ptp.c.o(.text* .r463_* .ai_* .face_* .ext_* .rodata*)
     . = ALIGN(16);
     *(.rodata.pbf462*)
   }}
@@ -2507,6 +2527,8 @@ SECTIONS {{
         exports_s1.update({'v71r7_photo_parent_desc', 'v71r7_lut_child_vector', 'v71r7_lut_child_desc'})
         # photo_service.h: always there, so the bank does not depend on the modules that use it
         exports_s1.update({'photo_service_enabled', 'photo_service_state', 'photo_service_scan', 'v71r7_lut_get_active_path'})
+    if plan.get('usb_diag_enabled'):
+        exports_s1.update({'z8_nf_ptp_lookup', 'z8_nf_ptp_session', 'z8_nf_ptp_operations'})
     if plan.get('bird_af_enabled'):
         exports_s1.update({BIRD_AF_REPORT[2], *(h[2] for h in BIRD_AF_HOOKS)})
     exports_s1.update(h['handler'] for m in zone_modules for h in manifests[m]['hooks'])
@@ -2849,7 +2871,7 @@ SECTIONS {
     # A module with `before` takes the place of the handler that the table names. That one runs after it.
     first = {at: chain[0][1]['handler'] for at, chain in shared_hooks(zone_modules, manifests).items()}
 
-    # Install hooks (zero lab HIL / zero AFY1 / zero C2 timing / zero usb_unblock)
+    # Install hooks (zero lab HIL / zero AFY1 / zero C2 timing / zero usb_unblock; usb-diag optional default OFF)
     for at, exp_hex, sname, is_call in [
         (0x403DB694, '1f180071', 'ext_menu_page_lookup',    False),
         (0x4032E130, '098995d2', 'live_ui_menu_text',       False),
@@ -2881,6 +2903,14 @@ SECTIONS {
         (0x40CD72D4, 'db080094', 'v71r7_layer0_vsync_hook',    True),
         (0x40D67328, 'dbe6ff97', 'v71r7_power_sync_hook',      True),
         (0x40D67340, 'd5e6ff97', 'v71r7_power_sync_hook',      True),
+        *(
+            [
+                (0x407DEA74, '099c9cd2', 'z8_nf_ptp_lookup',     False),
+                (0x407DD4A0, '888e9cd2', 'z8_nf_ptp_session',    False),
+                (0x40356A74, 'f60f1df8', 'z8_nf_ptp_operations', False),
+            ]
+            if plan.get('usb_diag_enabled') else []
+        ),
         (0x40D09094, '29bf40b9', 'sq_muxer_fps_entry',         False),
         (0x402F72F8, 'f37b48a9', 'sq_vui_fps_entry',           False),
         (0x407269BC, '5f050071', 'sq_audio_mute_entry',        False),

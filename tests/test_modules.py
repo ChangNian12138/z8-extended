@@ -94,16 +94,17 @@ class ModuleRegistryTests(unittest.TestCase):
         self.assertIn('ai-af', p_full['enabled_modules'])
         self.assertIn('face-priority', p_full['enabled_modules'])
 
-    def test_usb_diag_removed(self):
-        reg = load_registry()
-        self.assertNotIn('usb-diag', reg['modules'])
+    def test_usb_diag_optional_default_off(self):
         p_full = build_plan(profile='full')
         p_nolut = build_plan(profile='core-no-lut')
+        p_diag = build_plan(profile='full', enable=['usb-diag'])
+        self.assertFalse(p_full['usb_diag_enabled'])
         self.assertNotIn('usb-diag', p_full['enabled_modules'])
-        self.assertNotIn('usb-diag', p_nolut['enabled_modules'])
-        self.assertNotIn('usb_diag_enabled', p_full)
+        self.assertFalse(p_nolut['usb_diag_enabled'])
+        self.assertTrue(p_diag['usb_diag_enabled'])
+        self.assertIn('usb-diag', p_diag['enabled_modules'])
         self.assertEqual(check_paths_for_plan(p_full), [])
-        self.assertEqual(check_paths_for_plan(p_nolut), [])
+        self.assertEqual(check_paths_for_plan(p_diag), [])
 
     def test_bird_af_optional_default_on_and_nfp_clean(self):
         for profile in ('full', 'core-no-lut', 'bird-only'):
@@ -142,9 +143,11 @@ class ModuleRegistryTests(unittest.TestCase):
         plan_nfp = build_plan(profile='bird-only', with_nfp=True)
         self.assertTrue(plan['bird_af_enabled'])
         self.assertFalse(plan['lut_3d_enabled'])
+        self.assertFalse(plan['usb_diag_enabled'])
         self.assertTrue(plan_nfp['bird_af_enabled'])
         self.assertIn('bird-af', plan['enabled_modules'])
         self.assertIn('lut-3d', plan['disabled_modules'])
+        self.assertIn('usb-diag', plan['disabled_modules'])
         self.assertEqual(check_paths_for_plan(plan), [])
         self.assertEqual(check_paths_for_plan(plan_nfp), [])
 
@@ -155,6 +158,7 @@ class ModuleRegistryTests(unittest.TestCase):
             ['--profile', 'bird-only'],
             ['--profile', 'full', '--disable', 'lut-3d'],
             ['--profile', 'full', '--disable', 'bird-af'],
+            ['--profile', 'full', '--enable', 'usb-diag'],
         ):
             res = subprocess.run(
                 [sys.executable, '-B', str(REPO_ROOT / 'build.py'), '--check-paths', *extra],

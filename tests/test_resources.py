@@ -57,7 +57,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(audit_resources(), [])
 
     def test_every_selection_has_disjoint_areas(self):
-        for kwargs in ({}, {'profile': 'core-no-lut'}, {'disable': ['bird-af']}, {'enable': ['card-wav']},
+        for kwargs in ({}, {'profile': 'core-no-lut'}, {'disable': ['bird-af']}, {'enable': ['usb-diag']}, {'enable': ['card-wav']},
                        {'with_nfp': True, 'with_spaf': True}):
             self.assertEqual(audit_areas(areas_for_plan(build_plan(**kwargs))), [])
 

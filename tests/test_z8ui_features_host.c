@@ -55,6 +55,7 @@ int sq_native_lookup_text(int32_t lang, uint32_t id, const uint16_t **text, uint
 }
 int z8_sq_is_enabled(void) { return 1; }
 const Z8SqG2BtnInfo *z8_sq_g2_btn_info(uint32_t g2_bit) { (void)g2_bit; return NULL; }
+uint32_t z8_nf_ptp_status_ui(uint32_t *executions_out) { (void)executions_out; return 0; }
 uint32_t ext_cfg_list_c64_slots(ExtC64SlotSummary *out, uint32_t cap) { (void)out; (void)cap; return 0; }
 
 /* Manifest module callbacks for the five test modules. */

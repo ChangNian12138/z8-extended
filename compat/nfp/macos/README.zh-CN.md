@@ -56,6 +56,7 @@ bash compat/nfp/macos/build_macos_app.sh --out /tmp/z8ext-app
 - **拖放即验原厂固件：** 拖放或浏览官方 Nikon Z8 C 3.11（`Z_8_0311.bin`，99,051,117 字节），界面通过 `CryptoKit` 后台流式校验 SHA-256（`d67413c2...`）。
 - **配置档案与可选模块开关（`C 4.71`，默认 `04.71.p3`）：**
   - `Full`（`--profile full`）与 `Core (No 3D LUT · 60fps)`（`--profile core-no-lut`）。两套档案均默认内置副路高清加速（Core 2 HD Sub-NPU，默认 `开启 (自动联动)`，覆盖拍照与视频人像）、VIP 人脸优先（`Z8FaceVault` 零重录自动迁移、竖拍注册与相册选脸改进）、C64 拍摄库隔离与关机持久化、实时取景双角标共存与完整多行 `?` 帮助页（`Page 0x7`）。
+  - `Read-only USB Diagnostics (--enable usb-diag)` —— **默认关闭**（关闭时零 USB ROM Hook，仅在用户显式勾选后编译只读 PTP 诊断模块）。
   - 启用 `Stage 3 CJK Font Overlay` 时，字体栏留空即可使用仓库内置的 Noto Sans SC（字重 380）。也可自行选择 TrueType `.ttc` 或 `.ttf` 字体。关闭此选项会传入 `--skip-fontzh`。
 - **外部上游 NFP 组合（非 Fork）：** 勾选后指定本地未修改的 `NikonFirmwarePatch` 仓库目录，即可实时解析上游 `resources/gui-catalog.json` 中的 4 个功能组，并明确标注 `About NFP` 因 Setup Menu 第 0 行兼容而被安全省略，同时提示 `+118.75 KiB` 9-Bank 布局对 `0x40B0E000..0x40B10000` NFP Log 工作区的 100% 保护。
 - **内置 `FWEXT/` AI 模型速查清单：** 应用内可直接展开查看并复制 [`YCX81/expeed7-models`](https://github.com/YCX81/expeed7-models) 的存卡模型清单（`M1U480.BIN`、`FACE_C2.BIN`、`BODYNP.BIN`、`FACENP.BIN`、`FACEA1A.BIN`、`LAND5.BIN`）。
@@ -80,6 +81,7 @@ python3 -B compat/nfp/packager.py --patch \
   --stock /path/to/Z_8_0311.bin \
   --output /tmp/Z_8_0471.bin \
   --profile core-no-lut \
+  --enable usb-diag \
   --version 04.71 --tag p3 \
   --dry-run
 

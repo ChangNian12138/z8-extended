@@ -5,7 +5,7 @@
 ```text
 z8-extended/
 ├── core/               # Pure-EL1 runtime base, Layer 0 preview, display binding, CJK font, standalone .bin codec
-├── modules/            # Self-contained feature modules (lut-3d, bird-af and all modules with a module.json can be left out)
+├── modules/            # Self-contained feature modules (lut-3d, bird-af, usb-diag and all modules with a module.json can be left out)
 └── compat/nfp/         # External non-fork compatibility adapter & packager for upstream XinmiaoZhao/NikonFirmwarePatch v0.5.2
 ```
 
@@ -28,7 +28,7 @@ In `C 4.71` (`04.71.p3`), **`+118.75 KiB`** of additional zero-collision ROM cap
 | `0x4019FF40..0x401A0000` | 192 B | `modules/portrait-video` | `crop_fix` + NFP-aware `aspect_fix` |
 | `0x401A0000..0x401A3000` | 12.0 KiB | `core/display` | Minimal OpenVG/GUI display & memory lib |
 | `0x401A3000..0x401B0000` | 52.0 KiB | `modules/face-priority` (`ai_core`) | VIP Face Priority worker, A0/A1 hooks, LAND5 + A1A Re-ID, Plane 3 blue box |
-| `0x401B0000..0x401E1000` | 196.0 KiB | `core` + `sq-video` + `c64/slotcard` | Native Setup Page `0x5D5`, Native S&Q Page `0x551`/`g2`/`g1`, XM6 bridge |
+| `0x401B0000..0x401E1000` | 196.0 KiB | `core` + `sq-video` + `c64/slotcard` (+ optional `usb-diag`) | Native Setup Page `0x5D5`, Native S&Q Page `0x551`/`g2`/`g1`, XM6 bridge, optional RO USB PTP (`--enable usb-diag`) |
 | `0x401E1000..0x401E2000` | 4.0 KiB | `modules/ai-af` (`auto_hd_aux`) | Relocated Auto HD 480 auxiliary helpers (moved out of `0x40B0F000..0x40B10000` to keep NFP Log workspace zero) |
 | `0x401E2000..0x401FCD00` | 107.2 KiB | `modules/live-photo` | Primary Live Photo Wave5/HEVC/HEIF/audio/PAIRQ runtime & HDA1 hooks |
 | `0x401FCD00..0x401FD000` | 768 B | `modules/portrait-video` | Stage 2 Portrait playback overlay |

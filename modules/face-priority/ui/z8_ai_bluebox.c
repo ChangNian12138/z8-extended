@@ -2675,7 +2675,7 @@ static PBF_462 void guide_tick(volatile Z8EnrollSharedBlock *sh) {
 static P0_UX_AFR_SEC void p0_ensure_pb_worker_booted(void) {
     /* Cold-boot wakeup via FxRegistry.spare[3] (+0x38) so pb-fix37/worker() is alive
      * even when Playback has never been entered and 0 physical body keys were pressed!
-     * (NOTE: spare[2] (+0x30) is reserved by the native firmware.) */
+     * (NOTE: spare[2] (+0x30) is owned by z8_nf_ptp.c Z8NfPtp*!) */
     uintptr_t reg_va = __atomic_load_n((const volatile uintptr_t *)(uintptr_t)Z8_NF_REGISTRY_ROOT_VA,
                                        __ATOMIC_ACQUIRE);
     if ((reg_va & 7u) != 0u || reg_va < UINT64_C(0xa00000000) || reg_va > UINT64_C(0xa40000000) - 64u) return;

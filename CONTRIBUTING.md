@@ -52,7 +52,7 @@ See [docs/architecture.md](docs/architecture.md) and [modules/registry.json](mod
    - Account for all supported build combinations: **`--profile full`**, **`--profile core-no-lut`**, and **`--with-nfp`** (including language-table relocation differences when `share_tables.py` runs).
 3. **0-Byte Safe Bypass & Zero Default USB Write/HIL Hooks**
    - New runtime hooks and features must honor `FWEXT/` (and legacy `FENESTRA/`) activation and **`SAFE.FLAG`** 0-byte Safe Bypass, leaving stock camera behavior untouched when bypassed.
-   - Every build must keep **0 USB PTP write/HIL hooks**; USB PTP diagnostics are not shipped.
+   - Default public builds must keep **0 USB PTP write/HIL hooks**. Read-only USB diagnostics remain opt-in under `--enable usb-diag`.
 4. **License & Clean-Room Hygiene (`GPL-3.0-only`)**
    - Every source file (`.c`, `.h`, `.S`, `.py`, `.sh`, `.swift`) must begin with `SPDX-License-Identifier: GPL-3.0-only`.
    - Never commit proprietary Nikon firmware (`.bin` / `.main`), encryption keys, model weights (hosted separately in [`YCX81/expeed7-models`](https://github.com/YCX81/expeed7-models)), personal filesystem paths, or tokens.

@@ -28,5 +28,5 @@ jobs:
         run: python -B -m unittest discover -s tests -v
       - name: Compare AArch64 Live Photo and playback layouts in both paint modes
         run: bash tests/ui/abi.sh
-      - name: Run Host C11 ASan+UBSan tests
+      - name: Run Host C11 ASan+UBSan tests (incl. LUT stub & USB PTP boundary)
         run: bash tests/run_host_c_tests.sh

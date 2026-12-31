@@ -27,6 +27,7 @@ int sq_native_lookup_text(int32_t lang, uint32_t id, const uint16_t **text, uint
 }
 int z8_sq_is_enabled(void) { return 1; }
 const Z8SqG2BtnInfo *z8_sq_g2_btn_info(uint32_t g2_bit) { return NULL; }
+uint32_t z8_nf_ptp_status_ui(uint32_t *executions_out) { return 0; }
 
 static const unsigned langs[] = {EXT_LANG_EN, EXT_LANG_ZH_CN, EXT_LANG_ZH_TW, EXT_LANG_JA};
 

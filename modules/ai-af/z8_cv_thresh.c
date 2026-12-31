@@ -14,6 +14,7 @@
  */
 #include "z8_cv_thresh_abi.h"
 #include "z8_nf_shared.h"
+#include "z8_nf_ptp.h"
 
 /* ============================================================================
  * 1. Platform Bindings & Stock Mapping Tables (RO const, 0 writable ROM data)
@@ -379,6 +380,7 @@ int32_t z8_cv_thresh_eval_s1(int32_t stock_th,
 
     return ret_th;
 }
+
 /* ============================================================================
  * 5. Stage 2 Hook C Entry (called from 0x40FF1194 via z8_cv_thresh_s2_trampoline)
  * ============================================================================ */
@@ -492,4 +494,158 @@ int32_t z8_cv_thresh_eval_s2(int32_t stock_th,
     st->last_s2_row      = (uint8_t)row;
 
     return ret_th;
+}
+
+/* ============================================================================
+ * 6. USB HIL Subop 13 (Z8_HIL_SUB_CV_THRESH) Live Control & Telemetry Handler
+ *    Placed in .enroll_ux.r111 (2.8 KiB headroom) so .ai_ext & .hil_ctrl stay lean!
+ * ============================================================================ */
+
+static inline uint32_t cvt_rd32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8u) | ((uint32_t)p[2] << 16u) | ((uint32_t)p[3] << 24u);
+}
+static inline int16_t cvt_rds16(const uint8_t *p) {
+    return (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8u));
+}
+static inline void cvt_wr16(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)(v & 0xFFu); p[1] = (uint8_t)((v >> 8u) & 0xFFu);
+}
+static inline void cvt_wr32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);         p[1] = (uint8_t)((v >> 8u) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16u) & 0xFFu); p[3] = (uint8_t)((v >> 24u) & 0xFFu);
+}
+
+#ifndef Z8_CV_THRESH_HOST_TEST
+__attribute__((section(".enroll_ux.r111")))
+#endif
+static void cvt_fill_status_resp(const volatile Z8CvThreshState *st, uint8_t out[96]) {
+    cvt_wr32(out + 0u,  st->magic);
+    cvt_wr32(out + 4u,  st->enabled);
+    cvt_wr32(out + 8u,  st->flags);
+    cvt_wr32(out + 12u, st->generation);
+    cvt_wr32(out + 16u, st->s1_calls);
+    cvt_wr32(out + 20u, st->s1_overrides);
+    cvt_wr32(out + 24u, st->s1_admits);
+    cvt_wr32(out + 28u, st->s1_rejects);
+    cvt_wr32(out + 32u, st->s1_delta_admits);
+    cvt_wr32(out + 36u, st->s1_delta_rejects);
+    cvt_wr32(out + 40u, st->s2_calls);
+    cvt_wr32(out + 44u, st->s2_overrides);
+    cvt_wr32(out + 48u, st->s2_admits);
+    cvt_wr32(out + 52u, st->s2_rejects);
+    cvt_wr32(out + 56u, st->s2_delta_admits);
+    cvt_wr32(out + 60u, st->s2_delta_rejects);
+    cvt_wr32(out + 64u, st->active_rules_mask);
+    cvt_wr32(out + 68u, st->named_active_mask);
+    out[72] = st->last_subj_mode;
+    out[73] = st->last_mode_row;
+    out[74] = st->last_birds_afon;
+    out[75] = st->last_state_176ad;
+    out[76] = st->last_s1_tbl;
+    out[77] = st->last_s1_part;
+    out[78] = st->last_s1_subcls;
+    out[79] = st->last_s1_idx;
+    cvt_wr16(out + 80u, (uint16_t)st->last_s1_stock_th);
+    cvt_wr16(out + 82u, (uint16_t)st->last_s1_eff_th);
+    cvt_wr16(out + 84u, (uint16_t)st->last_s1_score);
+    out[86] = st->last_s2_tbl;
+    out[87] = st->last_s2_idx;
+    cvt_wr16(out + 88u, (uint16_t)st->last_s2_stock_th);
+    cvt_wr16(out + 90u, (uint16_t)st->last_s2_eff_th);
+    cvt_wr32(out + 92u, st->birds_afon_frames);
+}
+
+#ifndef Z8_CV_THRESH_HOST_TEST
+__attribute__((section(".enroll_ux.r111")))
+#endif
+uint32_t z8_cv_thresh_ptp_handle(const uint8_t *pay, uint32_t plen, uint8_t *out, uint32_t *count) {
+    if (!pay || !out || !count || plen < 4u || *count < 96u) {
+        if (count) *count = 0u;
+        return NF_PTP_ARGUMENT;
+    }
+    volatile Z8CvThreshState *st = z8_cv_thresh_ensure_init();
+    if (!st) {
+        *count = 0u;
+        return NF_PTP_ARGUMENT;
+    }
+
+    uint32_t cmd = cvt_rd32(pay);
+    const uint8_t *arg = pay + 4u;
+    uint32_t alen = plen - 4u;
+
+    if (cmd == Z8_CVT_CMD_GET_STATUS) {
+        if (alen != 0u) return NF_PTP_ARGUMENT;
+    } else if (cmd == Z8_CVT_CMD_SET_CTRL) {
+        if (alen != 8u) return NF_PTP_ARGUMENT;
+        uint32_t en = cvt_rd32(arg + 0u) ? 1u : 0u;
+        uint32_t fl = cvt_rd32(arg + 4u) & 0x1Fu;
+        __atomic_store_n(&st->flags, fl, __ATOMIC_RELEASE);
+        __atomic_store_n(&st->enabled, en, __ATOMIC_RELEASE);
+        st->generation += 1u;
+    } else if (cmd == Z8_CVT_CMD_SET_NAMED) {
+        if (alen != 8u) return NF_PTP_ARGUMENT;
+        uint32_t slot = cvt_rd32(arg + 0u);
+        int32_t  val  = (int32_t)cvt_rd32(arg + 4u);
+        if (slot >= Z8_CVT_NAMED_COUNT) return NF_PTP_ARGUMENT;
+        if (val < -1 || val > Z8_CVT_THRESH_MAX) return NF_PTP_ARGUMENT;
+        st->named[slot] = (int16_t)val;
+        uint32_t nmask = st->named_active_mask;
+        if (val >= 0) nmask |= (1u << slot);
+        else          nmask &= ~(1u << slot);
+        __atomic_store_n(&st->named_active_mask, nmask, __ATOMIC_RELEASE);
+        st->generation += 1u;
+    } else if (cmd == Z8_CVT_CMD_SET_RULE) {
+        if (alen != 16u) return NF_PTP_ARGUMENT;
+        uint32_t slot = arg[0];
+        if (slot >= Z8_CVT_MAX_RULES) return NF_PTP_ARGUMENT;
+        uint8_t stage_mask = arg[1] & Z8_CVT_STAGE_BOTH;
+        int16_t tabs = cvt_rds16(arg + 10u);
+        int16_t tbia = cvt_rds16(arg + 12u);
+        if (tabs > Z8_CVT_THRESH_MAX || tabs < -1) return NF_PTP_ARGUMENT;
+        if (tbia < -1002 || tbia > 1002) return NF_PTP_ARGUMENT;
+        /* Deactivate bit first, write fields, then publish bit with release semantics */
+        uint32_t rmask = st->active_rules_mask & ~(1u << slot);
+        __atomic_store_n(&st->active_rules_mask, rmask, __ATOMIC_RELEASE);
+        volatile z8_cvt_rule_t *rl = &st->rules[slot];
+        rl->stage_mask      = stage_mask;
+        rl->tbl_id          = arg[2];
+        rl->row_match       = arg[3];
+        rl->subj_mode_match = arg[4];
+        rl->part_match      = arg[5];
+        rl->idx_match       = arg[6];
+        rl->afon_match      = arg[7];
+        rl->track_match     = arg[8];
+        rl->thresh_abs      = tabs;
+        rl->thresh_bias     = tbia;
+        rl->hit_count       = 0u;
+        if (stage_mask != 0u) {
+            rmask |= (1u << slot);
+            __atomic_store_n(&st->active_rules_mask, rmask, __ATOMIC_RELEASE);
+        }
+        st->generation += 1u;
+    } else if (cmd == Z8_CVT_CMD_RESET_ALL) {
+        if (alen != 0u) return NF_PTP_ARGUMENT;
+        cvt_clear_defaults(st);
+    } else if (cmd == Z8_CVT_CMD_RESET_STATS) {
+        if (alen != 0u) return NF_PTP_ARGUMENT;
+        st->s1_calls = st->s1_overrides = st->s1_admits = st->s1_rejects = 0u;
+        st->s1_delta_admits = st->s1_delta_rejects = 0u;
+        st->s2_calls = st->s2_overrides = st->s2_admits = st->s2_rejects = 0u;
+        st->s2_delta_admits = st->s2_delta_rejects = 0u;
+        st->birds_afon_frames = 0u;
+        for (uint32_t i = 0u; i < 8u; ++i) {
+            st->mode_s1_calls[i] = 0u;
+            st->mode_s2_admits[i] = 0u;
+        }
+        for (uint32_t i = 0u; i < Z8_CVT_MAX_RULES; ++i) {
+            st->rules[i].hit_count = 0u;
+        }
+    } else {
+        *count = 0u;
+        return NF_PTP_ARGUMENT;
+    }
+
+    cvt_fill_status_resp(st, out);
+    *count = 96u;
+    return NF_PTP_OK;
 }

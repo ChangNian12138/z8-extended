@@ -16,7 +16,7 @@ Want an AI coding agent (**Claude Code**, **Codex**, **Cursor**, **Antigravity**
 Follow https://github.com/YCX81/z8-extended/blob/main/docs/ai-build-prompt.md using my official stock firmware at /path/to/Z_8_0311.bin to build and fully verify a composed z8-extended C 4.71 (04.71.p3, --profile full) + external upstream XinmiaoZhao/NikonFirmwarePatch v0.5.2 Z_8_0471.bin for my Nikon Z8, then give me the output path, SHA-256, and SD/CFexpress setup checklist.
 ```
 
-> Prefer pure `z8-extended` (without NFP), `--profile core-no-lut` (60 fps EVF without 3D LUT), or the native macOS SwiftUI **`Z8 Extended Packager.app`**? See the full [AI Agent Build Prompt & Playbook](docs/ai-build-prompt.md) or [macOS App Packager Guide](compat/nfp/macos/README.md).
+> Prefer pure `z8-extended` (without NFP), `--profile core-no-lut` (60 fps EVF without 3D LUT), optional `--enable usb-diag`, or the native macOS SwiftUI **`Z8 Extended Packager.app`**? See the full [AI Agent Build Prompt & Playbook](docs/ai-build-prompt.md) or [macOS App Packager Guide](compat/nfp/macos/README.md).
 
 ---
 
@@ -28,11 +28,11 @@ Follow https://github.com/YCX81/z8-extended/blob/main/docs/ai-build-prompt.md us
   - **Photo `f2` Custom Controls**: `Registered Face Priority` (`Pages 0x1D1` / `0x221` Row 119, 16 buttons × Banks A–D — short-press toggles ON/OFF, long-press `600 ms` opens the full-screen 2×4 Avatar Grid)
   - **Video Shooting Menu Row 45**: `Slow & Quick (S&Q)` (`Page 0x551`, 13 modes), plus **`g2` Row 94** and **`g1` Video `i`-Menu Row 39**
   - **Photo Shooting Menu Row 47** *(optional `lut-3d`)*: `Select LUT` (`Page 0x5D6`)
-- **Public Release Hygiene (Zero USB Hooks)**: All lab HIL, USB Bulk write (`0x95E4` / `0x95E5`), USB PTP diagnostics (`0x95E0..0x95E3`), `AFY1` telemetry, Core 2 timing, and `usb_unblock` hooks have been removed. Every build installs **0 USB PTP ROM hooks**.
+- **Public Release Hygiene (Zero USB Hooks by Default)**: All lab HIL, USB Bulk write (`0x95E4` / `0x95E5`), `AFY1` telemetry, Core 2 timing, and `usb_unblock` hooks have been completely stripped. `modules/usb-diag` (strictly read-only `0x95E0..0x95E3`) is **optional and default OFF** (links a zero-overhead stub with **0 USB PTP ROM hooks**); opt in explicitly with `--enable usb-diag`.
 - **Non-Fork External `NikonFirmwarePatch v0.5.2` Compatibility (`compat/nfp/`)**: Zero upstream `NikonFirmwarePatch` files are vendored or forked here. Pass `--with-nfp /path/to/NikonFirmwarePatch` to dynamically relocate unmodified upstream [`XinmiaoZhao/NikonFirmwarePatch`](https://github.com/XinmiaoZhao/NikonFirmwarePatch) **`v0.5.2`** (`b01d1a6`) strictly below `0x40B50000` (keeping `.fp_f2_menu` at `0x40B6B000..0x40B70000` so NFP `precapture` + `FAIL_PAGE` remain untouched, cleanly omitting `About NFP` so Setup Menu Row 0 stays intact, and chaining all 6 shared hook sites cleanly).
 - **Optional Single-Point AF Compatibility (`compat/spaf/`)**: An external adapter for South-Bridge `z8-single-point-subject-detection` `v36-lite` (GPL-3.0). Pass `--with-spaf /path/to/checkout` to read the unmodified external `data/` at build time and relocate the 1,552 B core + 7,600 B arena into the registered alias-free `spaf_core` bank (`0x40948000..0x4094B000`), dynamically chain `live_ui_menu_text` and NFP Q3 hooks, and gate the runtime entries on safe bypass. No prebuilt binary diff is stored. See [`compat/spaf/README.md`](compat/spaf/README.md). Experimental; not real-camera validated on z8-extended yet.
 - **Optional Card WAV Shutter Sound (`modules/card-wav/`)**: Built-in optional module (`--enable card-wav`, default OFF) based on [PIPA12344/z8-card-wav](https://github.com/PIPA12344/z8-card-wav) and `s3lemming/z9-firmware-patch` (`GPL-3.0-only`). Loads custom 48 kHz stereo 16-bit PCM WAV shutter sounds from `CUSTOM_SOUND/*.WAV` via Setup → Camera sounds → Type → `Load WAV from card`. Includes continuous-burst fixes for shutter sound types A–E (sequence teardown tail release at `0x40F9D06C`), Live Photo custom WAV playback (capped at 1.365 s), and relocated string IDs (`0x0FAE..0x0FC2`) compatible with NFP and SPAF. Placed inside the fixed-size feature zone with zero ROM growth (standard `Z8Package`).
-- **Optional D9 SPAF Composition (`compat/d9/`)**: Reproducible composition of `compat/spaf` onto the Z8EX D9 Unified Diag package (`04.71.d9`). The D9 diagnostic `hil_lab` occupies `0x40ADD000..0x40AE6000`, so SPAF is relocated to the verified executable 12 KiB code-region bank `0x409aa000..0x409ad000` (core `0x409aa000`, arena `0x409ab000`, shim `0x409acdd0`, gates `0x409ace00/0x409ace70/0x409acf00`); title id `0x0C41` -> `0x0FAD`; D9 live menu-text handler `0x401ED66C`. See [`compat/d9/README.md`](compat/d9/README.md).
+- **Optional D9 SPAF Composition (`compat/d9/`)**: Reproducible composition of `compat/spaf` onto the Z8EX D9 Unified Diag package (`04.71.d9`). D9 usb-diag `hil_lab` occupies `0x40ADD000..0x40AE6000`, so SPAF is relocated to the verified executable 12 KiB code-region bank `0x409aa000..0x409ad000` (core `0x409aa000`, arena `0x409ab000`, shim `0x409acdd0`, gates `0x409ace00/0x409ace70/0x409acf00`); title id `0x0C41` -> `0x0FAD`; D9 live menu-text handler `0x401ED66C`. See [`compat/d9/README.md`](compat/d9/README.md).
 - **Zero Cross-Repo Build Dependencies**: Includes a pure Python-stdlib `.bin` container codec (`core/package/z8_package.py`), native macOS SwiftUI packager (`compat/nfp/macos/`), and self-contained C64/Portrait tooling — builds completely standalone from this repository.
 
 ### Companion Repositories
@@ -72,10 +72,11 @@ For full step-by-step operating instructions, menu row maps, hotkeys, and troubl
 | **`modules/video-dual-card`** | **Optional** | **Video Dual-Card Recording**: Simultaneous dual-slot backup for Standard Video (H.264 / H.265 / ProRes 422 HQ) and configurable RAW Proxy routing (Primary Only / Secondary Only / Dual-Card / Off), stock space/limit pre-checks, single-card error abort with healthy-card moov rescue, and per-stream FAT32 4 GB auto-stop. Disable via `--disable video-dual-card`. |
 | **`modules/dx-fx`** | **Optional** | **FX Area with DX Lens**: keeps the image area and movie frame size you chose when a DX lens is attached (off by default in `Z8 Extensions`). Disable via `--disable dx-fx`. |
 | **`modules/gyroflow`** | **Optional (Default OFF, beta)** | **Gyroflow Data**: adds gyro, accelerometer, rolling shutter and lens data to movies after the recording, for stabilization in Gyroflow. With in-body stabilization the movement of the sensor is subtracted. N-RAW gets a `.gcsv` file. Off by default in `Z8 Extensions`. Opt in via `--enable gyroflow`; see [Usage](docs/features-and-usage.md#112-gyroflow-data---enable-gyroflow). |
+| **`modules/usb-diag`** | **Optional (Default OFF)** | Strictly read-only USB PTP telemetry (`0x95E0..0x95E3` only; zero write/HIL opcodes) + host probe [`z8_nf_probe.py`](modules/usb-diag/host/z8_nf_probe.py). Default builds install **0 USB PTP ROM hooks**; opt in via `--enable usb-diag`. |
 | **`compat/nfp`** | **Optional (External)** | Non-fork external relocator for upstream [`XinmiaoZhao/NikonFirmwarePatch`](https://github.com/XinmiaoZhao/NikonFirmwarePatch) **`v0.5.2`** (`b01d1a6`): Open-Gate 8.3K/4.1K 3:2 N-RAW, S-Log3/Log3G10, SDR HEIF (+ in-camera HEIF retouch & movie badges), 4:3/2.39:1/65:24 crops (+ Uncropped RAW FX, HLG develop, live overlay, shoot marks, retouch trim, C120 trim), Pixel Shift merge, C15/C30 RAW Pre-Capture. |
 | **`compat/spaf`** | **Optional (External adapter)** | `--with-spaf` external adapter for South-Bridge single-point AF subject detection (`v36-lite`): dynamically relocates core/arena into the registered alias-free `spaf_core` bank, chains the current menu text handler and NFP Q3 hook, migrates the title id to `0xFAD`, gates runtime entries on safe bypass, and adds photo Single-point detection box + AF point coexistence, the native `Active subject detection options` menu and persistent masks. See [`compat/spaf/README.md`](compat/spaf/README.md). |
 | **`modules/card-wav`** | **Optional (Default OFF)** | Built-in custom WAV shutter sound (`--enable card-wav`): `Load WAV from card` in Camera sounds → Type, up to 20 WAVs from `CUSTOM_SOUND/`, CUS display/M2SND persistence, original A–E retained; includes burst fixes for types A–E, Live Photo custom WAV playback (1.365 s max), and NFP/SPAF-safe string IDs (`0x0FAE..0x0FC2`) inside the fixed-size feature zone. |
-| **`compat/d9`** | **Optional (External composition)** | `--with-spaf` composition for the D9 Unified Diag package: relocates SPAF to `0x409aa000..0x409ad000` (D9 diag blocks `0x40ADD000`), chains the D9 text handler, migrates title id `0x0C41` -> `0x0FAD`, supports precomputed patch JSON. See [`compat/d9/README.md`](compat/d9/README.md). |
+| **`compat/d9`** | **Optional (External composition)** | `--with-spaf` composition for the D9 Unified Diag package: relocates SPAF to `0x409aa000..0x409ad000` (usb-diag blocks `0x40ADD000`), chains the D9 text handler, migrates title id `0x0C41` -> `0x0FAD`, supports precomputed patch JSON. See [`compat/d9/README.md`](compat/d9/README.md). |
 
 ---
 
@@ -237,6 +238,18 @@ When both directories exist on the selected card, settings and the gallery stay 
 │   └── SAFE.FLAG            # [Optional] Empty file enters 0-byte Safe Bypass
 ├── DCIM/100LIVE_/           # Apple iOS/macOS direct Live Photo (.JPG/.HIF + .MOV)
 └── LIVEDATA/                # In-camera Live Photo pairing manifests & PAIRQ.BIN/.BAK
+```
+
+---
+
+## Optional Read-Only USB Diagnostics (`--enable usb-diag`)
+
+Default public builds install **0 USB PTP ROM hooks**. Only if you explicitly compile with `--enable usb-diag` are the strictly read-only telemetry opcodes (`0x95E0..0x95E3`) enabled for [`modules/usb-diag/host/z8_nf_probe.py`](modules/usb-diag/host/z8_nf_probe.py):
+
+```bash
+python3 modules/usb-diag/host/z8_nf_probe.py info
+python3 modules/usb-diag/host/z8_nf_probe.py selftest-ro
+python3 modules/usb-diag/host/z8_nf_probe.py snap --count 5 --interval 1.0 --out z8.json
 ```
 
 ---

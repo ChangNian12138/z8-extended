@@ -1704,8 +1704,13 @@ static void format_row(const ExtUiCtx *u, const ExtSnapshot *s, uint32_t row, ui
             wb_cat_a(b, " FS:"); wb_cat_u32(b, s->fs_status.photo_applied);
             wb_cat_a(b, " XM6:"); wb_cat_u32(b, s->fs_status.xm6_still_ok);
         } else if (row == 4u) {
+            extern uint32_t z8_nf_ptp_status_ui(uint32_t *executions_out);
+            uint32_t usb_reqs = 0u;
+            uint32_t usb_on = z8_nf_ptp_status_ui(&usb_reqs);
             wb_cat_a(b, "LUT:"); wb_cat_u32(b, s->lut_state.grades);
             wb_cat_a(b, " C64:"); wb_cat_u32(b, s->c64_used_slots);
+            wb_cat_a(b, " USB:"); wb_cat_a(b, usb_on ? "ON" : "OFF");
+            if (usb_reqs) { wb_cat_a(b, "("); wb_cat_u32(b, usb_reqs); wb_cat_a(b, ")"); }
         } else {
             const ExtLabel4 *rl = u->reset_done ? &k_dg_done :
                                   u->reset_armed ? &k_dg_confirm : &k_dg_reset;

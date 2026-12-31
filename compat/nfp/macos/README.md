@@ -56,6 +56,7 @@ bash compat/nfp/macos/build_macos_app.sh --out /tmp/z8ext-app
 - **Drag-and-Drop Stock Validation:** Drop or browse official Nikon Z8 C 3.11 (`Z_8_0311.bin`, 99,051,117 bytes); verified live via streaming `CryptoKit` SHA-256 (`d67413c2...`).
 - **Profile & Optional Toggles (`C 4.71`, default `04.71.p3`):**
   - `Full` (`--profile full`) vs `Core (No 3D LUT · 60fps)` (`--profile core-no-lut`). Both include Core 2 HD Sub-NPU (Photo & Video People, default `On (Auto)`), VIP Face Priority (`Z8FaceVault` auto-migration, portrait registration & album fixes), C64 SHOOT-bank isolation & power-off persistence, dual LiveView HUD badges, and the full multi-line `?` Help Viewer (`Page 0x7`).
+  - `Read-only USB Diagnostics (--enable usb-diag)` — **default OFF** (zero USB ROM hooks unless explicitly enabled).
   - `Stage 3 CJK Font Overlay` uses the repository’s Noto Sans SC at weight 380 when the font field is empty. Choose a custom TrueType `.ttc` or `.ttf` to override it. Uncheck the toggle to pass `--skip-fontzh`.
 - **External Upstream NFP Composition (Non-Fork):** Toggle external `NikonFirmwarePatch` integration, point to your own unmodified local clone, inspect its `resources/gui-catalog.json` live, and review the `About NFP` Setup Menu Row 0 omission notice plus the `0x40B0E000..0x40B10000` NFP Log workspace protection across the `+118.75 KiB` 9-bank layout.
 - **Built-in `FWEXT/` AI Models Checklist:** Quick reference inside the app for copying optional open-weight models (`M1U480.BIN`, `FACE_C2.BIN`, `BODYNP.BIN`, `FACENP.BIN`, `FACEA1A.BIN`, `LAND5.BIN`) from [`YCX81/expeed7-models`](https://github.com/YCX81/expeed7-models).
@@ -80,6 +81,7 @@ python3 -B compat/nfp/packager.py --patch \
   --stock /path/to/Z_8_0311.bin \
   --output /tmp/Z_8_0471.bin \
   --profile core-no-lut \
+  --enable usb-diag \
   --version 04.71 --tag p3 \
   --dry-run
 

@@ -28,6 +28,7 @@ Follow https://github.com/YCX81/z8-extended/blob/main/docs/ai-build-prompt.md us
 
 > [!TIP]
 > **Optional Add-ons You Can Mention in Your Sentence**:
+> - Add *"and include `--enable usb-diag`"* if you want the optional **strictly read-only** USB PTP telemetry (`0x95E0..0x95E3`; default builds install **0 USB PTP ROM hooks**).
 > - Add *"and skip CJK font overlay (`--skip-fontzh`)"* if your Nikon Z8 menus stay in English and you want a faster build without TrueType font rasterization.
 > - On macOS 14+, you can also ask the agent to *"build `Z8 Extended Packager.app` via `compat/nfp/macos/build_macos_app.sh`"* if you prefer a native drag-and-drop SwiftUI GUI.
 
@@ -127,7 +128,7 @@ python3 -B build.py --plan --profile full --with-nfp /tmp/NikonFirmwarePatch
 
 ### Step 5: Build `Z_8_0471.bin` (`C 4.71`, Tag `p3`)
 
-Choose the exact profile requested by the user (`full` vs `core-no-lut`, pure vs `--with-nfp`, optional `--skip-fontzh`). Both `build.py` and the NFP-compatible CLI `compat/nfp/packager.py` invoke the identical Stage 0–3 compiler and safety-gate pipeline.
+Choose the exact profile requested by the user (`full` vs `core-no-lut`, pure vs `--with-nfp`, optional `--enable usb-diag`, optional `--skip-fontzh`). Both `build.py` and the NFP-compatible CLI `compat/nfp/packager.py` invoke the identical Stage 0–3 compiler and safety-gate pipeline.
 
 #### Dry-Run Check First (Recommended)
 
@@ -150,7 +151,7 @@ python3 -B compat/nfp/packager.py --patch \
   --version 04.71 --tag p3
 ```
 
-*(Replace `--profile full` with `--profile core-no-lut` to omit 3D LUT and maximize 60 fps EVF/AF-C headroom; append `--skip-fontzh` if no CJK UI is needed.)*
+*(Replace `--profile full` with `--profile core-no-lut` to omit 3D LUT and maximize 60 fps EVF/AF-C headroom; append `--enable usb-diag` only if the user explicitly requested read-only USB diagnostics; append `--skip-fontzh` if no CJK UI is needed.)*
 
 #### Build Variant 2: Composed `z8-extended` + External Upstream NFP `v0.5.2`
 
@@ -199,7 +200,7 @@ Confirm in the verification output:
 - Outer container size is **`99,051,117` bytes** (exact match to stock).
 - Inner `MAIN` size is **`81,807,709` bytes** (exact match to stock).
 - Outer SHA-1 trailer, all inner CRC-16 checksums, non-`MAIN` firmware partitions (byte-for-byte identical to stock), camera identity (`Z 8`), and build ID (`04.71.p3`) all pass.
-- Build log reports **0 ROM bank collisions** across all `z8-extended` ROM banks (including the `+118.75 KiB` 9-bank `reserve_*` expansion and 6 shared language tables), **0 physical-alias collisions** (with `.ai_ext` strictly `< 0x4097F000`), **`0x40B0E000..0x40B10000` NFP Log workspace 100% zero/protected** (`.auto_hd_aux` at `0x401E1000..0x401E2000`), and **0 USB PTP ROM hooks**.
+- Build log reports **0 ROM bank collisions** across all `z8-extended` ROM banks (including the `+118.75 KiB` 9-bank `reserve_*` expansion and 6 shared language tables), **0 physical-alias collisions** (with `.ai_ext` strictly `< 0x4097F000`), **`0x40B0E000..0x40B10000` NFP Log workspace 100% zero/protected** (`.auto_hd_aux` at `0x401E1000..0x401E2000`), and **0 USB PTP ROM hooks** (unless `--enable usb-diag` was explicitly requested).
 
 ---
 
@@ -207,7 +208,7 @@ Confirm in the verification output:
 
 When reporting the completed build back to the user, include:
 1. Exact output file path, byte size (`99,051,117`), and SHA-256 hash.
-2. Summary of enabled profile (`full` vs `core-no-lut`) and NFP composition status (`pure` vs `+NFP v0.5.2`).
+2. Summary of enabled profile (`full` vs `core-no-lut`), NFP composition status (`pure` vs `+NFP v0.5.2`), and `usb-diag` status (`OFF` / `ON`).
 3. Memory card steps:
    - Copy `Z_8_0471.bin` to the **root** of a camera-formatted CFexpress Type B or SD card, update via **Setup Menu -> Firmware version** (battery >= 70%), then **delete `Z_8_0471.bin`** from the card after reboot.
    - Create an **empty `FWEXT/` folder** at the card root to activate Pure-EL1 extensions.

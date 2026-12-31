@@ -28,6 +28,7 @@
 
 > [!TIP]
 > **可选附加开关（直接加在那句话末尾即可）**：
+> - 加一句 **“并开启 `--enable usb-diag`”**：仅当你明确需要只读 USB PTP 诊断（`0x95E0..0x95E3`）时开启；公开默认构建安装 **0 个 USB PTP ROM Hook**。
 > - 加一句 **“跳过中文字库（`--skip-fontzh`）”**：若相机界面只用英文，可跳过 Stage 3 字体光栅化以加快编译。
 > - 在 **macOS 14+** 上，也可以直接说 **“顺便通过 `compat/nfp/macos/build_macos_app.sh` 编译出 `Z8 Extended Packager.app` 图形打包器”**，之后即可直接拖放固件打包。
 
@@ -124,7 +125,7 @@ python3 -B build.py --plan --profile full --with-nfp /tmp/NikonFirmwarePatch
 
 ### 第五步：编译生成 `Z_8_0471.bin`（`C 4.71`，Tag `p3`）
 
-根据用户要求的配置（`full` 或 `core-no-lut`、纯净版或 `--with-nfp`、是否附加 `--skip-fontzh`）执行打包。`build.py` 与 NFP 兼容打包器 `compat/nfp/packager.py` 共享同一套 Stage 0–3 编译与防砖门禁管线。
+根据用户要求的配置（`full` 或 `core-no-lut`、纯净版或 `--with-nfp`、是否附加 `--enable usb-diag` / `--skip-fontzh`）执行打包。`build.py` 与 NFP 兼容打包器 `compat/nfp/packager.py` 共享同一套 Stage 0–3 编译与防砖门禁管线。
 
 #### 先执行 Dry-Run 方案预检（推荐）
 
@@ -147,7 +148,7 @@ python3 -B compat/nfp/packager.py --patch \
   --version 04.71 --tag p3
 ```
 
-*（高帧率无 3D LUT 版把 `--profile full` 改为 `--profile core-no-lut`；英文界面无需中文字库可追加 `--skip-fontzh`。）*
+*（高帧率无 3D LUT 版把 `--profile full` 改为 `--profile core-no-lut`；仅当用户明确要求只读 USB 诊断时再追加 `--enable usb-diag`；英文界面无需中文字库可追加 `--skip-fontzh`。）*
 
 #### 构建方案 2：`z8-extended` + 外部原版 NFP `v0.5.2` 合体版
 
@@ -196,7 +197,7 @@ shasum -a 256 /tmp/z8-out/Z_8_0471.bin
 - 外层固件包体积精确为 **`99,051,117` 字节**。
 - 内层 `MAIN` 体积精确为 **`81,807,709` 字节**。
 - 外层 SHA-1、内层全部 CRC-16、全部非 `MAIN` 分区（与原厂逐字节一致）、机型标识（`Z 8`）及版本标记（`04.71.p3`）全部通过。
-- 构建日志确认 `z8-extended` 全部 ROM Bank（含 `+118.75 KiB` 9-Bank `reserve_*` 扩容与 6 张共享语言表）**0 字节碰撞**、双模式物理地址别名 **0 碰撞**（`.ai_ext` 严格 `< 0x4097F000`）、**`0x40B0E000..0x40B10000` NFP Log 工作区 100% 零污染保护**（`.auto_hd_aux` 位于 `0x401E1000..0x401E2000`），且构建包含 **0 个 USB PTP ROM Hook**。
+- 构建日志确认 `z8-extended` 全部 ROM Bank（含 `+118.75 KiB` 9-Bank `reserve_*` 扩容与 6 张共享语言表）**0 字节碰撞**、双模式物理地址别名 **0 碰撞**（`.ai_ext` 严格 `< 0x4097F000`）、**`0x40B0E000..0x40B10000` NFP Log 工作区 100% 零污染保护**（`.auto_hd_aux` 位于 `0x401E1000..0x401E2000`），且默认公开构建包含 **0 个 USB PTP ROM Hook**（除非用户主动开启 `--enable usb-diag`）。
 
 ---
 
@@ -204,7 +205,7 @@ shasum -a 256 /tmp/z8-out/Z_8_0471.bin
 
 向用户汇报时，请一并附上：
 1. 成品路径、字节大小（`99,051,117`）和 `SHA-256` 哈希值。
-2. 本次配置摘要（`full` / `core-no-lut`、纯净版 / `+NFP v0.5.2`）。
+2. 本次配置摘要（`full` / `core-no-lut`、纯净版 / `+NFP v0.5.2`、`usb-diag` 开/关状态）。
 3. 实机刷机与存卡 checklist：
    - 将 `Z_8_0471.bin` 拷到机内格式化过的 CFexpress Type B 或 SD 卡**根目录**，电量 ≥ 70% 时进入 **设定菜单 → 固件版本** 完成更新，重启后**立即删除卡根 `Z_8_0471.bin`**。
    - 在卡根目录新建一个**空文件夹 `FWEXT/`** 即可激活全部 Pure-EL1 扩展。
