@@ -24,6 +24,7 @@
  *   0xA1171CF00..0xA1171CF3F : Z8FpA0State (64 B, 'FPA0' Hook A0 handoff & shadow coast)
  *   0xA1171CF40..0xA1171CF7F : Z8FpDvMbox  (64 B, 'FPDV' single-writer Direct-Vision VIP mbox)
  *   0xA1171CF80..0xA1171D07F : Z8FpFaceTelem (256 B, 'FPST' per-face score telemetry)
+ *   0xA1171D080..0xA1171D17F : Z8HfpProbe (256 B, 'HFP1' HDF+XM6 fine pipeline probe)
  *   0xA1171D200..0xA1171D2FF : Z8AiResGuardState (256 B, 'RG45' zero-LL/SC resource guard)
  *   0xA1171D300..0xA1171D33F : Z8AiLoaderStageMeta (64 B, pending loader slot shadow metadata)
  *   0xA1171D340..0xA1171D37F : Z8C2VideoState (64 B, 'C2V1' Video Core 2 unlock telemetry & debounce)

@@ -9,6 +9,7 @@
 #include "z8_xm6_bridge.h"
 #include "z8_filmsim_stages.h"
 #include "z8_photo_perf_telem.h"
+#include "z8_hfp_probe.h"
 #include "z8_coproc_probe.h"
 #include "z8_xgp_probe.h"
 #include "z8_lut_life_probe.h"
@@ -2192,6 +2193,11 @@ struct nfsp_hdf_grain_pipe {
     uint32_t rows_done;
     z8_fs_stage_plane sp;
     uint64_t composite_us;
+    uint64_t comp_pre_us;
+    uint64_t comp_ovl_us;
+    uint64_t comp_clean_us;
+    uint32_t comp_pre_calls;
+    uint32_t comp_ovl_calls;
     int rc;
 };
 
@@ -2200,17 +2206,26 @@ static Z8_NFSP_NEW_PIPE_TEXT void nfsp_hdf_band_clean(void *opaque, uint8_t *y,
                                                       uint32_t c_bytes)
 {
     struct nfsp_hdf_grain_pipe *h = (struct nfsp_hdf_grain_pipe *)opaque;
-    if (!h || !h->p || !y || !y_bytes ||
-        !h->p->ops.clean(h->p->ops.context, y, y_bytes) ||
-        (c && c_bytes && !h->p->ops.clean(h->p->ops.context, c, c_bytes))) {
-        if (h) __atomic_store_n(&h->rc, -1, __ATOMIC_RELEASE);
+    if (!h || !h->p || !y || !y_bytes) {
+        if (h) {
+            __atomic_store_n(&h->rc, -1, __ATOMIC_RELEASE);
+        }
+        return;
+    }
+    uint64_t t0 = nfsp_perf_now_us(h->p);
+    int ok = h->p->ops.clean(h->p->ops.context, y, y_bytes);
+    if (ok && c && c_bytes) {
+        ok = h->p->ops.clean(h->p->ops.context, c, c_bytes);
+    }
+    h->comp_clean_us += nfsp_perf_now_us(h->p) - t0;
+    if (!ok) {
+        __atomic_store_n(&h->rc, -1, __ATOMIC_RELEASE);
     }
 }
 
 static Z8_NFSP_NEW_PIPE_TEXT int nfsp_hdf_grain_prep(void *opaque, uint32_t row_end,
                                                      uint32_t xm6_running)
 {
-    (void)xm6_running;
     struct nfsp_hdf_grain_pipe *h = (struct nfsp_hdf_grain_pipe *)opaque;
     if (!h || !h->p) return 0;
     if (__atomic_load_n(&h->rc, __ATOMIC_ACQUIRE) <= 0) return 0;
@@ -2227,7 +2242,15 @@ static Z8_NFSP_NEW_PIPE_TEXT int nfsp_hdf_grain_prep(void *opaque, uint32_t row_
                                                 cancelled_cb, h->p, 1,
                                                 h->rows_done > 0u,
                                                 nfsp_hdf_band_clean, h);
-        h->composite_us += nfsp_perf_now_us(h->p) - t0;
+        uint64_t dt = nfsp_perf_now_us(h->p) - t0;
+        h->composite_us += dt;
+        if (xm6_running) {
+            h->comp_ovl_us += dt;
+            h->comp_ovl_calls += 1u;
+        } else {
+            h->comp_pre_us += dt;
+            h->comp_pre_calls += 1u;
+        }
         if (__atomic_load_n(&h->rc, __ATOMIC_ACQUIRE) <= 0) return 0;
         if (rc != Z8_FS_INT_OK) {
             h->rc = (rc == Z8_FS_INT_CANCELLED && h->rows_done == 0u) ? -2 : -1;
@@ -3338,11 +3361,18 @@ process_ready:
                         hp.sp.c_stride = jp->c_stride;
                         hp.sp.format = Z8_FS_INT_FMT_NV16;
                         hp.sp.is_full_res = 1u;
+                        volatile Z8HfpProbe *hfp = z8_hfp_probe_telem();
+                        uint64_t t_outer0 = nfsp_perf_now_us(p);
+                        z8_hfp_begin(hfp, p->shot_seq);
                         uint64_t t_prep = nfsp_perf_now_us(p);
                         int prc = z8_fs_stage_hdf_prepare(
                             hp.hdf_level, hp.shot_id, &hp.sp,
                             hp.workspace, hp.ws_bytes, cancelled_cb, p, 1);
                         uint64_t prep_us = nfsp_perf_now_us(p) - t_prep;
+                        z8_hfp_set(&hfp->flags, Z8_HFP_FLAG_PIPE_USED | Z8_HFP_FLAG_ARM_HDF);
+                        z8_hfp_set(&hfp->hdf_prep_us, z8_hfp_clamp(prep_us));
+                        z8_hfp_set(&hfp->hdf_prep_rc, (uint32_t)(int32_t)prc);
+                        z8_hfp_set(&hfp->total_us, z8_hfp_clamp(prep_us));
                         if (prc == Z8_FS_INT_CANCELLED ||
                             prc == Z8_FS_INT_CANCELLED_DIRTY) {
                             p->kernel_result = Z8_FS_CANCELLED;
@@ -3358,6 +3388,23 @@ process_ready:
                                 p->cfg.zf_blur_mode, reduced_res,
                                 grain_seed, assets.xm6_zf_raw_buf,
                                 nfsp_hdf_grain_prep, &hp, &dt_us);
+                            uint64_t outer_us = nfsp_perf_now_us(p) - t_outer0;
+                            uint32_t hfp_flags = Z8_HFP_FLAG_PIPE_USED | Z8_HFP_FLAG_ARM_HDF;
+                            hfp_flags |= (grc == Z8_XM6_STILL_OK)
+                                             ? Z8_HFP_FLAG_XM6_OK
+                                             : Z8_HFP_FLAG_XM6_FALLBACK;
+                            z8_hfp_set(&hfp->flags, hfp_flags);
+                            z8_hfp_set(&hfp->total_us, z8_hfp_clamp(outer_us));
+                            z8_hfp_set(&hfp->hdf_comp_pre_us, z8_hfp_clamp(hp.comp_pre_us));
+                            z8_hfp_set(&hfp->hdf_comp_ovl_us, z8_hfp_clamp(hp.comp_ovl_us));
+                            z8_hfp_set(&hfp->hdf_clean_us, z8_hfp_clamp(hp.comp_clean_us));
+                            z8_hfp_set(&hfp->hdf_comp_pre_calls, hp.comp_pre_calls);
+                            z8_hfp_set(&hfp->hdf_comp_ovl_calls, hp.comp_ovl_calls);
+                            z8_hfp_set(&hfp->hdf_total_us,
+                                       z8_hfp_clamp(prep_us + hp.comp_pre_us + hp.comp_ovl_us));
+                            z8_hfp_set(&hfp->xm6_rc, (uint32_t)(int32_t)grc);
+                            z8_hfp_set(&hfp->t_ms,
+                                       (uint32_t)(nfsp_perf_now_us(p) / 1000u));
                             if (hp.rc == -2 || (cancelled_cb(p) && grc != Z8_XM6_STILL_OK)) {
                                 p->kernel_result = Z8_FS_CANCELLED;
                                 goto process_done;

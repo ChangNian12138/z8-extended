@@ -23,6 +23,7 @@
 #include "z8_xgp_probe.h"
 #include "z8_play_diag.h"
 #include "z8_photo_perf_telem.h"
+#include "z8_hfp_probe.h"
 #include "z8_coproc_probe.h"
 #include "z8_zf_grain.h"
 #include "z8_zf_grain_kernels.h"
@@ -3357,7 +3358,7 @@ struct fs_photo_log_buf {
 
 static const char k_fs_log_hdr[] FS_PHOTO_LOG_RODATA =
     "# Z8 PHOTO PERF V3 BUILD=C178\n"
-    "# cols: seq,src,t_ms,w,h,phase,reason,nv,slot_wait,thumb_wait,queue,work,total,max_total,setup,lut,armfb,xm6,copy,clean,pub,lut_on,grain_i,grain_s,grain_b,hdf_l,hdf_s,raw,xm6m,stages,flags,xm6err,rv_wait,rv_scaler,rv_func,rv_post,rv_render,rv_ok,rv_miss,rv_flags,rv_max,hda_enq,hda_commit,hda_drops,hda_err,hda_grade,hda_cmit,hda_swaps,hda_prio,applied,skipped,failed,hda_xm6,hda_armfb,hda_copy,hda_clean,hda_hash,hda_match,hda_enc,hda_io,pipe_save,hdf,grain,cpr_n,smp_on,smp_av,smp_disp,smp_call,smp_h1,smp_h0,smp_yld,smp_q,xm6_s0,xm6_s1,xm6_mb0,xm6_mb1,xm6_c0b,xm6_c1b,xm6_c2b,xm6_fw,lut_mode,lut_ok,rv_src,rv_dup_total,fix_cleanup,fix_cleanup_cancel,fix_claim,fix_route,fix_dirty,fix_smpq,fix_dcf_requeue,fix_lut_cache,evt,pl_wait_us,pl_flags,pl_cnt,po_total_us,po_hda_us,po_drain_us,po_info,clean_us,hbyp,hdct,hwje,hwjd,hret,hpbd,hpby,hde,hdd,hdk,hdp,hhs,dpath,dlast,dtag,derr,dst,dq,ddf,dcfl,dwt,dsl,pen,pto,pdf,pcl,skp,abp,jdu,pds,pec,sds,sec,tds,men,ten,dcfb,sdim,pdim,mdim,tdim,mpf,cok,cer,gfl,ext,pwt,rdp,byn,qen,den,rel,lp_pv_ok,lp_pv_fail,lp_pv_abort,lp_pv_rdto,lp_pv_pwr,lp_ex_ok,lp_ex_def,lp_ex_reuse,lp_cb_enq,lp_cb_drn,lp_sk_ns,lp_sk_to,lp_sk_bg,lp_rtry,lp_rok,lp_rfail,lp_bph,lp_sph,lp_srcm,lp_rolem,lp_cnt,lp_hif,lp_rfmask,lp_thasync,lp_engw,lp_engus,lp_cseq\n"
+    "# cols: seq,src,t_ms,w,h,phase,reason,nv,slot_wait,thumb_wait,queue,work,total,max_total,setup,lut,armfb,xm6,copy,clean,pub,lut_on,grain_i,grain_s,grain_b,hdf_l,hdf_s,raw,xm6m,stages,flags,xm6err,rv_wait,rv_scaler,rv_func,rv_post,rv_render,rv_ok,rv_miss,rv_flags,rv_max,hda_enq,hda_commit,hda_drops,hda_err,hda_grade,hda_cmit,hda_swaps,hda_prio,applied,skipped,failed,hda_xm6,hda_armfb,hda_copy,hda_clean,hda_hash,hda_match,hda_enc,hda_io,pipe_save,hdf,grain,cpr_n,smp_on,smp_av,smp_disp,smp_call,smp_h1,smp_h0,smp_yld,smp_q,xm6_s0,xm6_s1,xm6_mb0,xm6_mb1,xm6_c0b,xm6_c1b,xm6_c2b,xm6_fw,lut_mode,lut_ok,rv_src,rv_dup_total,fix_cleanup,fix_cleanup_cancel,fix_claim,fix_route,fix_dirty,fix_smpq,fix_dcf_requeue,fix_lut_cache,evt,pl_wait_us,pl_flags,pl_cnt,po_total_us,po_hda_us,po_drain_us,po_info,clean_us,hbyp,hdct,hwje,hwjd,hret,hpbd,hpby,hde,hdd,hdk,hdp,hhs,dpath,dlast,dtag,derr,dst,dq,ddf,dcfl,dwt,dsl,pen,pto,pdf,pcl,skp,abp,jdu,pds,pec,sds,sec,tds,men,ten,dcfb,sdim,pdim,mdim,tdim,mpf,cok,cer,gfl,ext,pwt,rdp,byn,qen,den,rel,lp_pv_ok,lp_pv_fail,lp_pv_abort,lp_pv_rdto,lp_pv_pwr,lp_ex_ok,lp_ex_def,lp_ex_reuse,lp_cb_enq,lp_cb_drn,lp_sk_ns,lp_sk_to,lp_sk_bg,lp_rtry,lp_rok,lp_rfail,lp_bph,lp_sph,lp_srcm,lp_rolem,lp_cnt,lp_hif,lp_rfmask,lp_thasync,lp_engw,lp_engus,lp_cseq,hfp_seq,hfp_flags,hfp_total,hfp_prep,hfp_pre,hfp_ovl,hfp_clean,hfp_hdf,hfp_xwall,hfp_xstep,hfp_xwait,hfp_xacq,hfp_xacqmax,hfp_xmap,hfp_xcache,hfp_xsub,hfp_xrel,hfp_xlead,hfp_xahead,hfp_xgap,hfp_xstrips,hfp_xmax,hfp_xmin,hfp_xlast,hfp_xyld,hfp_xwaiters,hfp_xlf,hfp_xrc,hfp_pre_rc,hfp_t_ms\n"
     "# lut_mode: 0=off,3=3D/exact (all .cube); lut_ok: main LUT applied; rv_src: 0=none,1=NFSP-swap,2=HDA-swap,3=post-grade,4=dedup-skip; rv_dup_total: cumulative review dedup skips\n"
     "# lp: pv=4MiB preview rebuild ok/fail/abort/reader-timeout/power-abort; ex=64MiB exact release ok/deferred/in-place reuse; cb=deferred JpegCube enqueue/drain\n"
     "# evt: kind<<24|seq (1=play_enter,2=play_exit_defer,3=power_suspend,4=cleanup_wait); src: 0/1/2/3=NFSP slot,4=none; pl_flags: p0[3:0]/p1[7:4]/p2[11:8]/p3[15:12], active bit16, timeout bit17, pending bit18, defer bit19, tries[31:20]; po_info: rc[1:0], b0[3:2], b1[5:4], arena bit6, extws bit7, hda[9:8], power_off bit10, b2[12:11], b3[14:13], tries[31:16]\n"
@@ -3688,7 +3689,7 @@ FS_PHOTO_LOG_EXT static int filmsim_photo_log_write(struct filmsim_runtime_conte
     }
 
     const volatile Z8XgpProbe *xgp_fix = z8_xgp_probe_telem();
-    uint32_t v[180];
+    uint32_t v[210];
     v[0] = seq;
     v[1] = slot;
     v[2] = t_ms;
@@ -3870,11 +3871,45 @@ FS_PHOTO_LOG_EXT static int filmsim_photo_log_write(struct filmsim_runtime_conte
     v[177] = z8_lut_life_load(&lp->nfsp_engine_waits);
     v[178] = z8_lut_life_load(&lp->nfsp_engine_wait_us);
     v[179] = z8_lut_life_load(&lp->nfsp_last_commit_seq);
+    const volatile Z8HfpProbe *hfp = z8_hfp_probe_telem();
+    int hfp_ok = (seq != 0u &&
+                  z8_hfp_get(&hfp->magic) == Z8_HFP_PROBE_MAGIC &&
+                  z8_hfp_get(&hfp->seq) == seq);
+    v[180] = hfp_ok ? z8_hfp_get(&hfp->seq) : 0u;
+    v[181] = hfp_ok ? z8_hfp_get(&hfp->flags) : 0u;
+    v[182] = hfp_ok ? z8_hfp_get(&hfp->total_us) : 0u;
+    v[183] = hfp_ok ? z8_hfp_get(&hfp->hdf_prep_us) : 0u;
+    v[184] = hfp_ok ? z8_hfp_get(&hfp->hdf_comp_pre_us) : 0u;
+    v[185] = hfp_ok ? z8_hfp_get(&hfp->hdf_comp_ovl_us) : 0u;
+    v[186] = hfp_ok ? z8_hfp_get(&hfp->hdf_clean_us) : 0u;
+    v[187] = hfp_ok ? z8_hfp_get(&hfp->hdf_total_us) : 0u;
+    v[188] = hfp_ok ? z8_hfp_get(&hfp->xm6_wall_us) : 0u;
+    v[189] = hfp_ok ? z8_hfp_get(&hfp->xm6_step_sum_us) : 0u;
+    v[190] = hfp_ok ? z8_hfp_get(&hfp->xm6_wait_wall_us) : 0u;
+    v[191] = hfp_ok ? z8_hfp_get(&hfp->xm6_acquire_us) : 0u;
+    v[192] = hfp_ok ? z8_hfp_get(&hfp->xm6_acquire_max_us) : 0u;
+    v[193] = hfp_ok ? z8_hfp_get(&hfp->xm6_map_us) : 0u;
+    v[194] = hfp_ok ? z8_hfp_get(&hfp->xm6_cache_us) : 0u;
+    v[195] = hfp_ok ? z8_hfp_get(&hfp->xm6_submit_us) : 0u;
+    v[196] = hfp_ok ? z8_hfp_get(&hfp->xm6_release_us) : 0u;
+    v[197] = hfp_ok ? z8_hfp_get(&hfp->xm6_lead_prep_us) : 0u;
+    v[198] = hfp_ok ? z8_hfp_get(&hfp->xm6_ahead_prep_us) : 0u;
+    v[199] = hfp_ok ? z8_hfp_get(&hfp->xm6_gap_us) : 0u;
+    v[200] = hfp_ok ? z8_hfp_get(&hfp->xm6_strips) : 0u;
+    v[201] = hfp_ok ? z8_hfp_get(&hfp->xm6_max_strip_us) : 0u;
+    v[202] = hfp_ok ? z8_hfp_get(&hfp->xm6_min_strip_us) : 0u;
+    v[203] = hfp_ok ? z8_hfp_get(&hfp->xm6_last_strip_us) : 0u;
+    v[204] = hfp_ok ? z8_hfp_get(&hfp->xm6_yields) : 0u;
+    v[205] = hfp_ok ? z8_hfp_get(&hfp->xm6_waiters_seen) : 0u;
+    v[206] = hfp_ok ? z8_hfp_get(&hfp->xm6_lock_fail) : 0u;
+    v[207] = hfp_ok ? z8_hfp_get(&hfp->xm6_rc) : 0u;
+    v[208] = hfp_ok ? z8_hfp_get(&hfp->hdf_prep_rc) : 0u;
+    v[209] = hfp_ok ? z8_hfp_get(&hfp->t_ms) : 0u;
 
     struct fs_photo_log_buf b;
     b.n = 0u;
     fs_plog_s(&b, k_fs_log_hdr);
-    for (uint32_t i = 0u; i < 180u; ++i) {
+    for (uint32_t i = 0u; i < 210u; ++i) {
         if (i) {
             fs_plog_ch(&b, ',');
         }
