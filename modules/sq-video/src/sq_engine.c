@@ -562,7 +562,7 @@ uint32_t z8_sq_osd_status(void) {
 
 uint32_t z8_sq_effective_orient(void) {
     volatile Z8SqRuntimeState *st = z8_sq_state();
-    if (!z8_nf_ctrl()->safe_bypass && sq_is_movie_mode() && sq_read_rec_state() != 0u) {
+    if (!z8_nf_is_safe_bypass() && sq_is_movie_mode() && sq_read_rec_state() != 0u) {
         if (!__atomic_load_n(&st->rec_lock_active, __ATOMIC_ACQUIRE)) {
             uint32_t pose = sq_read_native_orient();
             __atomic_store_n(&st->rec_lock_pose, pose, __ATOMIC_RELEASE);
@@ -758,7 +758,7 @@ static void sq_step_mode_delta(volatile Z8SqRuntimeState *st, int32_t delta) {
 void sq_on_muxer_open(uint8_t *mux_param, const uint8_t *enc_row, const uint8_t *mov_cfg) {
     (void)mov_cfg;
     volatile Z8SqRuntimeState *st = z8_sq_state();
-    if (!z8_nf_ctrl()->safe_bypass) {
+    if (!z8_nf_is_safe_bypass()) {
         uint32_t pose = sq_read_native_orient();
         __atomic_store_n(&st->rec_lock_pose, pose, __ATOMIC_RELEASE);
         __atomic_store_n(&st->rec_lock_active, 1u, __ATOMIC_RELEASE);
@@ -854,7 +854,7 @@ uint32_t sq_on_audio_mute(uint32_t orig_audio_fmt) {
 /* Hook 13 (0x40D212A4): Pipeline B (ProRes 422 HQ / ProRes RAW HQ / N-RAW) Muxer Open */
 void sq_on_muxer_open_b(uint8_t *mux_param_b, const uint8_t *mov_cfg_b) {
     volatile Z8SqRuntimeState *st = z8_sq_state();
-    if (!z8_nf_ctrl()->safe_bypass) {
+    if (!z8_nf_is_safe_bypass()) {
         uint32_t pose = sq_read_native_orient();
         __atomic_store_n(&st->rec_lock_pose, pose, __ATOMIC_RELEASE);
         __atomic_store_n(&st->rec_lock_active, 1u, __ATOMIC_RELEASE);
@@ -968,7 +968,7 @@ void sq_on_nctg_fps(uint8_t *nctg_fps_pair) {
  * zero-pool allocation + NULL VPU_InitWithBitcode + permanent hourglass deadlock. */
 void sq_on_pb_cfg_fix(uint8_t *play_cfg) {
     if (!play_cfg) return;
-    if (z8_nf_ctrl()->safe_bypass) return;
+    if (z8_nf_is_safe_bypass()) return;
 
     /* 1280x720 (res=3) is rejected by Wave5Dec_SetConfig (0x402F3D4C), which only
      * accepts res in {0=8K, 1=4K, 2=1080p}. Map HEVC 30/25/24p res=3 -> 0 so both
@@ -1026,7 +1026,7 @@ uint32_t sq_pb_group_resolve(uint32_t stock_group, uint32_t safe_bypass,
 uint32_t sq_on_pb_group_fix(uint32_t stock_group) {
     return sq_pb_group_resolve(
         stock_group,
-        z8_nf_ctrl()->safe_bypass,
+        (uint32_t)z8_nf_is_safe_bypass(),
         sq_read_pb_play_codec(),
         sq_read_pb_mp4_codec(),
         sq_read_pb_mp4_w(),
@@ -1492,7 +1492,7 @@ void z8_sq_imenu_poll_redraw(void) {
  * 7. REC Active Screen UI Orientation Lock (Hook 12: 0x4038D510)
  * ============================================================================ */
 uint32_t sq_on_ui_pose_update_block(void) {
-    if (z8_nf_ctrl()->safe_bypass) return 0u;
+    if (z8_nf_is_safe_bypass()) return 0u;
     volatile Z8SqRuntimeState *st = z8_sq_state();
     if (!sq_is_movie_mode() || sq_read_rec_state() == 0u) {
         if (__atomic_load_n(&st->rec_lock_active, __ATOMIC_ACQUIRE)) {

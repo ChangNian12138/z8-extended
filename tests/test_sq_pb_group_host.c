@@ -86,13 +86,17 @@ static void test_pb_group_matrix(void) {
 }
 
 static void test_hook22_wrapper(void) {
-    /* Works even when S&Q recording master switch is OFF (0), since already-recorded clips must play! */
+    /* Zero-state uninitialized control block falls back to stock passthrough. */
     reset_env();
     z8_sq_host_pb_play_codec = 0u;
     z8_sq_host_pb_mp4_codec = 0u;
     z8_sq_host_pb_mp4_w = 1920u;
     z8_sq_host_pb_mp4_h = 1080u;
     z8_sq_host_pb_mp4_ctts_state = 1u;
+    assert(sq_on_pb_group_fix(0x0403u) == 3u);
+
+    /* Works even when S&Q recording master switch is OFF (0), since already-recorded clips must play! */
+    z8_nf_host_ctrl.magic = Z8_NF_CTRL_MAGIC;
     assert(sq_on_pb_group_fix(0x0403u) == 1u);
 
     /* B-frame clip keeps group 3 */
@@ -106,15 +110,21 @@ static void test_hook22_wrapper(void) {
 }
 
 static void test_hook19_cfg_fix(void) {
-    reset_env();
     uint8_t cfg[0x30];
     memset(cfg, 0, sizeof(cfg));
-    /* Non-1080p-8b-H264 slow-mo fps_mode=7 -> normalized to 2, is_slow cleared */
     cfg[0x04] = 1u; /* HEVC */
     cfg[0x08] = 1u; /* 4K */
     cfg[0x0C] = 7u; /* Slow 30p */
     cfg[0x18] = 2u; /* 10-bit */
     cfg[0x28] = 1u; /* is_slow */
+
+    /* Zero-state uninitialized control block leaves cfg untouched. */
+    reset_env();
+    sq_on_pb_cfg_fix(cfg);
+    assert(cfg[0x0C] == 7u && cfg[0x28] == 1u);
+
+    /* Initialized active control block normalizes non-1080p-8b-H264 slow-mo. */
+    z8_nf_host_ctrl.magic = Z8_NF_CTRL_MAGIC;
     sq_on_pb_cfg_fix(cfg);
     assert(cfg[0x0C] == 2u && cfg[0x28] == 0u);
 
