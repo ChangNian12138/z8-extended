@@ -140,6 +140,8 @@ The code lies in the feature zone. It carries no comments; [bird-af-reference.md
 | Task on CPU 2 | `bird_net.c` | runs the examiner beside it. Without room for its stack the worker does its work, one after the other |
 | Phase cells, `0x40E1A774` | `bird_lens.c` | has the camera compute the cells round the bird |
 | Focus, `0x40E11440` | `bird_lens.c` | reads the distance of the bird where the frame stands, orders the lens inside its range and the limiter, and says whether the bird is in focus; without any distance it searches |
+| Lens drive, `0x40DB13F4` | `bird_lens.c` | keeps the lens with phase detection while the module leads, and leaves it to contrast AF after a search without a find |
+| Subject, `0x40E2B520` | `bird_lens.c` | lets the focus go on without the subject of the camera while a bird is held or tried |
 | Lens, `0x40E0F8F4`, `0x40E0F05C` | `bird_lens.c`, `bird_lens_kind.S` | rounds an order of the module to the nearest step of the lens, and slows a lens on the FTZ near its goal instead of stopping it |
 | Display, `0x410EDCDC` (Hook B1) | `bird_packet.c` | puts the AF frame on the bird |
 | Dynamic-area AF, 20 places | `bird_areas.S` | adds the area to the 15 lists of areas with a kind of subject, reports the bird from it, and shows its points and the frame of the bird together |

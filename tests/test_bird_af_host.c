@@ -416,7 +416,7 @@ static void test_stray_after_a_gap(void)
 
 static double dice(uint32_t *seed) { return (double)((*seed = *seed * 1103515245u + 12345u) >> 8 & 0xffffu) / 65536.0; }
 
-struct trial { double at, reads_to, wrong, blank, strays, large, tied, number; int fast, ends, tells; };
+struct trial { double at, reads_to, wrong, blank, strays, large, tied, number, first; int fast, ends, tells; };
 
 /* One search of a lens that stands at 0: readings until it is found, and how far off, px of blur; 0 when the search ends without */
 static int searched(const struct trial *t, uint32_t *seed, double *off)
@@ -425,7 +425,7 @@ static int searched(const struct trial *t, uint32_t *seed, double *off)
     static struct bird_search q;
     const struct bird_manner as = { .fast = t->fast, .sure = 1, .looked = 1, .wait = 1000.0, .swing = t->fast ? 1e7 : 5e5 };
     const double px = t->number * 4.35, each = 1000.0 / 60.0;
-    const struct bird_ends ends = { -300.0 * px, 900.0 * px, t->ends };
+    const struct bird_ends ends = { -300.0 * px, 900.0 * px, t->ends, t->ends };
     double lens = 0.0, to[2] = { 0.0, 0.0 };
 
     memset(&q, 0, sizeof q);
@@ -434,7 +434,7 @@ static int searched(const struct trial *t, uint32_t *seed, double *off)
     bird_focus_start(&f);
     bird_lens(&f, t->number, t->large, 0.0, 0.0);
     bird_follow_as(&f, &as);
-    bird_search_begins(&q, &f, lens, ends, !t->fast);
+    bird_search_begins(&q, &f, lens, ends, t->first != 0.0 ? t->first * px : ends.low, !t->fast, 0);
     for (int i = 1; i < 300 && !bird_search_over(&q); i++) {
         const double ms = 1000.0 + i * each, is = t->at * px, way = is - lens, luck = dice(seed);
         struct bird_read r = { .d = BIRD_INVALID, .spread = 3.0 * px };
@@ -456,10 +456,10 @@ static int searched(const struct trial *t, uint32_t *seed, double *off)
     return 0;
 }
 
-/* Whatever a lens and the light let the cells read, a search finds it: read from near or from far only, wrong by any part of the way, at any place, with stray readings between, ends known or not */
+/* Whatever a lens and the light let the cells read, a search finds it: read from near or from far only, wrong by any part of the way, at any place, with stray readings between, ends known or not, and wherever a bird of its size was expected */
 static void test_search_finds(void)
 {
-    static const double reads_to[] = { 30.0, 60.0, 100.0, 150.0, 250.0 }, wrong[] = { 0.0, 0.12, 0.4, -0.3 }, at[] = { -200.0, 90.0, 250.0, 700.0 };
+    static const double reads_to[] = { 30.0, 60.0, 100.0, 150.0, 250.0 }, wrong[] = { 0.0, 0.12, 0.4, -0.3 }, at[] = { -200.0, 90.0, 250.0, 700.0 }, first[] = { 0.0, -150.0, 150.0, 1200.0 };
     uint32_t seed = 7;
     double off;
 
@@ -467,13 +467,13 @@ static void test_search_finds(void)
         for (int b = 0; b < 4; b++)
             for (int c = 0; c < 4; c++)
                 for (int fast = 0; fast < 2; fast++)
-                    for (int ends = 0; ends < 2; ends++) {
-                        const struct trial t = { .at = at[c], .reads_to = reads_to[a], .wrong = wrong[b], .blank = .33, .strays = .05, .large = .02, .number = c & 1 ? 2.8 : 8.0, .fast = fast, .ends = ends };
+                    for (int ends = 0; ends < 8; ends++) {
+                        const struct trial t = { .first = first[ends / 2], .at = at[c], .reads_to = reads_to[a], .wrong = wrong[b], .blank = .33, .strays = .05, .large = .02, .number = c & 1 ? 2.8 : 8.0, .fast = fast, .ends = ends & 1 };
                         int found = 0;
 
                         for (int i = 0; i < 10; i++)
                             found += searched(&t, &seed, &off) > 0 && off <= 40.0;
-                        if (found < 8) fails(100000 + a * 1000 + b * 100 + c * 10 + fast * 2 + ends);
+                        if (found < 8) fails(100000 + a * 10000 + b * 1000 + c * 100 + fast * 10 + ends);
                     }
 }
 

@@ -124,6 +124,7 @@ static const double VIEWS[2] = { 1, .7 };
 #define SHRINK .85
 #define PX 4.35
 #define SHORTEST 100000.0
+#define FROM_FRONT .5
 #define ROUND .08
 #define ROUNDER .35
 #define NECK_NEAR .4

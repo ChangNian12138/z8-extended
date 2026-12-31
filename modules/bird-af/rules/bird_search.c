@@ -37,16 +37,22 @@ void bird_search_hears(struct bird_search *q, const struct bird_focus *f, double
 
 int bird_search_due(const struct bird_search *q, const struct bird_focus *f, int unread) { return q->run >= looks(q, f) * (unread ? 1 : 2); }
 
-void bird_search_begins(struct bird_search *q, const struct bird_focus *f, double lens, struct bird_ends ends, int slow)
+static double near_end(const struct bird_search *q, struct bird_ends ends) { return q->whole ? ends.low : clip(q->first, ends.low, ends.high); }
+
+void bird_search_begins(struct bird_search *q, const struct bird_focus *f, double lens, struct bird_ends ends, double first, int slow, int once)
 {
     q->phase = BIRD_SEARCH_OUT;
     q->times++;
     q->slower = slow;
+    q->once = once;
+    q->first = first;
+    q->whole = first <= ends.low;
+    ends.low = near_end(q, ends);
     q->claims = 0;
     q->stood = q->trusts = 0;
     q->back = f->started ? f->is.x : lens;
     q->begun = q->at = q->was = lens;
-    q->side = q->way ? q->way < 0 ? -1 : 1 : ends.known && lens - ends.low < ends.high - lens ? -1 : 1;
+    q->side = lens < ends.low ? -1 : q->way ? q->way < 0 ? -1 : 1 : ends.set && lens - ends.low < ends.high - lens ? -1 : 1;
 }
 
 int bird_search_finds(struct bird_search *q, const struct bird_focus *f, double lens, const struct bird_read *r)
@@ -76,14 +82,19 @@ static int leg_ends(const struct bird_search *q, const struct bird_focus *f, dou
     return stands_at(f, lens, end) || ((q->at == end || !known) && q->stood > q->order + STANDS * q->each);
 }
 
-static void next_leg(struct bird_search *q, const struct bird_focus *f, double lens)
+static void next_leg(struct bird_search *q, const struct bird_focus *f, double lens, struct bird_ends ends)
 {
-    q->side = -q->side;
+    const int beyond = q->phase == BIRD_SEARCH_ACROSS && !q->whole;
+
+    q->side = beyond ? -1 : -q->side;
     q->stood = 0;
     q->at = lens;
     if (q->phase == BIRD_SEARCH_OUT)
         q->phase = BIRD_SEARCH_ACROSS;
-    else if (looks(q, f) < LOOKS_MOST) {
+    else if (beyond) {
+        q->begun = near_end(q, ends);
+        q->whole = 1;
+    } else if (!q->once && looks(q, f) < LOOKS_MOST) {
         q->slower++;
         q->begun = lens;
     } else
@@ -98,6 +109,7 @@ static double sweeps(struct bird_search *q, const struct bird_focus *f, double h
     q->at = q->side < 0 ? max2(max2(to, most), end) : min2(min2(to, most), end);
     if (q->trusts > 0 && q->side * (q->at - says->x) >= 0 && q->side * (lens - says->x) <= finds_to(f)) {
         q->at = says->x;
+        q->stood = max2(q->stood - h, 0);
         return 0;
     }
     return q->at == end ? 0 : q->side * fast;
@@ -105,14 +117,14 @@ static double sweeps(struct bird_search *q, const struct bird_focus *f, double h
 
 void bird_search_goes(struct bird_search *q, const struct bird_focus *f, double h, double lens, struct bird_ends ends, double *out)
 {
-    const double end = q->side < 0 ? ends.low : ends.high;
+    const double end = q->side < 0 ? near_end(q, ends) : ends.high;
 
     out[1] = 0;
     q->stood = mag(lens - q->was) <= f->still && !stands_at(f, lens, q->at) ? q->stood + h : 0;
     q->was = lens;
     if (bird_searches(q)) {
         if (leg_ends(q, f, lens, end, ends.known))
-            next_leg(q, f, lens);
+            next_leg(q, f, lens, ends);
         else if (q->phase == BIRD_SEARCH_ACROSS && q->side * (q->begun - lens) > 0)
             q->at = q->begun + q->side * pace(q, f) * q->each;
         else
