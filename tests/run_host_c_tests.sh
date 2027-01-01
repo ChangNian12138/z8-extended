@@ -356,6 +356,7 @@ for tables in none six 7 20; do
   extra=()
   if [ "$tables" = six ]; then extra=(-DMODULES); fi
   if [[ "$tables" = 7 || "$tables" = 20 ]]; then extra=("-DOVERFLOW=$tables"); fi
+  # Native help has no EXT_PRESENT_TABLES. The full page registry is linked by tests/ui/menu.sh.
   # Sections with a name of their own would keep code that this test does not link.
   "$CC" "${ASAN_FLAGS[@]}" "-Dsection(x)=unused" -ffunction-sections -fdata-sections ${extra[@]+"${extra[@]}"} \
     -I"$ROOT/core/include" \
@@ -376,8 +377,6 @@ for tables in none six 7 20; do
     -I"$ROOT/modules/face-priority/ui" \
     "$ROOT/modules/bird-af/bird_menu.c" \
     "$ROOT/tests/test_ext_help_host.c" \
-    "$ROOT/core/ui/z8_ui.c" \
-    "$ROOT/core/ui/root_page.c" \
     "$TMPDIR_TESTS/features_$tables.c" \
     "$ROOT/core/runtime/features/z8_features.c" \
     "${GC_LD_FLAGS[@]}" -o "$TMPDIR_TESTS/test_ext_help_$tables"
