@@ -307,12 +307,40 @@ static inline int z8_fp_recording(void) {
 }
 #define Z8_DRAM_VIDEO_SUBJ_DETECT_VA   0x0A03D5C25CULL /* u32: 0=Off,1=Auto,2=People,3..6   */
 
+/* What can put another subject in the place of the setting (C3.11) */
+#define Z8_DRAM_RECALL_HELD_VA         0x0A03B99170ULL /* u32: Recall shooting functions is on */
+#define Z8_DRAM_RECALL_WHAT_VA         0x0A03D6CA10ULL /* u32: bit 8 = it recalls a subject */
+#define Z8_DRAM_RECALL_SUBJECT_VA      0x0A03D6DADCULL /* u32: that subject, as in the setting */
+#define Z8_DRAM_AUTO_CAPTURE_VA        0x0A03B99188ULL /* u32: auto capture is on */
+#define Z8_DRAM_AUTO_CAPTURE_BY_VA     0x0A03D7D3ACULL /* u32: bit 2 = it waits for a subject */
+#define Z8_DRAM_AUTO_CAPTURE_SUBJ_VA   0x0A03B98FECULL /* u32: that subject, 1..6 */
+#define Z8_DRAM_AUTO_CAPTURE_LIST_VA   0x0A02A28AE0ULL /* u32[6]: the same as in the setting */
+
+/* The subject in effect, in the order of the camera (0x40F18554): what auto capture waits for,
+ * what a button recalls while it holds, the setting of photo or video. */
+static inline uint32_t z8_subject_in_effect(void) {
+    const volatile uint32_t *subject = (const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_SUBJ_DETECT_VA;
+    if (*(const volatile uint32_t *)(uintptr_t)Z8_DRAM_AUTO_CAPTURE_VA != 0u &&
+        (*(const volatile uint32_t *)(uintptr_t)Z8_DRAM_AUTO_CAPTURE_BY_VA & (1u << 2)) != 0u) {
+        uint32_t kind = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_AUTO_CAPTURE_SUBJ_VA - 1u;
+        return kind < 6u ? ((const volatile uint32_t *)(uintptr_t)Z8_DRAM_AUTO_CAPTURE_LIST_VA)[kind] & 0x0Fu : 1u;
+    }
+    if (*(const volatile uint32_t *)(uintptr_t)Z8_DRAM_RECALL_HELD_VA != 0u &&
+        (*(const volatile uint32_t *)(uintptr_t)Z8_DRAM_RECALL_WHAT_VA & (1u << 8)) != 0u) {
+        subject = (const volatile uint32_t *)(uintptr_t)Z8_DRAM_RECALL_SUBJECT_VA;
+    } else if (*(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_VIDEO_SW_VA != 0u) {
+        subject = (const volatile uint32_t *)(uintptr_t)Z8_DRAM_VIDEO_SUBJ_DETECT_VA;
+    }
+    return *subject & 0x0Fu;
+}
+
 /* Silicon-verified Nikon Z8 C3.11 / C4.37 Photo AF-Area Mode SettingDB (PTP 0xD05D)
  * Verified via 0x943A AF-S/AF-C diff + 0x9203 LiveView box geometry + live DRAM readback:
  *   0x8017 -> 0 (Pinpoint), 0x8010 -> 1 (Single), 0x0002/0x8013/0x8014 -> 2 (Dynamic S/M/L),
  *   0x8018 -> 3 (Wide-S), 0x8019 -> 4 (Wide-L), 0x8012 -> 5 (3D-tracking),
  *   0x8011 -> 6 (Auto-Area AF), 0x801E -> 12 (Wide-C1), 0x801F -> 13 (Wide-C2). */
 #define Z8_DRAM_PHOTO_AF_AREA_MODE_VA  0x0A03D484A0ULL /* u32: Photo AF-Area enum           */
+#define Z8_DRAM_PHOTO_AF_AREA_NOW_VA   0x0A03D7C96CULL /* u32: the area in effect, also one that a button puts in its place (0x40EE4854) */
 #define Z8_DRAM_PHOTO_DYN_AF_SIZE_VA   0x0A03D48524ULL /* u32: 0=Dyn-S, 1=Dyn-M, 2=Dyn-L    */
 
 #define Z8_SETDB_AF_AREA_PINPOINT      0u   /* PTP 0x8017 (AF-S only, LV 2.0% x 3.2%)       */

@@ -1782,6 +1782,7 @@ static const Z8EnrollGlyph20 *font20_find(uint32_t cp) {
     return (const Z8EnrollGlyph20 *)0;
 }
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 uint32_t z8_enroll_hud_count_missing_glyphs(const char *utf8_str) {
     if (!utf8_str) return 0u;
     uint32_t missing = 0u;
@@ -1793,6 +1794,8 @@ uint32_t z8_enroll_hud_count_missing_glyphs(const char *utf8_str) {
     }
     return missing;
 }
+
+#endif /* !Z8_UI_LVGL */
 
 uint32_t z8_enroll_hud_measure_utf8_px(const char *utf8_str, int32_t tracking_delta) {
     if (!utf8_str) return 0u;
@@ -1837,12 +1840,14 @@ static inline uint8_t *hud_px_ptr(uint8_t *rgba, uint32_t rot_mode, int32_t x, i
     return rgba + ((uint32_t)y * Z8_ENROLL_HUD_W + (uint32_t)x) * 4u;
 }
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 static inline void hud_set_px(uint8_t *rgba, uint32_t rot_mode, int32_t x, int32_t y,
                               uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     if (x < 0 || y < 0 || x >= (int32_t)Z8_ENROLL_HUD_W || y >= (int32_t)Z8_ENROLL_HUD_H) return;
     uint8_t *p = hud_px_ptr(rgba, rot_mode, x, y);
     p[0] = r; p[1] = g; p[2] = b; p[3] = a;
 }
+#endif /* !Z8_UI_LVGL */
 
 /* Straight-alpha Porter-Duff SRC_OVER blend (pure integer) */
 static void hud_blend_px(uint8_t *rgba, uint32_t rot_mode, int32_t x, int32_t y,
@@ -1867,6 +1872,7 @@ static void hud_blend_px(uint8_t *rgba, uint32_t rot_mode, int32_t x, int32_t y,
     p[3] = (uint8_t)(out_a > 255u ? 255u : out_a);
 }
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 static void hud_fill_rect(uint8_t *rgba, uint32_t rot_mode, int32_t x0, int32_t y0,
                           int32_t w, int32_t h, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     for (int32_t y = y0; y < y0 + h; ++y) {
@@ -1885,6 +1891,8 @@ static int hud_is_alert(const Z8EnrollHudView *v) {
             v->coach_code == Z8_COACH_WRONG_DIR ||
             v->coach_code == Z8_COACH_BURST_POSE);
 }
+
+#endif /* !Z8_UI_LVGL */
 
 uint32_t z8_font20_measure_utf8(const char *s, int32_t tracking_delta) {
     return z8_enroll_hud_measure_utf8_px(s, tracking_delta);
@@ -1921,6 +1929,7 @@ void z8_font20_draw_utf8_buf(uint8_t *rgba, uint32_t w, uint32_t h,
     face_text(rgba,w,h,x0,y0,max_x,utf8_str,tracking_delta,r,g,b,20,-1);
 }
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 static void hud_draw_utf8(uint8_t *rgba, uint32_t rot_mode,
                           int32_t x0, int32_t y0, int32_t max_x,
                           const char *utf8_str, int32_t tracking_delta,
@@ -2115,6 +2124,8 @@ void z8_enroll_hud_render_rgba(const Z8EnrollHudView *view, uint32_t rot_mode, u
     }
 }
 
+#endif /* !Z8_UI_LVGL */
+
 /* ============================================================================
  * 6. Cross-CPU Shared Enrollment Block & Ultra-Thin live_ui.c Scene Bridge
  * ============================================================================ */
@@ -2144,7 +2155,9 @@ void z8_enroll_shared_reset_dormant(void) {
     volatile Z8EnrollSharedBlock *sh = z8_enroll_shared_state();
     if (__atomic_load_n(&sh->magic, __ATOMIC_ACQUIRE) == Z8_ENROLL_SHARED_MAGIC) {
         sh->ux.phase = Z8_UX_IDLE;
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
         z8_enroll_hud_release_heap_buf();
+#endif
     }
     Z8EnrollSharedBlock *p = (Z8EnrollSharedBlock *)(uintptr_t)sh;
     memset(p, 0, sizeof(*p));
@@ -2173,6 +2186,7 @@ void z8_enroll_shared_publish_hud(void) {
     }
 }
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 #if defined(__aarch64__) && !defined(V71R7_HOST_TEST) && !defined(Z8_FACEPRIO_HOST_TEST) && !defined(Z8_ENROLL_HOST_TEST)
 typedef struct {
     uint32_t width, height, stride, format, pixels, reserved;
@@ -2242,3 +2256,4 @@ int z8_enroll_hud_compose_scene_img(uint32_t status, uint32_t rot_mode,
 }
 void z8_enroll_hud_release_heap_buf(void) {}
 #endif
+#endif /* !Z8_UI_LVGL */

@@ -83,15 +83,21 @@ int z8_bird_grid(struct bird_cells *c, uintptr_t camera)
     return (unsigned)c->first < CELLS_X && (unsigned)c->strip < STRIPS;
 }
 
-int z8_bird_cells(struct bird_cells *c, struct bird_line (*lines)[LINES], uintptr_t camera, uintptr_t me, int32_t zero, const struct bird_box *near)
+int z8_bird_there(struct bird_cells *c, uintptr_t camera, uintptr_t me)
 {
-    const struct frame f = { half(camera + BINS), (word(camera + TRIM) + zero) / 256., word(camera + GAIN), word(camera + TRIM) };
     int known = in_dram((uintptr_t)wide(me)) && in_dram((uintptr_t)wide(me + 8));
-    struct bird_span q = { 0, 0, CELLS_X - 1, CELLS_Y - 1 };
 
     for (int i = 0; i < MAPS; i++)
         known &= in_dram(MAPS_AT[i]);
-    if (!z8_bird_grid(c, camera) || !known)
+    return z8_bird_grid(c, camera) && known;
+}
+
+int z8_bird_cells(struct bird_cells *c, struct bird_line (*lines)[LINES], uintptr_t camera, uintptr_t me, int32_t zero, const struct bird_box *near)
+{
+    const struct frame f = { half(camera + BINS), (word(camera + TRIM) + zero) / 256., word(camera + GAIN), word(camera + TRIM) };
+    struct bird_span q = { 0, 0, CELLS_X - 1, CELLS_Y - 1 };
+
+    if (!z8_bird_there(c, camera, me))
         return 0;
     if (near)
         q = bird_near(c, near, near + 1);

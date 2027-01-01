@@ -239,6 +239,13 @@ class WriteLedger:
         """
         self.gates[at] = (lo, hi)
 
+    def move(self, at: int, to: int | None) -> None:
+        """Another owner replaced the code around the hook at `at`: the hook is at `to` now, or gone for a value of that owner (None)."""
+        h = self.hooks.pop(at, None)
+        if h is not None and to is not None:
+            self.hooks[to] = h._replace(at=to)
+            self.hook_owner[to] = self.hook_owner[at]
+
     @staticmethod
     def _bytes(image: bytes | bytearray, h: Hook) -> bytes:
         return bytes(image[h.at - BASE:h.at - BASE + h.size])

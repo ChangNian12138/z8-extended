@@ -41,6 +41,8 @@ static struct bird_point cells_of(const struct bird_asked *a, struct bird_point 
 {
     if (custom(a->area))
         return (struct bird_point){ a->w / (FIELD_W * cell.x), a->h / (FIELD_H * cell.y) };
+    if (a->area == AREA_DYNAMIC && bird_dynamic())
+        return bird_dynamic_cells();
     return a->area == AREA_WIDE_S ? (struct bird_point){ 3, 3 } : a->area == AREA_WIDE_L ? (struct bird_point){ 9, 5 } : (struct bird_point){ 0, 0 };
 }
 
@@ -106,15 +108,6 @@ static int hear(struct bird_memory *m, const struct bird_looks *l, const struct 
     if (!saw && s->main == was)
         bird_goes(s, followed, *by);
     return saw;
-}
-
-static int fast(void)
-{
-    const int64_t speed = wide(SHUTTER_SPEED);
-    const uint32_t steps = (uint32_t)speed;
-    const double shorter = steps && steps <= 1024u && !open_by_hand() ? (double)(int32_t)(speed >> 32) / steps : 0;
-
-    return shorter >= BIRD_FLIGHT_TV;
 }
 
 static void clocks(struct bird_work *t, const struct view *v)
@@ -240,7 +233,7 @@ static void turn(struct bird_memory *m, const struct bird_looks *l, struct view 
     if (l)
         presses(m, (int)l->held, v->ms);
     if (!s->held || v->ms - t->pressed < NEW_PRESS)
-        s->fast = s->area == BIRD_3D || fast();
+        s->fast = s->area == BIRD_3D || bird_flight_speed();
     s->strange &= s->fast;
     points(m, v);
     if (v->w && (l || s->main || s->ncand) && v->ms - t->scene >= (bird_flies(s) || bird_sets_off(s) ? SCENES_FLYING : SCENES)) {

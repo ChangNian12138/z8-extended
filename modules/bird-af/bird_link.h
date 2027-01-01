@@ -17,8 +17,7 @@
 #define BIRD_SUBJECT 5u
 #define BIRD_HITS 16
 #define BIRD_NONE_MS 500u
-#define BIRD_FLIGHT_TV (9 + 3.7 / 3)
-enum { AREA_WIDE_S = 3, AREA_WIDE_L = 4, AREA_3D = 5, AREA_AUTO = 6, AREA_TRACKING = 11, AREA_C1 = 12, AREA_C2 = 13 };
+enum { AREA_SINGLE = 1, AREA_DYNAMIC = 2, AREA_WIDE_S = 3, AREA_WIDE_L = 4, AREA_3D = 5, AREA_AUTO = 6, AREA_TRACKING = 11, AREA_C1 = 12, AREA_C2 = 13 };
 
 enum { FRAME_LEAST = 64 };
 
@@ -64,6 +63,9 @@ struct bird_from_lens { uint32_t run, rest, spent; int32_t there, barren; double
 
 struct bird_answers { int32_t asked, read, from, way, last, still, n; double takes; };
 
+enum { LIMIT_OF_FAR, LIMIT_OF_NEAR, BIRD_LIMITS };
+struct bird_limit { double metres, off; int32_t at, crossed; };
+
 struct bird_lens {
     struct bird_target target;
     uint32_t run;
@@ -77,6 +79,11 @@ struct bird_lens {
     struct bird_sharp sharp;
     double at, within, whole, met_at;
     int32_t fresh, followed;
+    double metres;
+    int32_t metres_at;
+    struct bird_limit limit[BIRD_LIMITS];
+    int32_t yields, rested;
+    double rests_at;
 };
 
 struct bird_cut { int32_t on; uint32_t ms, was; struct bird_point at, gone; struct bird_piece piece; };
@@ -154,12 +161,21 @@ struct bird_pictures { struct bird_patch patch; struct bird_mark mark; struct bi
 #define BIRD_ANCHOR_VA     UINT64_C(0x0A1171D380)
 #define BIRD_ANCHOR_MAGIC  UINT32_C(0x31464142)
 
+struct bird_pressed { uint32_t down, taken; };
 struct bird_anchor {
     uint32_t magic;
     uint32_t off_flag;
     uint64_t mem_ptr;
+    uint32_t dynamic;
+    uint32_t limits, near, far;
+    uint32_t vr, vr_next, vr_since;
+    uint32_t exposed_at;
+    struct bird_pressed body, lens;
+    uint8_t key[Z8_BIRD_BUTTONS];
+    struct z8_bird_options options;
 };
-_Static_assert(sizeof(struct bird_anchor) == 16u, "bird_anchor must be 16 B");
+_Static_assert(sizeof(struct bird_anchor) == 120u, "bird_anchor must be 120 B");
+_Static_assert(offsetof(struct bird_anchor, dynamic) == 16u, "bird_areas.S reads it");
 _Static_assert(BIRD_ANCHOR_VA >= Z8_NF_C2_VIDEO_STATE_VA + 64u, "bird_anchor overlaps C2V1");
 _Static_assert(BIRD_ANCHOR_VA + sizeof(struct bird_anchor) <= Z8_NF_CV_THRESH_STATE_VA, "bird_anchor overlaps CVT1");
 
@@ -194,12 +210,12 @@ static inline uint64_t bird_ticks(void) { return (uint64_t)z8_bird_host_ms * 240
 static inline uint32_t bird_hz(void) { return 24000000u; }
 #else
 static inline volatile struct bird_anchor *bird_anchor(void) { return (volatile struct bird_anchor *)(uintptr_t)BIRD_ANCHOR_VA; }
-static inline uint32_t bird_photo_area(void) { return *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_AF_AREA_MODE_VA; }
+static inline uint32_t bird_photo_area(void) { return *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_AF_AREA_NOW_VA; }
 
 static inline int bird_is_subject(void)
 {
     return !*(const volatile uint32_t *)Z8_NF_STANDBY_QUIESCE_VA && !*(const volatile uint32_t *)Z8_DRAM_PHOTO_VIDEO_SW_VA
-        && (*(const volatile uint32_t *)Z8_DRAM_PHOTO_SUBJ_DETECT_VA & 15u) == BIRD_SUBJECT;
+        && z8_subject_in_effect() == BIRD_SUBJECT;
 }
 
 static inline uint64_t bird_ticks(void)
@@ -254,12 +270,24 @@ enum { LINE_CONTRAST = 0x108, LINE_RANK = 0x344, LINE_ERROR = 0x364, LINE_PHASE 
 struct bird_reading { uintptr_t entry; int32_t d; int rank, lined; };
 struct bird_reading z8_bird_reading(const struct bird_cells *c, uintptr_t me, int i);
 int z8_bird_grid(struct bird_cells *c, uintptr_t camera);
+int z8_bird_there(struct bird_cells *c, uintptr_t camera, uintptr_t me);
 int z8_bird_cells(struct bird_cells *c, struct bird_line (*lines)[LINES], uintptr_t camera, uintptr_t me, int32_t zero, const struct bird_box *near);
 int z8_bird_af_exam(void);
+int z8_bird_af_shown(void);
+int bird_flight_speed(void);
+int bird_dynamic(void);
 
 void *memcpy(void *restrict to, const void *restrict from, size_t n);
 void bird_put(void *to, const void *from, unsigned bytes);
 int bird_get(void *to, const void *from, unsigned bytes);
+
+static inline struct bird_point bird_dynamic_cells(void)
+{
+    static const struct bird_point small = { 3, 3 }, medium = { 5, 5 }, large = { 11, 9 };
+    const uint32_t size = *(const volatile uint32_t *)Z8_DRAM_PHOTO_DYN_AF_SIZE_VA;
+
+    return size == 0 ? small : size == 1 ? medium : large;
+}
 
 static inline struct bird_hit bird_hit(int cls, int score, double x, double y, double w, double h)
 {

@@ -625,8 +625,7 @@ FHB_SEC(z8_fhb1_people_slot36_tick) int z8_fhb1_people_slot36_tick(void) {
     if (!s || !fc || !bh || bh->magic != Z8_BHAF_MAGIC) return 0;
 
     uint32_t pv     = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_VIDEO_SW_VA;
-    uint32_t subj   = *(const volatile uint32_t *)(uintptr_t)((pv != 0u) ? Z8_DRAM_VIDEO_SUBJ_DETECT_VA
-                                                                         : Z8_DRAM_PHOTO_SUBJ_DETECT_VA) & 0x0Fu;
+    uint32_t subj   = z8_subject_in_effect();
     uint32_t disarm = ((bh->ctrl_flags & Z8_BHAF_CTRL_DISARM_REQ) != 0u) ? 1u : 0u;
     if ((bh->ctrl_flags & (Z8_BHAF_CTRL_ARMED | Z8_BHAF_CTRL_PEOPLE_BENCH)) ==
         (Z8_BHAF_CTRL_ARMED | Z8_BHAF_CTRL_PEOPLE_BENCH)) {

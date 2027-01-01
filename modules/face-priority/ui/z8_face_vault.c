@@ -377,7 +377,9 @@ void z8_face_vault_reset_dormant(void) {
     volatile Z8FaceVaultCtrl *c = z8_face_vault_ctrl();
     if (__atomic_load_n(&c->magic, __ATOMIC_ACQUIRE) == Z8_FACE_VAULT_CTRL_MAGIC) {
         __atomic_store_n(&c->insp_active, 0u, __ATOMIC_RELEASE);
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
         z8_face_insp_release_heap_buf();
+#endif
 #if defined(__aarch64__) && !defined(V71R7_HOST_TEST) && !defined(Z8_FACEPRIO_HOST_TEST) && !defined(Z8_ENROLL_HOST_TEST)
         uint64_t raw = __atomic_load_n(&c->vault_raw_va, __ATOMIC_ACQUIRE);
         if (raw != 0ULL) {

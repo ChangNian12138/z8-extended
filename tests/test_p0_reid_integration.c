@@ -823,13 +823,24 @@ static void test_wide_plane3(void) {
         check_wide_draw(7, 2, 2, 2, 2);
     }
     dv.miss_streak = 0;
-    z8_ai_bluebox_set_host_af_area(Z8_SETDB_AF_AREA_3D, 2);
     uint32_t frame[24] = { [0]=7, [3]=(512u<<16)|768u, [8]=1 };
+    /* Button temporary AF-area override: Auto -> 3D -> released back to Auto. */
+    z8_ai_bluebox_set_host_af_area(Z8_SETDB_AF_AREA_AUTO, 2);
+    assert(z8_test_dv_overlay(frame));
+    z8_ai_bluebox_set_host_af_area(Z8_SETDB_AF_AREA_3D, 2);
     assert(!z8_test_dv_overlay(frame));
     z8_ai_bluebox_set_host_af_area(Z8_SETDB_AF_AREA_AUTO, 2);
     assert(z8_test_dv_overlay(frame));
+    /* Button temporary AF-area override: 3D -> Auto -> released back to 3D. */
+    z8_ai_bluebox_set_host_af_area(Z8_SETDB_AF_AREA_3D, 2);
+    assert(!z8_test_dv_overlay(frame));
+    z8_ai_bluebox_set_host_af_area(Z8_SETDB_AF_AREA_AUTO, 2);
+    assert(z8_test_dv_overlay(frame));
+    z8_ai_bluebox_set_host_af_area(Z8_SETDB_AF_AREA_3D, 2);
+    assert(!z8_test_dv_overlay(frame));
+    z8_ai_bluebox_set_host_af_area(Z8_SETDB_AF_AREA_AUTO, 2);
     z8_ai_ui_reset_dormant();
-    puts("[PASS] Wide S/L/C1/C2 idle + AF held: area, red and fill protected, VIP outline retained");
+    puts("[PASS] Wide S/L/C1/C2 idle + AF held + button temp AF-area switch/restore");
 }
 
 static void test_dv_cut(void) {

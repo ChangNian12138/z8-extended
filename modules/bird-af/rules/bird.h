@@ -130,7 +130,7 @@ enum { BIRD_SPOTS = 8 };
 struct bird_spot { double at, blur, n; };
 struct bird_sharp { unsigned int ms; int best, last; double errs, known; struct bird_reach can; struct bird_spot spot[BIRD_SPOTS]; };
 enum { BIRD_BESIDE = 1, BIRD_BLANK_BESIDE = 2 };
-struct bird_read { int d, rough, passed; double spread, blind; };
+struct bird_read { int d, rough, passed; double spread, blind; int centre; };
 struct bird_told { double d, ms; int rough; };
 struct bird_manner { int fast, sure, looked, covered, own; double wait, swing, across; };
 
@@ -152,11 +152,11 @@ struct bird_focus {
     double t;
     struct bird_way is, other;
     double since;
-    int itself, flies;
+    int itself, flies, gaps;
     double off;
     struct bird_way way[BIRD_WAYS];
     double likely[BIRD_WAYS];
-    double met, flew, held;
+    double met, centred, flew, held;
     int side;
     double from, left;
     struct bird_map map[POOLED];
@@ -174,12 +174,12 @@ struct bird_focus {
 enum { BIRD_MISSED, BIRD_PASSED, BIRD_ZOOMS, BIRD_HEARD };
 enum { BIRD_CLAIMS = 8 };
 struct bird_claim { double x, errs; };
-struct bird_ends { double low, high; int known; };
+struct bird_ends { double low, high; int known, set; };
 enum { BIRD_SEARCH_OFF, BIRD_SEARCH_OUT, BIRD_SEARCH_ACROSS, BIRD_SEARCH_OVER };
 struct bird_search {
     double each, heard, order;
-    int phase, run, times, slower, claims;
-    double way, side, begun, back, at, was, stood, trusts;
+    int phase, run, times, slower, claims, once, whole;
+    double way, side, first, begun, back, at, was, stood, trusts;
     struct bird_claim claim[BIRD_CLAIMS];
 };
 
@@ -242,6 +242,7 @@ struct bird_cells *bird_next(struct bird_focus *f);
 struct bird_span bird_near(const struct bird_cells *at, const struct bird_box *body, const struct bird_box *aim);
 struct bird_read bird_read(struct bird_focus *f, double ms, int of, int by, const struct bird_box *b, const struct bird_box *aim, int v);
 struct bird_read bird_read_point(struct bird_focus *f, double ms, struct bird_point at, int v, int rough);
+struct bird_read bird_read_area(struct bird_focus *f, double ms, struct bird_point at, struct bird_point cells);
 void bird_follow_start(struct bird_focus *f);
 void bird_follow_again(struct bird_focus *f);
 int bird_follow(struct bird_focus *f, double ms, double sent, const struct bird_read *read, struct bird_reach reach, double *out);
@@ -271,7 +272,7 @@ int bird_search_over(const struct bird_search *q);
 void bird_search_ends(struct bird_search *q);
 void bird_search_hears(struct bird_search *q, const struct bird_focus *f, double ms, int what);
 int bird_search_due(const struct bird_search *q, const struct bird_focus *f, int unread);
-void bird_search_begins(struct bird_search *q, const struct bird_focus *f, double lens, struct bird_ends ends, int slow);
+void bird_search_begins(struct bird_search *q, const struct bird_focus *f, double lens, struct bird_ends ends, double first, int slow, int once);
 int bird_search_finds(struct bird_search *q, const struct bird_focus *f, double lens, const struct bird_read *r);
 void bird_search_goes(struct bird_search *q, const struct bird_focus *f, double h, double lens, struct bird_ends ends, double *out);
 

@@ -16,7 +16,7 @@ MAX_VALUES, MAX_ROWS, MAX_ROOT_ROWS = 16, 13, 4
 # The menu draws at most 62 characters in a row and 40 in a line of help.
 ROW_CHARS, HELP_LINE = 62, 40
 # Written on the card by other code, without the digit at the end.
-RESERVED_FILES = {'FLMSIM', 'FLMREC', 'FXLUT', 'FXPHOTO', 'SLTCARD', 'SCSEL', 'PORT', 'PORTRAI', 'SQ', 'FACECFG', 'AFOPT'}
+RESERVED_FILES = {'FLMSIM', 'FLMREC', 'FXLUT', 'FXPHOTO', 'SLTCARD', 'SCSEL', 'PORT', 'PORTRAI', 'SQ', 'FACECFG', 'AFOPT', 'M2SND'}
 OFF_ON = [{'en': 'Off', 'sc': '关闭', 'tc': '關閉', 'ja': 'OFF'}, {'en': 'On', 'sc': '开启', 'tc': '開啟', 'ja': 'ON'}]
 STOCK_CUSTOM = [{'en': 'Stock', 'sc': '原厂', 'tc': '原廠', 'ja': '純正'}, {'en': 'Custom', 'sc': '自定义', 'tc': '自訂', 'ja': 'カスタム'}]
 # IDs of the stock resource tables that nothing else uses.
@@ -176,7 +176,73 @@ def shown_characters(root: Path, manifests: dict[str, dict]) -> dict[str, str]:
     return {n: ''.join(sorted({c for row in rows for c in row[i] if ord(c) > 127})) for i, n in enumerate(LANGUAGES)}
 
 
-def generate_c(modules: list[str], manifests: dict[str, dict], icons: dict[str, bytes] | None = None) -> str:
+def z8ui_shown_characters(root: Path, z8ui_repo: Path | None = None) -> dict[str, str]:
+    """Non-ASCII characters used by Z8UI LVGL menu adapters and LiveView face overlays, per language.
+
+    4-string-literal quads (pick_str4 / P0_LABEL4) map each slot to its own language.
+    Single-language Simplified Chinese UTF-8 overlay literals (e.g. P0_F20_* / enroll HUD /
+    face adapter) are checked against the zh-CN chain (Font[2] + Font[18] + cjk_ext_1/2),
+    which z8_font_chain_init_stock() loads for every runtime UI language (en/sc/tc/ja).
+    """
+    literal = r'u?"((?:[^"\\\n]|\\.)*)"'
+    quad_re = re.compile(r'\s*,\s*'.join([literal] * 4))
+    single_re = re.compile(literal)
+    buckets: dict[str, set[str]] = {n: set() for n in LANGUAGES}
+    paths = [
+        root / 'modules/face-priority/ui/z8_face_lvgl_adapter.c',
+        root / 'modules/face-priority/ui/p0_ui_labels.h',
+        root / 'modules/face-priority/ui/z8_enroll_hud_card.c',
+    ]
+    if z8ui_repo is not None:
+        zr = Path(z8ui_repo).resolve()
+        paths = [
+            zr / 'adapter/z8ui_page_lvgl.c',
+            zr / 'adapter/z8ui_face_lvgl.c',
+            zr / 'adapter/z8ui_z8ext_bridge.c',
+            *paths,
+        ]
+    for path in paths:
+        if not path.is_file():
+            continue
+        code = re.sub(r'/\*.*?\*/|//[^\n]*', '', path.read_text(encoding='utf-8'), flags=re.DOTALL)
+        for m in quad_re.finditer(code):
+            for i, lang in enumerate(LANGUAGES):
+                for ch in m.group(i + 1):
+                    if ord(ch) > 127:
+                        buckets[lang].add(ch)
+        rest = quad_re.sub('', code)
+        for m in single_re.finditer(rest):
+            for ch in m.group(1):
+                if ord(ch) > 127:
+                    buckets['sc'].add(ch)
+    return {n: ''.join(sorted(buckets[n])) for n in LANGUAGES}
+
+
+def merge_shown_characters(*maps: dict[str, str]) -> dict[str, str]:
+    """Union multiple per-language shown_characters maps without losing language separation."""
+    return {
+        n: ''.join(sorted({c for mp in maps for c in mp.get(n, '') if ord(c) > 127}))
+        for n in LANGUAGES
+    }
+
+
+def audit_z8ui_glyphs(
+    by_lang: dict[str, str],
+    stock_cmaps: dict[str, set[int]],
+    extra_cmap: set[int],
+) -> dict[str, list[str]]:
+    """Audit per-language Z8UI strings against each language's exact runtime font chain."""
+    missing: dict[str, list[str]] = {}
+    for lang in LANGUAGES:
+        allowed = stock_cmaps[lang] | extra_cmap
+        miss = sorted({c for c in by_lang.get(lang, '') if ord(c) > 127 and ord(c) not in allowed})
+        if miss:
+            missing[lang] = miss
+    return missing
+
+
+def generate_c(modules: list[str], manifests: dict[str, dict], icons: dict[str, bytes] | None = None,
+               *, max_root_rows: int = MAX_ROOT_ROWS) -> str:
     """The tables of the selected modules, in their order. Modules with a menu come first."""
     own_texts = {n: t for m in modules for n, t in manifests[m].get('texts', {}).items()}
     own_icons = {n: (icons or {})[n] for m in modules for n in manifests[m].get('icons', {})}
@@ -185,8 +251,8 @@ def generate_c(modules: list[str], manifests: dict[str, dict], icons: dict[str, 
             raise ValueError(f'The selected modules have {len(names)} {kind}, but only {len(ids)} IDs are free')
     chosen = [m for m in modules if 'menu' in manifests[m]] + [m for m in modules if 'config' in manifests[m] and 'menu' not in manifests[m]]
     menus = sum('menu' in manifests[m] for m in chosen)
-    if menus > MAX_ROOT_ROWS:
-        raise ValueError(f'The main list has room for {MAX_ROOT_ROWS} modules, but {menus} are selected: {", ".join(chosen[:menus])}')
+    if menus > max_root_rows:
+        raise ValueError(f'The main list has room for {max_root_rows} modules, but {menus} are selected: {", ".join(chosen[:menus])}')
     strings: dict[str, str] = {}
     out: list[str] = []
 

@@ -6,6 +6,8 @@
  *     and overrides bottom focus label (Hook 21 @ 0x405352FC) to 0x1F6E.
  *   - Page 0x221 (f2 Picker): preserves stock rows 0..118 1-to-1, wraps Row 118 (None)
  *     to clear binding, and appends Row 119 (item_id 0x3012) Registered Face Priority.
+ *   - With modules/bird-af (Z8_BIRD_AF), rows 120..123 are its functions for a button,
+ *     also for the two buttons on the lens. The settings of bird-af hold these bindings.
  *   - Supports all 16 verified physical body buttons across Custom Banks A/B/C/D,
  *     with clean NVRAM = 0 (None), automatic NVRAM self-healing, and full SAFE.FLAG
  *     passthrough.
@@ -30,10 +32,17 @@ extern "C" {
 #define Z8_FP_F2_GRID_PAGE        0x01D1u
 #define Z8_FP_F2_PICK_PAGE        0x0221u
 #define Z8_FP_F2_GRID_ROW_COUNT   25u     /* Page 0x1D1 has 25 rows (0..24) */
+#ifdef Z8_BIRD_AF
+#define Z8_FP_F2_PICK_ROWS        124u    /* 119 stock (0..118) + Row 119 Face Priority + 120..123 Bird AF */
+#else
 #define Z8_FP_F2_PICK_ROWS        120u    /* 119 stock (0..118) + Row 119 Face Priority */
+#endif
 #define Z8_FP_F2_PICK_NONE_ROW    118u    /* Stock Row 118: None (0x32A6) */
 #define Z8_FP_F2_PICK_FP_ROW      119u    /* Appended Row 119: Registered face priority */
 #define Z8_FP_F2_PICK_ITEM        0x3012u /* Globally unused item_id <= 0x4B90 */
+#define Z8_FP_F2_BIRD_ROW         120u    /* Z8_BIRD_KEY_BIRDS, then the others in their order */
+#define Z8_FP_F2_BIRD_ITEM        0x4294u /* 0x4294..0x4297, unused */
+#define Z8_FP_F2_BIRD_TEXT        0x1F70u /* 0x1F70..0x1F77: title and help of each */
 #define Z8_FP_F2_NONE_ITEM        0x32A6u /* Stock None item_id on Page 0x221 */
 #define Z8_FP_F2_VALUE_CHILD      0x4BA7u /* Child function-icon widget on Page 0x1D1/0x221 */
 
@@ -46,7 +55,7 @@ extern "C" {
 #ifndef Z8_FP_F2_HELP_TEXT_ID
 #define Z8_FP_F2_HELP_TEXT_ID     0x1F6Fu /* "?" help text on Page 0x221 Row 119 */
 #endif
-#define Z8_FP_F2_BANK_SET_ID      UINT32_C(0x06001700) /* Custom Settings Bank 0..3 (A..D) */
+#define Z8_FP_F2_BANK_SET_ID      UINT32_C(0x02001613) /* Custom Settings Bank 0..3 (A..D) */
 
 /* Well-known button bit indices inside f2_btn_mask[0..3] */
 #define Z8_FP_F2_BIT_FN1          0u
@@ -73,12 +82,13 @@ void                  z8_fp_f2_ensure_init(void);
 void                  z8_fp_f2_reset_dormant(void);
 int                   z8_fp_f2_is_enabled(void);
 const Z8FpF2BtnInfo  *z8_fp_f2_btn_info(uint32_t idx);
+const Z8FpF2BtnInfo  *z8_fp_f2_key_info(uint32_t idx);   /* Z8_BIRD_AF: 0..15 as above, 16 and 17 on the lens */
 int                   z8_fp_f2_find_by_row(uint32_t row);
 uint32_t              z8_fp_f2_active_mask(void);
 void                  z8_fp_f2_set_binding(uint32_t bank, uint32_t bit, uint32_t enable);
 void                  z8_fp_f2_sync_native_state(void);
 
-/* Multilingual text lookup (0x1F6E title & 0x1F6F help; EN / zh-CN / zh-TW / JA) */
+/* Multilingual text lookup (0x1F6E title & 0x1F6F help, with Z8_BIRD_AF up to 0x1F77; EN / zh-CN / zh-TW / JA) */
 int fp_f2_lookup_text(uint32_t lang, uint32_t id,
                       const uint16_t **text, uint32_t *bytes);
 
@@ -88,6 +98,7 @@ int      fp_f2_grid_refresh(void *page);
 int      fp_f2_pick_entry(void *page);
 int      fp_f2_pick_select_fp(void *action);
 int      fp_f2_pick_select_none(void *action);
+int      fp_f2_pick_select_bird(void *action);
 uint32_t fp_f2_override_focus_text(uint32_t orig_text_id, uint32_t btn_row_idx);
 
 #ifdef V71R7_HOST_TEST

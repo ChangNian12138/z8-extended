@@ -12,6 +12,7 @@
 #include "ext_menu.h"
 #include "fp_f2_ui.h"
 #include "z8_ai_ui_abi.h"
+#include "z8_bird_af.h"
 #include "sq_icon_assets.h"
 #include "sq_tiles.h"
 _Static_assert(SQ_ICON_W_RIGHT == 52 && SQ_ICON_H_PILL == 28 && SQ_ICON_PILLS == 11,
@@ -561,7 +562,7 @@ uint32_t z8_sq_osd_status(void) {
 
 uint32_t z8_sq_effective_orient(void) {
     volatile Z8SqRuntimeState *st = z8_sq_state();
-    if (!z8_nf_ctrl()->safe_bypass && sq_is_movie_mode() && sq_read_rec_state() != 0u) {
+    if (!z8_nf_is_safe_bypass() && sq_is_movie_mode() && sq_read_rec_state() != 0u) {
         if (!__atomic_load_n(&st->rec_lock_active, __ATOMIC_ACQUIRE)) {
             uint32_t pose = sq_read_native_orient();
             __atomic_store_n(&st->rec_lock_pose, pose, __ATOMIC_RELEASE);
@@ -757,7 +758,7 @@ static void sq_step_mode_delta(volatile Z8SqRuntimeState *st, int32_t delta) {
 void sq_on_muxer_open(uint8_t *mux_param, const uint8_t *enc_row, const uint8_t *mov_cfg) {
     (void)mov_cfg;
     volatile Z8SqRuntimeState *st = z8_sq_state();
-    if (!z8_nf_ctrl()->safe_bypass) {
+    if (!z8_nf_is_safe_bypass()) {
         uint32_t pose = sq_read_native_orient();
         __atomic_store_n(&st->rec_lock_pose, pose, __ATOMIC_RELEASE);
         __atomic_store_n(&st->rec_lock_active, 1u, __ATOMIC_RELEASE);
@@ -853,7 +854,7 @@ uint32_t sq_on_audio_mute(uint32_t orig_audio_fmt) {
 /* Hook 13 (0x40D212A4): Pipeline B (ProRes 422 HQ / ProRes RAW HQ / N-RAW) Muxer Open */
 void sq_on_muxer_open_b(uint8_t *mux_param_b, const uint8_t *mov_cfg_b) {
     volatile Z8SqRuntimeState *st = z8_sq_state();
-    if (!z8_nf_ctrl()->safe_bypass) {
+    if (!z8_nf_is_safe_bypass()) {
         uint32_t pose = sq_read_native_orient();
         __atomic_store_n(&st->rec_lock_pose, pose, __ATOMIC_RELEASE);
         __atomic_store_n(&st->rec_lock_active, 1u, __ATOMIC_RELEASE);
@@ -967,7 +968,7 @@ void sq_on_nctg_fps(uint8_t *nctg_fps_pair) {
  * zero-pool allocation + NULL VPU_InitWithBitcode + permanent hourglass deadlock. */
 void sq_on_pb_cfg_fix(uint8_t *play_cfg) {
     if (!play_cfg) return;
-    if (z8_nf_ctrl()->safe_bypass) return;
+    if (z8_nf_is_safe_bypass()) return;
 
     /* 1280x720 (res=3) is rejected by Wave5Dec_SetConfig (0x402F3D4C), which only
      * accepts res in {0=8K, 1=4K, 2=1080p}. Map HEVC 30/25/24p res=3 -> 0 so both
@@ -1025,7 +1026,7 @@ uint32_t sq_pb_group_resolve(uint32_t stock_group, uint32_t safe_bypass,
 uint32_t sq_on_pb_group_fix(uint32_t stock_group) {
     return sq_pb_group_resolve(
         stock_group,
-        z8_nf_ctrl()->safe_bypass,
+        (uint32_t)z8_nf_is_safe_bypass(),
         sq_read_pb_play_codec(),
         sq_read_pb_mp4_codec(),
         sq_read_pb_mp4_w(),
@@ -1060,6 +1061,7 @@ void sq_on_key_decode(const uint8_t *raw_body, uint32_t *decoded_words) {
     /* Photo LiveView quick hotkey (default OFF!) & on-camera face enrollment keys */
     z8_fp_on_key_decode(raw_body, decoded_words);
 #ifndef V71R7_HOST_TEST
+    z8_bird_af_buttons(decoded_words);
     if (decoded_words[1] & 2u) {
         extern void filmsim_play_pressed(void);
         filmsim_play_pressed();
@@ -1490,7 +1492,7 @@ void z8_sq_imenu_poll_redraw(void) {
  * 7. REC Active Screen UI Orientation Lock (Hook 12: 0x4038D510)
  * ============================================================================ */
 uint32_t sq_on_ui_pose_update_block(void) {
-    if (z8_nf_ctrl()->safe_bypass) return 0u;
+    if (z8_nf_is_safe_bypass()) return 0u;
     volatile Z8SqRuntimeState *st = z8_sq_state();
     if (!sq_is_movie_mode() || sq_read_rec_state() == 0u) {
         if (__atomic_load_n(&st->rec_lock_active, __ATOMIC_ACQUIRE)) {
@@ -1509,15 +1511,38 @@ uint32_t sq_on_ui_pose_update_block(void) {
 
 /* C3.11 MOVS plans memory before MP4 open, when neither GOP nor ctts is
  * available. Normal play waits for two complete GOPs (0x40CFE354), but the
- * 28 Mbps ring can run out before the second 60-frame IP GOP fits. Use
- * the stock FHD 50/60p ring size for the matching 24/25/30p AVC plans.
- * This also reserves extra space for ordinary AVC playback in those modes.
+ * stock 1080p 24/25/30p bitstream ring (28 Mbps AVC, 45 Mbps HEVC 8-bit,
+ * 56 Mbps HEVC 10-bit) can fill up before two 120p/100p 48- or 60-frame GOPs
+ * fit. Raise each matching FHD 24/25/30p plan to at least its stock FHD
+ * 50/60p ring size (21.00 MB AVC, 33.75 MB HEVC 8-bit, 42.00 MB HEVC 10-bit).
+ * Using a floor comparison also protects lowered NFP H.265 bitrate tiers.
  * Keep the stock clock, reorder plan, and all other pools unchanged. */
 uint32_t sq_pb_ring_bytes(const uint32_t plan[4], uint32_t stock_bytes) {
-    if (stock_bytes != 10500096u || z8_nf_ctrl()->safe_bypass)
+    if (stock_bytes == 0u || z8_nf_is_safe_bypass())
         return stock_bytes;
-    if (plan[0] == 0u && plan[1] == 0u && plan[2] == 2u &&
-        plan[3] >= 4u && plan[3] <= 6u)
-        return 21000192u;
-    return stock_bytes;
+    if (plan[2] != 2u || plan[3] < 4u || plan[3] > 6u)
+        return stock_bytes;
+    uint32_t min_bytes = 0u;
+    if (plan[0] == 0u && plan[1] == 0u)
+        min_bytes = 21000192u;
+    else if (plan[0] == 1u && plan[1] == 0u)
+        min_bytes = 33751040u;
+    else if (plan[0] == 1u && plan[1] == 1u)
+        min_bytes = 42000384u;
+    return (min_bytes && stock_bytes < min_bytes) ? min_bytes : stock_bytes;
+}
+
+/* Hook 26 (0x40CFA3D8): ProRes 422 1080p playback decoder open FPS map.
+ * Stock 0x40CFA3D4..0x40CFA404 rejects fps_id 2/3/4 (30p/25p/24p) via mask 0x63
+ * because stock Z8 does not record 1080p 24/25/30p ProRes 422, leaving the
+ * ProRes driver unopened while 0x40CFC818 and 0x40D04220 ignore the 0 return
+ * (permanent hourglass deadlock). Map all fps_id 0..6 via the full 0x42AB2B80
+ * table used by memory planner 0x40CFABF8; under SAFE.FLAG keep mask 0x63. */
+int32_t sq_pb_prores_1080p_fps(uint32_t fps_id) {
+    static const uint8_t k_fps_map[7] = { 0u, 1u, 2u, 3u, 4u, 6u, 5u };
+    if (fps_id >= 7u)
+        return -1;
+    if (z8_nf_is_safe_bypass() && ((0x63u >> fps_id) & 1u) == 0u)
+        return -1;
+    return (int32_t)k_fps_map[fps_id];
 }

@@ -20,12 +20,14 @@
  * 1. Pure-Integer RGBA8 Drawing Primitives (600x380 Canvas)
  * ============================================================================ */
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 static inline void insp_set_px(uint8_t *rgba, int32_t x, int32_t y,
                                uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     if (x < 0 || y < 0 || x >= (int32_t)Z8_FACE_INSP_W || y >= (int32_t)Z8_FACE_INSP_H) return;
     uint8_t *p = rgba + ((uint32_t)y * Z8_FACE_INSP_W + (uint32_t)x) * 4u;
     p[0] = r; p[1] = g; p[2] = b; p[3] = a;
 }
+#endif /* !Z8_UI_LVGL */
 
 static void insp_fill_rect(uint8_t *rgba, int32_t x0, int32_t y0, int32_t w, int32_t h,
                            uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
@@ -62,6 +64,7 @@ static inline void rgb565_to_rgb8(uint16_t px, uint8_t *r, uint8_t *g, uint8_t *
     *b = (uint8_t)((b5 << 3u) | (b5 >> 2u));
 }
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 /* Native 1:1 64x64 RGB565 -> RGBA8 blit (razor sharp for grid tiles) */
 static void insp_blit_thumb_1x(uint8_t *rgba, int32_t x0, int32_t y0,
                                const uint16_t rgb565[Z8_FACE_THUMB_PIXELS]) {
@@ -131,6 +134,8 @@ static void istr_i32_signed(InspStr *s, int32_t v) {
     else { istr_cat(s, "0"); }
 }
 
+#endif /* !Z8_UI_LVGL */
+
 static void insp_draw_text(uint8_t *rgba, int32_t x, int32_t y, int32_t max_x,
                            const char *s, int32_t track,
                            uint8_t r, uint8_t g, uint8_t b) {
@@ -138,6 +143,7 @@ static void insp_draw_text(uint8_t *rgba, int32_t x, int32_t y, int32_t max_x,
                             x, y, max_x, s, track, r, g, b);
 }
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 static const char *insp_slot_label(uint32_t s, int has_photo, uint8_t src) {
     static const char k_lbl[13][8] = {
         "正面", "左脸", "右脸", "补充", "空槽",
@@ -378,6 +384,8 @@ void z8_face_insp_render_rgba(
         p0_draw_delete_confirm_overlay(rgba_out, Z8_FACE_INSP_W, Z8_FACE_INSP_H);
     }
 }
+
+#endif /* !Z8_UI_LVGL */
 
 /* Playback only. Caller pins an upright NV12 snapshot for this call.
  * No storage, task scheduling, keys or retained frame pointers here. */
@@ -741,13 +749,13 @@ int z8_face_insp_handle_keys(
  * 4. Bare-Metal live_ui.c 600x380 Scene Image Bridge (0 Heap When Closed!)
  * ============================================================================ */
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 #if defined(__aarch64__) && !defined(V71R7_HOST_TEST) && !defined(Z8_FACEPRIO_HOST_TEST) && !defined(Z8_ENROLL_HOST_TEST)
 typedef struct {
     uint32_t width, height, stride, format, pixels, reserved;
 } Z8InspSceneImage;
 
 _Static_assert(sizeof(Z8InspSceneImage) == 24u, "FxSceneImage header must be 24 B");
-
 /* The grid and guide may alternate without releasing the shared allocation. */
 #define P0_CANVAS_BYTES (720u * 480u * 4u)
 _Static_assert(P0_CANVAS_BYTES >= Z8_FACE_INSP_BYTES, "inspector backing");
@@ -842,6 +850,7 @@ int z8_face_insp_compose_scene_img(uint32_t status, uint8_t **d, uint32_t *c, ui
 }
 void z8_face_insp_release_heap_buf(void) {}
 #endif
+#endif /* !Z8_UI_LVGL */
 
 /* ============================================================================
  * 5. r5 Canon-Style Dimmed Outer Scrim Guide & Full-Screen Dark Confirm Dialog
@@ -992,6 +1001,7 @@ static P0_UX_AIEXT_SEC void p0_dir_draw_btn(uint8_t *rgba, uint32_t cw, uint32_t
     z8_face_text(rgba,cw,ch,x+(bw-z8_face_width(label,28))/2,y+(bh-28)/2,x+bw,label,28,ink);
 }
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 /* Photo registration guide */
 P0_UX_P0_SEC void z8_p0_guide_render_rgba(uint8_t *rgba, uint32_t cw, uint32_t ch,
                                            uint32_t cue, uint32_t target_1based) {
@@ -1036,6 +1046,8 @@ P0_UX_P0_SEC void z8_p0_guide_render_rgba(uint8_t *rgba, uint32_t cw, uint32_t c
     p0_cfill(rgba,cw,ch,0,ch-46,cw,46,43,43,43,255);
     p0_key_strip(rgba,cw,ch,(int)ch-33,P0_F20_GUIDE_FOOTER);
 }
+
+#endif /* !Z8_UI_LVGL */
 
 /* R6 full-screen confirmation (all 5 phases + From-Album unified) */
 P0_UX_AIEXT_SEC void z8_p0_direct_confirm_render_rgba(uint8_t           *rgba,
@@ -1246,6 +1258,7 @@ P0_UX_AIEXT_SEC void z8_p0_direct_confirm_render_rgba(uint8_t           *rgba,
     }
 }
 
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 #if defined(__aarch64__) && !defined(V71R7_HOST_TEST) && !defined(Z8_FACEPRIO_HOST_TEST) && !defined(Z8_ENROLL_HOST_TEST)
 static uint8_t *p0_ensure_shared_canvas(uint32_t *cap_out) {
     volatile Z8FaceVaultCtrl *c = z8_face_vault_ctrl();
@@ -1361,3 +1374,4 @@ P0_UX_AIEXT_SEC int z8_p0_direct_confirm_compose_scene_img(uint32_t status, uint
     return 0;
 }
 #endif
+#endif /* !Z8_UI_LVGL */

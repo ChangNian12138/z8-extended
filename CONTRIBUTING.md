@@ -13,7 +13,7 @@ Before implementing a feature that adds or changes any of the following, please 
 - Any new or resized **ROM bank** (a module in the feature zone needs none, see section 2)
 - Any new or shared **ROM hook address**
 - Any fixed **DRAM scratch / mailbox / NVM** address
-- Any native **menu page, menu row, or custom control (`f2` / `g1` / `g2`)** slot
+- Any other native **menu page, menu row, or custom control (`f2` / `g1` / `g2`)** slot
 
 See [docs/architecture.md](docs/architecture.md) and [modules/registry.json](modules/registry.json) for the current ROM bank map.
 
@@ -25,6 +25,8 @@ See [docs/architecture.md](docs/architecture.md) and [modules/registry.json](mod
   - Use this for clean-room C/ASM features authored in source form and compiled directly by `core/pipeline/builder.py`.
   - Describe a new module in `modules/<name>/module.json`: sources, hooks, settings, menu rows and events. The build places code and state and generates the glue, so you do not choose an address, a menu position or a file name, and you do not write a stub. `modules/dx-fx/` is a small example, and [docs/modules.md](docs/modules.md) explains the format.
   - Register the module in `modules/registry.json`.
+- **Pages and rows in `Setup → Z8 Extensions`**
+  - Follow [docs/ui-framework.md](docs/ui-framework.md). Pages are tables next to their module and need no address coordination.
 - **External third-party compatibility adapters (`compat/<name>/`)**
   - When integrating an external firmware patch or third-party project, follow the **non-fork external dynamic relocator** pattern used by `compat/nfp/` (e.g., `--with-<name> /path/to/upstream`).
   - Do **not** commit precompiled binaries, vendored upstream dumps, or encoded binary diffs (such as zlib/base64 blobs wrapped in `.json`) into this repository.
@@ -71,6 +73,7 @@ python3 -B verify.py --audit-source
 python3 -B build.py --check-paths --profile full
 python3 -B build.py --check-paths --profile core-no-lut
 python3 -B -m unittest discover -s tests -v
+git submodule update --init -- ui
 bash tests/run_host_c_tests.sh
 ```
 

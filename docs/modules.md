@@ -108,6 +108,12 @@ The function `icon(name, stock)` in that file returns a PNG file as `bytes`. `st
 
 `z8_features_store(apply, values)` stores all values of the module that owns `apply`, for a setting that is not in the menu. It does not call `apply`. The file is written in the background.
 
+## Modules with a build generator
+
+`card-wav` is not a pure manifest module. It changes the stock sound menu tables in Stage 0 MAIN, and `modules/card-wav/gen_tables.py` writes these changes. `builder.py`, `features.py` and `verify.py` name `card-wav` for this reason. The build compiles `card_wav_tables.c` to LLVM IR and scans it for fixed addresses like any other zone unit.
+
+`card-wav` reads and writes the card inside the stock sound menu callbacks, not in `tick`. These callbacks run in the stock menu, and the module does nothing when `z8_system_state()` is not `Z8_SYSTEM_READY`.
+
 ## Code and state
 
 The linker places all selected modules one after the other in the feature zone, code first and writable state on the pages behind it. Adding, removing or resizing one moves the others. `<output-dir>/zone.json` lists the addresses of a build.

@@ -260,7 +260,7 @@ static inline __attribute__((always_inline)) uint32_t b1_read_photo_af_area_setd
     if (*(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_VIDEO_SW_VA != 0u) {
         return Z8_SETDB_AF_AREA_UNSET;
     }
-    uint32_t m = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_AF_AREA_MODE_VA;
+    uint32_t m = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_AF_AREA_NOW_VA;
     return z8_setdb_af_area_is_valid(m) ? m : Z8_SETDB_AF_AREA_UNSET;
 }
 static inline const volatile int16_t *b1_af_area_q12_rect(void) {

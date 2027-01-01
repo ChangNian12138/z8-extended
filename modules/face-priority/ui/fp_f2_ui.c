@@ -49,6 +49,14 @@ static const Z8FpF2BtnInfo k_fp_f2_buttons[Z8_FP_F2_BTN_COUNT] FP_F2_RODATA = {
     /* bit 15 */ { 19u, 0x3711u, UINT32_C(0x02007800), 1u, UINT32_C(0x08000000), 0x184fu, 0u, "Rel"   },
 };
 
+#ifdef Z8_BIRD_AF
+/* The two buttons on the lens. modules/bird-af reads them on their own way through the camera. */
+static const Z8FpF2BtnInfo k_fp_f2_lens_buttons[Z8_BIRD_BUTTONS - Z8_FP_F2_BTN_COUNT] FP_F2_RODATA = {
+    { 18u, 0x3258u, UINT32_C(0x02001763), 0u, UINT32_C(0x00000080), 0u, 0u, "L-Fn"  },
+    { 21u, 0x3259u, UINT32_C(0x02001767), 0u, UINT32_C(0x00001000), 0u, 0u, "L-Fn2" },
+};
+#endif
+
 /* ============================================================================
  * 2. Multilingual UTF-16LE Strings (0x1F6E Title & 0x1F6F Help — Stage 3 Audited)
  * ============================================================================ */
@@ -76,6 +84,20 @@ static const FpF2Label4 k_fp_f2_help FP_F2_RODATA = LABEL4(
     "短押しで登録顔優先を切替え、長押しで 2x4 VIP 顔一覧を開きます。"
 );
 
+#ifdef Z8_BIRD_AF
+static const FpF2Label4 k_fp_f2_bird_texts[2u * (Z8_BIRD_KEYS - 1u)] FP_F2_RODATA = {
+    LABEL4("Bird AF on/off", "鸟类对焦开关", "鳥類對焦開關", "鳥 AF オン/オフ"),
+    LABEL4("Switches Bird AF on or off.", "按一下开启或关闭鸟类对焦。", "按一下開啟或關閉鳥類對焦。", "鳥 AF のオン/オフを切り替えます。"),
+    LABEL4("Bird in flight / perched", "飞版/静版切换", "飛版/靜版切換", "飛行/静止を切り替え"),
+    LABEL4("Each press: always flight, never flight, by shutter speed.", "每按一次切换：始终飞版、始终静版、按快门速度。", "每按一次切換：始終飛版、始終靜版、按快門速度。", "押すたびに切替え：常に飛行、常に静止、シャッタースピードで選ぶ。"),
+    LABEL4("Birds in Dynamic S/M/L", "多点SML识别开关", "多點SML識別開關", "ダイナミック S/M/L で鳥認識"),
+    LABEL4("Bird detection in Dynamic-area AF on or off.", "开启或关闭动态区域 AF（S、M、L）的鸟类识别。", "開啟或關閉動態區域 AF（S、M、L）的鳥類識別。", "ダイナミックエリア AF での鳥認識をオン/オフします。"),
+    LABEL4("FTZ focus limiter", "FTZ限位器开关", "FTZ限位器開關", "FTZ フォーカスリミッター"),
+    LABEL4("The focus limiter for lenses on the FTZ on or off.", "开启或关闭 FTZ 镜头的对焦限制器。", "開啟或關閉 FTZ 鏡頭的對焦限制器。", "FTZ のレンズのフォーカスリミッターをオン/オフします。"),
+};
+static const uint16_t k_fp_f2_bird_icons[Z8_BIRD_KEYS - 1u] FP_F2_RODATA = { 0x1682u, 0x1681u, 0x125Fu, 0x0DF1u };
+#endif
+
 static FP_F2_TEXT const uint16_t *fp_f2_pick4(const FpF2Label4 *l, uint32_t lang) {
     if (lang == EXT_LANG_ZH_CN) return l->sc;
     if (lang == EXT_LANG_ZH_TW) return l->tc;
@@ -89,6 +111,9 @@ FP_F2_TEXT int fp_f2_lookup_text(uint32_t lang, uint32_t id,
     const FpF2Label4 *lbl = NULL;
     if (id == Z8_FP_F2_TITLE_TEXT_ID)      lbl = &k_fp_f2_title;
     else if (id == Z8_FP_F2_HELP_TEXT_ID)  lbl = &k_fp_f2_help;
+#ifdef Z8_BIRD_AF
+    else if (id - Z8_FP_F2_BIRD_TEXT < 2u * (Z8_BIRD_KEYS - 1u)) lbl = &k_fp_f2_bird_texts[id - Z8_FP_F2_BIRD_TEXT];
+#endif
     else return 0;
     const uint16_t *s = fp_f2_pick4(lbl, lang);
     uint32_t n = 0u;
@@ -325,13 +350,110 @@ static FP_F2_TEXT uint32_t fp_f2_ld_u16(const uint8_t *m) {
     return (uint32_t)m[0] | ((uint32_t)m[1] << 8u);
 }
 
+static FP_F2_TEXT uint32_t fp_f2_row_of(const void *page) {
+    const uint8_t *pp = (const uint8_t *)page;
+    return fp_f2_ld_u16(pp + 0x32u) + fp_f2_ld_u16(pp + 0x58u);
+}
+
 static FP_F2_TEXT uint32_t fp_f2_parent_btn_row(void) {
     void *parent = NULL;
     fp_f2_rom_get_parent(&parent, 1u);
-    if (!parent) return UINT32_MAX;
-    const uint8_t *pp = (const uint8_t *)parent;
-    return fp_f2_ld_u16(pp + 0x32u) + fp_f2_ld_u16(pp + 0x58u);
+    return parent ? fp_f2_row_of(parent) : UINT32_MAX;
 }
+
+/* A row of ours in the picker: available, or gray for a button that cannot have it. */
+static FP_F2_TEXT void fp_f2_show_row(void *page, uint32_t row, uint32_t item, int show) {
+    fp_f2_rom_row_disable(page, row, show ? 0u : 1u);
+    void *row_w = fp_f2_rom_find_widget(item, (uint8_t *)page + 0x18u);
+    void *ch = row_w ? fp_f2_rom_find_child_w(row_w, Z8_FP_F2_VALUE_CHILD) : NULL;
+    if (!ch) return;
+    fp_f2_rom_set_attr1(ch, show ? 0x4000u : 0x1000u, show ? 0u : 250u);
+    fp_f2_rom_set_attr2(ch, show ? 0x4000u : 0x1000u, show ? 0u : 250u);
+}
+
+/* The function of ours that the button has: the cursor and the mark go there from None. */
+static FP_F2_TEXT void fp_f2_mark_row(void *page, uint32_t item, int bound) {
+    if (bound) {
+        fp_f2_rom_item_mark(page, Z8_FP_F2_NONE_ITEM, 0u);
+        fp_f2_rom_item_focus(page, item);
+    }
+    fp_f2_rom_item_mark(page, item, bound ? 1u : 0u);
+}
+
+/* Write stock 0 (None) into Nikon NVRAM & unpair Fn1/Fn2 Power Zoom / Lens Fn ring
+ * so SAFE.FLAG or stock boot never sees an unknown setting enum! */
+static FP_F2_TEXT void fp_f2_take_from_stock(void *page, uint32_t btn_row, uint32_t setting_id) {
+    uint32_t old_val = page ? fp_f2_rom_get_btn_val(page, btn_row) : fp_f2_rom_get_setting(setting_id);
+    fp_f2_rom_set_setting(setting_id, 0u);
+    (void)fp_f2_rom_unpair_a(btn_row, old_val);
+    (void)fp_f2_rom_unpair_b(btn_row, old_val);
+}
+
+#ifdef Z8_BIRD_AF
+FP_F2_TEXT const Z8FpF2BtnInfo *z8_fp_f2_key_info(uint32_t idx) {
+    if (idx < Z8_FP_F2_BTN_COUNT) return &k_fp_f2_buttons[idx];
+    return idx < Z8_BIRD_BUTTONS ? &k_fp_f2_lens_buttons[idx - Z8_FP_F2_BTN_COUNT] : NULL;
+}
+
+static FP_F2_TEXT uint32_t fp_f2_bird_button(uint32_t row) {
+    uint32_t b = 0u;
+    while (b < Z8_BIRD_BUTTONS && z8_fp_f2_key_info(b)->row_idx != row) ++b;
+    return b;
+}
+
+static FP_F2_TEXT uint32_t fp_f2_bird_bank(void) { return fp_f2_rom_get_setting(Z8_FP_F2_BANK_SET_ID) & 3u; }
+
+/* The function of Bird AF on a button. A stock function that the button got since then goes first. */
+static FP_F2_TEXT uint32_t fp_f2_bird_key(uint32_t button) {
+    struct z8_bird_options o;
+    if (button >= Z8_BIRD_BUTTONS || z8_nf_is_safe_bypass()) return Z8_BIRD_KEY_NONE;
+    ext_cfg_bird_get(&o);
+    uint32_t key = z8_bird_key(&o, fp_f2_bird_bank(), button);
+    return key < Z8_BIRD_KEYS && !fp_f2_rom_get_setting(z8_fp_f2_key_info(button)->setting_id) ? key : Z8_BIRD_KEY_NONE;
+}
+
+static FP_F2_TEXT void fp_f2_bird_bind(uint32_t button, uint32_t key) {
+    struct z8_bird_options o;
+    uint32_t bank = fp_f2_bird_bank();
+    if (button >= Z8_BIRD_BUTTONS) return;
+    ext_cfg_bird_get(&o);
+    if (z8_bird_key(&o, bank, button) == key) return;
+    z8_bird_key_set(&o, bank, button, key);
+    ext_cfg_bird_options(&o);
+}
+
+static FP_F2_TEXT void fp_f2_bird_overlays(void *page) {
+    if (!page || z8_nf_is_safe_bypass()) return;
+    for (uint32_t b = 0u; b < Z8_BIRD_BUTTONS; ++b) {
+        uint32_t key = fp_f2_bird_key(b);
+        fp_f2_bird_bind(b, key);
+        void *ch_w = key ? fp_f2_rom_find_child(page, z8_fp_f2_key_info(b)->item_id, Z8_FP_F2_VALUE_CHILD) : NULL;
+        if (ch_w) fp_f2_rom_set_res(ch_w, k_fp_f2_bird_icons[key - 1u]);
+    }
+}
+
+static FP_F2_TEXT void fp_f2_bird_rows(void *page, uint32_t btn_row) {
+    uint32_t button = fp_f2_bird_button(btn_row), key = fp_f2_bird_key(button);
+    int show = button < Z8_BIRD_BUTTONS && !z8_nf_is_safe_bypass();
+    for (uint32_t i = 0u; i < Z8_BIRD_KEYS - 1u; ++i) {
+        fp_f2_show_row(page, Z8_FP_F2_BIRD_ROW + i, Z8_FP_F2_BIRD_ITEM + i, show);
+        fp_f2_mark_row(page, Z8_FP_F2_BIRD_ITEM + i, key == i + 1u);
+    }
+}
+
+FP_F2_TEXT int fp_f2_pick_select_bird(void *action) {
+    (void)action;
+    void *page = fp_f2_rom_current_page();
+    uint32_t btn_row = fp_f2_parent_btn_row(), button = fp_f2_bird_button(btn_row);
+    if (!page || button >= Z8_BIRD_BUTTONS || z8_nf_is_safe_bypass()) return 0;
+    uint32_t key = fp_f2_row_of(page) - Z8_FP_F2_BIRD_ROW + 1u;
+    if (key == Z8_BIRD_KEY_NONE || key >= Z8_BIRD_KEYS) return 0;
+    fp_f2_take_from_stock(page, btn_row, z8_fp_f2_key_info(button)->setting_id);
+    if (z8_fp_f2_is_enabled()) z8_fp_f2_set_binding(fp_f2_bird_bank(), button, 0u);
+    fp_f2_bird_bind(button, key);
+    return 0;
+}
+#endif
 
 /* On Photo f2 Grid (Page 0x1D1), NVRAM == 0 (None) automatically displays the
  * plain [Btn] left icon (none_bmp). We ONLY overlay the right child function-icon
@@ -359,6 +481,9 @@ FP_F2_TEXT int fp_f2_grid_entry(void *page) {
     }
     int rc = fp_f2_rom_grid_entry(page);
     fp_f2_apply_overlays(page);
+#ifdef Z8_BIRD_AF
+    fp_f2_bird_overlays(page);
+#endif
     return rc;
 }
 
@@ -368,6 +493,9 @@ FP_F2_TEXT int fp_f2_grid_refresh(void *page) {
     }
     int rc = fp_f2_rom_grid_refresh(page);
     fp_f2_apply_overlays(page);
+#ifdef Z8_BIRD_AF
+    fp_f2_bird_overlays(page);
+#endif
     return rc;
 }
 
@@ -382,20 +510,7 @@ FP_F2_TEXT int fp_f2_pick_entry(void *page) {
     int f2_bit = (btn_row < Z8_FP_F2_GRID_ROW_COUNT) ? z8_fp_f2_find_by_row(btn_row) : -1;
     int show_fp = (z8_fp_f2_is_enabled() && f2_bit >= 0);
 
-    fp_f2_rom_row_disable(page, Z8_FP_F2_PICK_FP_ROW, show_fp ? 0u : 1u);
-    void *row_w = fp_f2_rom_find_widget(Z8_FP_F2_PICK_ITEM, (uint8_t *)page + 0x18u);
-    if (row_w) {
-        void *ch = fp_f2_rom_find_child_w(row_w, Z8_FP_F2_VALUE_CHILD);
-        if (ch) {
-            if (show_fp) {
-                fp_f2_rom_set_attr1(ch, 0x4000u, 0u);
-                fp_f2_rom_set_attr2(ch, 0x4000u, 0u);
-            } else {
-                fp_f2_rom_set_attr1(ch, 0x1000u, 250u);
-                fp_f2_rom_set_attr2(ch, 0x1000u, 250u);
-            }
-        }
-    }
+    fp_f2_show_row(page, Z8_FP_F2_PICK_FP_ROW, Z8_FP_F2_PICK_ITEM, show_fp);
 
     if (show_fp) {
         const volatile Z8FpF2State *st = z8_fp_f2_state();
@@ -404,14 +519,11 @@ FP_F2_TEXT int fp_f2_pick_entry(void *page) {
             uint32_t bank = __atomic_load_n(&st->active_bank, __ATOMIC_ACQUIRE) & 3u;
             mask = __atomic_load_n(&st->f2_btn_mask[bank], __ATOMIC_ACQUIRE) & Z8_FP_F2_BTN_VALID_MASK;
         }
-        if ((mask & (UINT32_C(1) << (uint32_t)f2_bit)) != 0u) {
-            fp_f2_rom_item_mark(page, Z8_FP_F2_NONE_ITEM, 0u);
-            fp_f2_rom_item_focus(page, Z8_FP_F2_PICK_ITEM);
-            fp_f2_rom_item_mark(page, Z8_FP_F2_PICK_ITEM, 1u);
-        } else {
-            fp_f2_rom_item_mark(page, Z8_FP_F2_PICK_ITEM, 0u);
-        }
+        fp_f2_mark_row(page, Z8_FP_F2_PICK_ITEM, (mask & (UINT32_C(1) << (uint32_t)f2_bit)) != 0u);
     }
+#ifdef Z8_BIRD_AF
+    fp_f2_bird_rows(page, btn_row);
+#endif
     return rc;
 }
 
@@ -427,13 +539,10 @@ FP_F2_TEXT int fp_f2_pick_select_fp(void *action) {
 
     const Z8FpF2BtnInfo *info = &k_fp_f2_buttons[(uint32_t)f2_bit];
 
-    /* Write stock 0 (None) into Nikon NVRAM & unpair Fn1/Fn2 Power Zoom / Lens Fn ring
-     * so SAFE.FLAG or stock boot never sees an unknown setting enum! */
-    uint32_t old_val = page ? fp_f2_rom_get_btn_val(page, btn_row)
-                            : fp_f2_rom_get_setting(info->setting_id);
-    fp_f2_rom_set_setting(info->setting_id, 0u);
-    (void)fp_f2_rom_unpair_a(btn_row, old_val);
-    (void)fp_f2_rom_unpair_b(btn_row, old_val);
+    fp_f2_take_from_stock(page, btn_row, info->setting_id);
+#ifdef Z8_BIRD_AF
+    fp_f2_bird_bind((uint32_t)f2_bit, Z8_BIRD_KEY_NONE);
+#endif
 
     uint32_t bank = fp_f2_rom_get_setting(Z8_FP_F2_BANK_SET_ID) & 3u;
     z8_fp_f2_ensure_init();
@@ -449,11 +558,18 @@ FP_F2_TEXT int fp_f2_pick_select_none(void *action) {
         uint32_t bank = fp_f2_rom_get_setting(Z8_FP_F2_BANK_SET_ID) & 3u;
         z8_fp_f2_set_binding(bank, (uint32_t)f2_bit, 0u);
     }
+#ifdef Z8_BIRD_AF
+    if (!z8_nf_is_safe_bypass()) fp_f2_bird_bind(fp_f2_bird_button(btn_row), Z8_BIRD_KEY_NONE);
+#endif
     return fp_f2_rom_pick_select(action);
 }
 
 /* Hook 21 (0x405352FC): Photo f2 Grid (Page 0x1D1) bottom focus label override */
 FP_F2_TEXT uint32_t fp_f2_override_focus_text(uint32_t orig_text_id, uint32_t btn_row_idx) {
+#ifdef Z8_BIRD_AF
+    uint32_t key = fp_f2_bird_key(fp_f2_bird_button(btn_row_idx));
+    if (key) return Z8_FP_F2_BIRD_TEXT + 2u * (key - 1u);
+#endif
     if (!z8_fp_f2_is_enabled()) return orig_text_id;
     int f2_bit = z8_fp_f2_find_by_row(btn_row_idx);
     if (f2_bit < 0) return orig_text_id;

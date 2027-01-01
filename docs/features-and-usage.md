@@ -14,7 +14,7 @@ Every feature compiles directly into native EL1 firmware with **no external runt
 2. [Memory Card Layout, Dual-Slot Persistence & Safe Bypass](#2-memory-card-layout-dual-slot-persistence--safe-bypass)
 3. [Entry Point, Title Status Badges & Root Menu (Page `0x5D5`)](#3-entry-point-title-status-badges--root-menu-page-0x5d5)
 4. [VIP Face Priority Re-ID, 2×4 Avatar Grid, Photo Enrollment & Native `f2` Controls](#4-vip-face-priority-re-id-24-avatar-grid-photo-enrollment--native-f2-controls)
-5. [AI AF Strategy (`AF Strategy` 10+5 Menu, Core 2 HD Sub-NPU, RG45 Guard, Hook B1 & EXPEED 7 Models)](#5-ai-af-strategy-af-strategy-105-menu-core-2-hd-sub-npu-rg45-guard-hook-b1--expeed-7-models)
+5. [AI AF Strategy (`AF Strategy` 11+6+5 Menu, Core 2 HD Sub-NPU, RG45 Guard, Hook B1 & EXPEED 7 Models)](#5-ai-af-strategy-af-strategy-1165-menu-core-2-hd-sub-npu-rg45-guard-hook-b1--expeed-7-models)
 6. [Film Simulation, 3-Style Optical HDF, HDA1 Async Grading & 10-Bit HEIF (`HIF10`)](#6-film-simulation-3-style-optical-hdf-hda1-async-grading--10-bit-heif-hif10)
 7. [Optional 3D LUT Grading & Photo Shooting Menu Row 47 (`Page 0x5D6`)](#7-optional-3d-lut-grading--photo-shooting-menu-row-47-page-0x5d6)
 8. [Live Photo (`DCIM/100LIVE_` Apple Direct Import, `PAIRQ.BIN/.BAK` & `REC` Bridge)](#8-live-photo-dcim100live_-apple-direct-import-pairqbinbak--rec-bridge)
@@ -143,7 +143,7 @@ On boot, the firmware waits up to `3.0 s` for inserted cards to mount:
 | 4 | `Portrait Video` | `On` / `Off` | **Inline toggle** (immediate apply + persists to `PORT0/1.CFG`) |
 | 5 | `Slow & Quick (S&Q)` | `Off` / `On` / `Slow 24p..60p` / `Fast 2x..30x` | Opens [Slow & Quick (S&Q)](#9-dual-pipeline-slow--quick-motion-sq--video-row-45-g2-row-94--g1-row-39) |
 | 6 | `Face Priority & Reg` | `Off` / `Registered VIP` / `Leftmost Face` / `Rightmost Face` + `(<n>)` | Opens [Face Priority & Reg](#4-vip-face-priority-re-id-24-avatar-grid-photo-enrollment--native-f2-controls) |
-| 7 | `AF Strategy` | `Off` / `Standard` / `Panasonic style` / `Sony style` / `Hybrid` | Opens [AF Strategy](#5-ai-af-strategy-af-strategy-105-menu-core-2-hd-sub-npu-rg45-guard-hook-b1--expeed-7-models) |
+| 7 | `AF Strategy` | `Off` / `Standard` / `Panasonic style` / `Sony style` / `Hybrid` | Opens [AF Strategy](#5-ai-af-strategy-af-strategy-1165-menu-core-2-hd-sub-npu-rg45-guard-hook-b1--expeed-7-models) |
 | next | `FX Area with DX Lens` | `Off` / `On` | **Inline toggle**, see [FX Area with DX Lens](#16-fx-area-with-dx-lens-dxfx01cfg) |
 | next | `Video Dual-Card` | `Stock` / `Custom` | Opens [Video Dual-Card Recording](#111-video-dual-card-recording-optional-modulesvideo-dual-card) |
 | next *(NFP only)* | `Burst speed` | `30/120` / `40/120` / `30/140` / `40/140` | Opens [High-Speed Burst Rate](#high-speed-burst-rate-moduleshs-rate-c30-at-40-fps-and-c120-at-140-fps) |
@@ -253,7 +253,7 @@ Persisted in dual-slot `FWEXT/FACECFG0.CFG` / `FACECFG1.CFG` (`64 B`, CRC32):
 
 ---
 
-## 5. AI AF Strategy (`AF Strategy` 10+5 Menu, Core 2 HD Sub-NPU, RG45 Guard, Hook B1 & EXPEED 7 Models)
+## 5. AI AF Strategy (`AF Strategy` 11+6+5 Menu, Core 2 HD Sub-NPU, RG45 Guard, Hook B1 & EXPEED 7 Models)
 
 `modules/ai-af` upgrades Nikon Z8's autofocus tracking and subject-detection pipeline while keeping tracking-policy overrides **opt-in (`AI AF Enhancement = Off` by default)**, enabling **`Core 2 HD Sub-NPU = On (Auto)` by default**, and remaining strictly isolated from Face Registration:
 
@@ -273,24 +273,38 @@ Persisted in dual-slot `FWEXT/FACECFG0.CFG` / `FACECFG1.CFG` (`64 B`, CRC32):
   - Core 2 Slot 36 HD models: `M1U480.BIN` (Photo Auto 480p 30 Hz HD), `FACE_C2.BIN` (Photo & Video People HD zoom), `BODYNP.BIN` (Photo & Video body Re-ID).
   - Route B Auto-mode NeuPro-S detectors: `QDATA_VEH.BIN` + `QDATA_ANI.BIN` (`V2` pair recommended for general + Auto-mode aircraft tracking).
 
-### 5.1 `AF Strategy` 10+5 Menu (`AFOPT0/1.CFG`)
+### 5.1 `AF Strategy` 11+6+5 Menu (`AFOPT0/1.CFG`)
 
-**Main View (`Z8 Extensions → AF Strategy`, 10 Rows)**:
+**Main View (`Z8 Extensions → AF Strategy`, 11 Rows)**:
 
 | Row | English | 简体中文 | Options | Default | Behavior |
 | :-: | :--- | :--- | :--- | :---: | :--- |
 | 0 | `< Back` | `< 返回上一级` | Action | — | Returns to `Z8 Extensions` root. |
 | 1 | `Enable Bird AF Boost (beta)` | `开启鸟类对焦增强（beta）` | `On` / `Off` | **`On`** | Birds in photo mode: `modules/bird-af` finds, holds and focuses on its own, independent of `AI AF Enhancement` and `Follow Subject Detection`. Needs `BIRDFIND.BIN` and `BIRDEXAM.BIN`. `Off`: stock AF logic. |
-| 2 | `AI AF Enhancement` | `策略开关` | `Off` / `On` | **`Off`** | Master opt-in switch for AI AF tracking policy & optional `PCNNP*.BIN` / `QDATA_*.BIN` detector overrides. |
-| 3 | `Follow Subject Detection` | `跟随主体识别` | `Off` / `On` | **`Off`** | Locks the scene in gray with an `A`. Turn off to restore manual settings. |
-| 4 | `Scene Preset` | `场景预设` | `Wildlife` / `Portrait & Event` / `Sports & Action` / `Motorsport & Air` / `Custom CFG` | **`Wildlife`** | Loads scene-tuned SubjectPolicy v2 + Hook B1 + Wave 2 defaults (or honors card `SUBJPOL.CFG` in `Custom CFG`). |
-| 5 | `AF Style` | `对焦风格` | `Standard` / `Panasonic style` / `Sony style` / `Hybrid` | **`Standard`** | Independent tracking response style; preserved when switching Scene Presets and isolated from Face Registration. |
-| 6 | `Occlusion Coast` | `遮挡续追` | `On` / `Off` | **`On`** | Velocity-assisted subject coasting & quick reacquisition through temporary occlusions. |
-| 7 | `Part Stability` | `部位稳定` | `On` / `Off` | **`On`** | Stabilizes eye/head sub-part switching and cancels erratic bias jumps. |
-| 8 | `Core 2 HD Sub-NPU` | `副路高清加速` | `On (Auto)` / `People Only` / `Auto HD 480` / `Off` | **`On (Auto)`** | Enables Core 2 Slot 36 HD Sub-NPU (`On (Auto)`: Photo Auto/People + Video People; `People Only`: Photo & Video `FACE_C2` + `BODYNP`; `Auto HD 480`: Photo `M1U480`; `Off`: stock only, Video `Slot 35` VIP unaffected). |
-| 9 | `Advanced AF >` | `高级设置 >` | Subview | — | Opens the 5-row Advanced AF view below. |
+| 2 | `Bird AF settings >` | `鸟类对焦设置 >` | Subview | — | Opens the 6-row page below. Gray while row 1 is off. |
+| 3 | `AI AF Enhancement` | `策略开关` | `Off` / `On` | **`Off`** | Master opt-in switch for AI AF tracking policy & optional `PCNNP*.BIN` / `QDATA_*.BIN` detector overrides. |
+| 4 | `Follow Subject Detection` | `跟随主体识别` | `Off` / `On` | **`Off`** | Locks the scene in gray with an `A`. Turn off to restore manual settings. |
+| 5 | `Scene Preset` | `场景预设` | `Wildlife` / `Portrait & Event` / `Sports & Action` / `Motorsport & Air` / `Custom CFG` | **`Wildlife`** | Loads scene-tuned SubjectPolicy v2 + Hook B1 + Wave 2 defaults (or honors card `SUBJPOL.CFG` in `Custom CFG`). |
+| 6 | `AF Style` | `对焦风格` | `Standard` / `Panasonic style` / `Sony style` / `Hybrid` | **`Standard`** | Independent tracking response style; preserved when switching Scene Presets and isolated from Face Registration. |
+| 7 | `Occlusion Coast` | `遮挡续追` | `On` / `Off` | **`On`** | Velocity-assisted subject coasting & quick reacquisition through temporary occlusions. |
+| 8 | `Part Stability` | `部位稳定` | `On` / `Off` | **`On`** | Stabilizes eye/head sub-part switching and cancels erratic bias jumps. |
+| 9 | `Core 2 HD Sub-NPU` | `副路高清加速` | `On (Auto)` / `People Only` / `Auto HD 480` / `Off` | **`On (Auto)`** | Enables Core 2 Slot 36 HD Sub-NPU (`On (Auto)`: Photo Auto/People + Video People; `People Only`: Photo & Video `FACE_C2` + `BODYNP`; `Auto HD 480`: Photo `M1U480`; `Off`: stock only, Video `Slot 35` VIP unaffected). |
+| 10 | `Advanced AF >` | `高级设置 >` | Subview | — | Opens the 5-row Advanced AF view below. |
 
 People uses Portrait & Event, Animal uses Wildlife, and Vehicle and Airplanes use Motorsport & Air. Auto and Off retain your manual scene. Birds go by `Enable Bird AF Boost (beta)`, or without it by the stock AF logic; while the subject is Birds, Scene Preset, AF Style, Occlusion Coast, Part Stability, Anti-Decoy Lock, AF Depth Shrink and the Wave 2 row are gray and have no effect. AF Style remains independent. Highlight any row and press **`?`** (or tap top-right **`?`**) for full scrollable multi-line help.
+
+**Bird View (`AF Strategy → Bird AF settings >`, 6 Rows)**. It is there in a build with `bird-af`, and its rows are gray while row 1 of the main view is off:
+
+| Row | English | 简体中文 | Options | Default | Behavior |
+| :-: | :--- | :--- | :--- | :---: | :--- |
+| 0 | `< Back` | `< 返回上一级` | Action | — | Returns to `AF Strategy` main view. |
+| 1 | `Flight from` | `飞版对焦挡位` | `1/500` … `1/8000` / `Never flight` / `Always flight` | **`1/1250`** | From this shutter speed on a bird is followed in flight, slower as one that sits. |
+| 2 | `VR while perched` | `静版减震` | `Off` / `VR off` / `Normal` / `Sport` | **`Off`** | The vibration reduction while the shutter speed counts as perched. `Off`: as the camera is set. A lens with a VR switch of its own goes by the switch, and a mode that the camera does not offer for the lens leaves its setting. |
+| 3 | `VR in flight` | `飞版减震` | `Off` / `VR off` / `Normal` / `Sport` | **`Off`** | The same while it counts as in flight. |
+| 4 | `Birds in Dynamic S/M/L` | `解锁多点SML识别` | `On` / `Off` | **`On`** | Birds are found in Dynamic-area AF, with a frame in their true size. `Off`: stock AF there. |
+| 5 | `FTZ focus limiter` | `解锁FTZ限位器` | `Off` / `On` | **`Off`** | The focus limiter of the Photo Shooting Menu can be set with a lens on the FTZ, and holds while the subject is Birds. |
+
+**On a button**: `f2 Custom controls (shooting)` offers `Bird AF on/off`, `Bird in flight / perched`, `Birds in Dynamic S/M/L` and `FTZ focus limiter` below the functions of the camera, for the 16 buttons of [4.1](#41-native-photo-f2-custom-controls--live-view-hud-badges), for `Fn` and `Fn2` of the lens, and for each of the banks A to D. One press switches, the next one switches back; `Bird in flight / perched` goes from the chosen speed to always, never and back. The buttons act on the shooting screen in photo mode.
 
 **Advanced View (`AF Strategy → Advanced AF >`, 5 Rows)**:
 
@@ -371,7 +385,7 @@ Everything here works only while `Z8 Extensions → 3D LUT Grading → 3D LUT Ma
 
 - **Hold and turn**: assign `Set Picture Control/LUT` to a button in `f2` (the stock `Set Picture Control`, which has this name while the master is on). Hold the button, turn the rear dial for the Picture Control and the front dial for the LUT. The list is `OFF`, `L01`, `L02` and so on, in the order of the `Select LUT` page, and the file name is shown below it. The dial stops at both ends.
 - **Creative Picture Controls**: with one of the 20 creative ones, the front dial changes the effect level as on the stock camera. The selected LUT stays. All others, the monochrome ones too, have the LUT list.
-- **Photo `i`-Menu tile**: `f1` has the additional function `Select LUT`. On that tile, `OK`, a tap and both dials go through the LUTs, around the ends. Each photo shooting menu bank has its own tiles.
+- **Photo `i`-Menu tile**: `f1` has the additional function `Select LUT`. On that tile, `OK`, a tap and both dials go through the LUTs, around the ends. Each custom settings bank has its own tiles.
 
 The list is read in the background after the card is inserted, so with many files the LUTs appear on the dial a little later. The tile assignment is saved in `FWEXT/LUTDIAL0.CFG` and `LUTDIAL1.CFG`. In the settings of the camera such a tile is `None`, so it is empty in a build without this module.
 

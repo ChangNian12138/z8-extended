@@ -13,7 +13,7 @@
 - 新增或调整任意 **ROM Bank** 区间（放在功能区的模块不需要 Bank，见第 2 节）
 - 新增或挂载任意 **ROM Hook 位点**
 - 新增固定 **DRAM 共享区 / 跨核邮箱 / NVM** 地址
-- 新增或占用原生 **菜单页、菜单行或自定义按键（`f2` / `g1` / `g2`）**
+- 新增或占用其他原生 **菜单页、菜单行或自定义按键（`f2` / `g1` / `g2`）**
 
 当前完整的 ROM Bank 分布见 [docs/architecture.md](docs/architecture.md) 与 [modules/registry.json](modules/registry.json)。
 
@@ -25,6 +25,8 @@
   - 适用于纯源码（C/ASM）编写的功能模块，直接由 `core/pipeline/builder.py` 编入固件。
   - 新模块用 `modules/<name>/module.json` 描述：源码、Hook、设置、菜单和系统事件。代码与状态的位置、菜单接入和配置文件都由构建自动生成，不需要自己选地址、排菜单位置或写空桩。`modules/dx-fx/` 是一个简短的例子，格式见 [docs/modules.md](docs/modules.md)。
   - 在 `modules/registry.json` 中登记模块。
+- **`设置 → Z8 扩展设置` 里的页面和行**
+  - 按 [docs/ui-framework.zh-CN.md](docs/ui-framework.zh-CN.md) 开发。页面就是放在各模块目录里的行表，不需要协调地址。
 - **外部第三方兼容适配（`compat/<name>/`）**
   - 对接外部固件补丁或独立开源项目时，请遵循 `compat/nfp/` 的 **非 Fork 外部动态重定位器** 模式（例如 `--with-<name> /path/to/upstream`）。
   - **不要**把预编译二进制、上游转储文件或编码后的大体积二进制 diff（例如包在 `.json` 里的 zlib/base64 补丁）直接提交进本仓库。
@@ -71,6 +73,7 @@ python3 -B verify.py --audit-source
 python3 -B build.py --check-paths --profile full
 python3 -B build.py --check-paths --profile core-no-lut
 python3 -B -m unittest discover -s tests -v
+git submodule update --init -- ui
 bash tests/run_host_c_tests.sh
 ```
 

@@ -11,6 +11,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "z8_bird_af.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -403,7 +404,8 @@ typedef struct ext_afopt_cfg {
     uint8_t  follow_subject;   /* +0x1C: legacy zero = manual */
     uint8_t  c2_hd_mode;       /* +0x1D: Z8_AF_C2_* (legacy zero = Off) */
     uint8_t  bird_af;          /* +0x1E: EXT_AFOPT_BIRD_OFF, else on (0; 1 on older cards) */
-    uint8_t  reserved[33];     /* +0x1F..+0x3F: zero */
+    struct z8_bird_options bird; /* +0x1F..+0x3D: the page Bird AF (zero on older cards: as the module comes) */
+    uint8_t  reserved[2];      /* +0x3E..+0x3F: zero */
 } ExtAfOptCfg;
 
 _Static_assert(sizeof(ExtAfOptCfg) == EXT_AFOPT_CFG_BYTES, "ExtAfOptCfg must be 64 B");

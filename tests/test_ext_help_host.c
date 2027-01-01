@@ -11,8 +11,16 @@
 #define Z8_BIRD_AF
 #include "ext_menu_ui.c"
 #include "features_card.h"
+#include "../modules/bird-af/bird_menu.c"
 
 const ExtMenuDescriptor v71nf_ext_child_desc;
+/* root_page.c is linked directly to test VIEW_ROOT + z8_features; other table pages are checked by tests/ui/test_z8_ui.c. */
+const Z8UiPage z8ui_page_live = { 0 };
+const Z8UiPage z8ui_page_filmsim = { 0 };
+const Z8UiPage z8ui_page_lut = { 0 };
+const Z8UiPage z8ui_page_live_format = { 0 };
+void ext_cfg_apply_portrait(uint32_t on) { (void)on; }
+void ext_cfg_request_action(uint32_t act) { (void)act; }
 int sq_native_lookup_text(int32_t lang, uint32_t id, const uint16_t **text, uint32_t *bytes) {
     return 0;
 }
@@ -33,6 +41,9 @@ static const uint16_t *shown(unsigned view, unsigned feature, unsigned row, unsi
     ExtSnapshot snap = {0};
     u.view = view;
     u.feature = feature;
+    const Z8UiPage *table = z8ui_page(view);
+    if (table && table->count) ext_layout_table(&u, table, &snap, 0u);
+    else u.shown_count = 0u;
     memset(&b, 0xA5, sizeof b);
     format_row(&u, &snap, row, lang, &b);
     assert(b.len && b.len <= 62u && !b.buf[b.len]);
@@ -49,22 +60,36 @@ static void test_help(void) {
     unsigned char used[H_COUNT] = {0};
     for (unsigned safe = 0; safe <= 2; ++safe) {
         snap.safe_bypass = !!safe;
-        for (unsigned view = 0; view <= VIEW_FEATURE; ++view) {
+        for (unsigned view = 0; view < Z8UI_VIEW_COUNT; ++view) {
+            const Z8UiPage *table = z8ui_page(view);
+            if (table && view != VIEW_ROOT) continue;
             unsigned pages = view == VIEW_FEATURE ? z8_feature_menus : 1u;
             for (unsigned feature = 0; feature < pages; ++feature) {
                 for (unsigned n = 0; n <= Z8_ENROLL_MAX_UI_PERSONS; ++n) {
                     snap.fp_person_count = n;
                     snap.c64_used_slots = n;
-                    unsigned count = view_row_count(view, feature, &snap);
+                    snap.bypass_reason = safe;
+                    ExtUiCtx u = {0};
+                    u.view = view;
+                    u.feature = feature;
+                    u.help_safe = safe;
+                    u.help_empty = !n;
+                    unsigned count = table ? ext_layout_table(&u, table, &snap, 0u)
+                                           : view_row_count(view, feature, &snap);
                     assert(count && count <= EXT_CHILD_ROWS);
                     for (unsigned i = 0; i < count; ++i) {
-                        const ExtLabel4 *tip = help_for_row(view, feature, i, safe, !n);
-                        int module_row = view == VIEW_FEATURE ? i > 0 :
+                        const ExtLabel4 *tip = row_help(&u, view, i);
+                        int module_row = view == VIEW_FEATURE || view == VIEW_BIRD ? i > 0 :
+                                         view == VIEW_AF_OPT ? af_row(view, i) == 14u :
                                          view == VIEW_ROOT && !safe && i >= 8u && i < 8u + z8_feature_menus;
                         assert(tip != &k_help);
                         assert((tip == &help_labels[H_back]) == (view == VIEW_ROOT ? i == count-1 : i == 0));
-                        assert(is_core_help(tip) == !module_row);
-                        if (!module_row) used[tip - help_labels] = 1;
+                        if (view != VIEW_ROOT || i == count - 1) {
+                            assert(is_core_help(tip) == !module_row);
+                            if (!module_row) used[tip - help_labels] = 1;
+                        } else if (module_row) {
+                            assert(!is_core_help(tip));
+                        }
                         for (unsigned l = 0; l < 4; ++l) assert(*pick4(tip, langs[l]));
                     }
                 }
@@ -74,9 +99,11 @@ static void test_help(void) {
         }
     }
     assert(help_for_row(VIEW_AF_OPT, 0, 1, 0, 0) == &help_labels[H_bird]);
-    assert(help_for_row(VIEW_AF_OPT, 0, 3, 0, 0) == &help_labels[H_follow]);
-    assert(help_for_row(VIEW_AF_OPT, 0, 4, 0, 0) == &help_labels[H_scene]);
-    assert(help_for_row(VIEW_AF_OPT, 0, 5, 0, 0) == &help_labels[H_style]);
+    assert(help_for_row(VIEW_AF_OPT, 0, 2, 0, 0) == z8_bird_menu_help(0));
+    assert(help_for_row(VIEW_AF_OPT, 0, 4, 0, 0) == &help_labels[H_follow]);
+    assert(help_for_row(VIEW_AF_OPT, 0, 5, 0, 0) == &help_labels[H_scene]);
+    assert(help_for_row(VIEW_AF_OPT, 0, 6, 0, 0) == &help_labels[H_style]);
+    assert(help_for_row(VIEW_BIRD, 0, 1, 0, 0) == z8_bird_menu_help(1));
     assert(help_for_row(VIEW_AF_MORE, 0, 1, 0, 0) == &help_labels[H_lock]);
     for (unsigned l = 0; l < 4; ++l) {
         for (unsigned id = 0x1f54; id <= 0x1f5a; ++id) {
@@ -98,13 +125,14 @@ static void test_af_gray(void) {
     for (unsigned birds = 0; birds < 2; ++birds) {
         for (unsigned link = 0; link < 2; ++link) {
             unsigned main_gray = 0, more_gray = 0;
-            snap.af_birds = birds;
+            snap.af_birds = snap.af_bird_on = birds;
             snap.af_follow_subject = link;
             for (unsigned i = 0; i < view_row_count(VIEW_AF_OPT, 0, &snap); ++i)
                 main_gray |= (unsigned)af_gray(&snap, af_row(VIEW_AF_OPT, i)) << i;
             for (unsigned i = 0; i < view_row_count(VIEW_AF_MORE, 0, &snap); ++i)
                 more_gray |= (unsigned)af_gray(&snap, af_row(VIEW_AF_MORE, i)) << i;
-            assert(main_gray == (birds ? 0xf0u : link ? 0x10u : 0u));
+            assert(main_gray == (birds ? 0x1e0u : link ? 0x24u : 0x4u));    /* 0x4: the settings of bird AF, which is off */
+            assert(!row_gray(&snap, VIEW_BIRD, 0) && row_gray(&snap, VIEW_BIRD, 1) == !birds);
             assert(more_gray == (birds ? 0xeu : 0u));
         }
     }
@@ -113,21 +141,27 @@ static void test_af_gray(void) {
 /* The fixed rows of the main list stay where they are. Diagnostics and Back follow the modules. */
 static void test_main_list(void) {
     ExtSnapshot snap = {0};
+    ExtUiCtx u = {0};
+    u.view = VIEW_ROOT;
     unsigned diag = 8u + z8_feature_menus;
+    assert(ext_layout_table(&u, z8ui_page(VIEW_ROOT), &snap, 0u) == diag + 2u);
     assert(view_row_count(VIEW_ROOT, 0, &snap) == diag + 2u);
     assert(EXT_ROOT_DIAG_ROW == diag && EXT_ROOT_BACK_ROW == diag + 1u);
-    assert(help_for_row(VIEW_ROOT, 0, 7, 0, 0) == &help_labels[H_af]);
-    assert(help_for_row(VIEW_ROOT, 0, diag, 0, 0) == &help_labels[H_diag]);
-    assert(help_for_row(VIEW_ROOT, 0, diag + 1u, 0, 0) == &help_labels[H_back]);
+    assert(row_help(&u, VIEW_ROOT, 7) != &k_help);
+    assert(row_help(&u, VIEW_ROOT, diag) != &k_help);
+    assert(row_help(&u, VIEW_ROOT, diag + 1u) == &help_labels[H_back]);
     for (unsigned l = 0; l < 4; ++l) {
-        assert(same(shown(VIEW_ROOT, 0, diag, langs[l]), pick4(&k_r_diag, langs[l])));
-        assert(same(shown(VIEW_ROOT, 0, diag + 1u, langs[l]), pick4(&k_back, langs[l])));
+        assert(same(shown(VIEW_ROOT, 0, diag, langs[l]), pick4(z8ui_page(VIEW_ROOT)->rows[11].label, langs[l])));
+        assert(same(shown(VIEW_ROOT, 0, diag + 1u, langs[l]), pick4(&z8ui_back, langs[l])));
     }
     snap.safe_bypass = 1u;                       /* no module rows */
-    assert(view_row_count(VIEW_ROOT, 0, &snap) == 4u);
     for (unsigned safe = 1; safe <= 2; ++safe) {
-        assert(help_for_row(VIEW_ROOT, 0, 2, safe, 0) == &help_labels[H_diag]);
-        assert(help_for_row(VIEW_ROOT, 0, 3, safe, 0) == &help_labels[H_back]);
+        snap.bypass_reason = safe;
+        u.help_safe = safe;
+        assert(ext_layout_table(&u, z8ui_page(VIEW_ROOT), &snap, 0u) == 4u);
+        assert(view_row_count(VIEW_ROOT, 0, &snap) == 4u);
+        assert(row_help(&u, VIEW_ROOT, 2) != &k_help);
+        assert(row_help(&u, VIEW_ROOT, 3) == &help_labels[H_back]);
     }
 }
 

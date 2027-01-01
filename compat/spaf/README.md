@@ -46,6 +46,7 @@ python3 -B build.py \
 ```
 
 For a full build with NFP `v0.5.2` (3D LUT + Bird AF + SPAF + NFP), add `--with-nfp /path/to/NikonFirmwarePatch` as usual.
+When building `z8-extended` without `--with-spaf` for a separate downstream SPAF composition pass, pass `--bird-spaf-gates` so `modules/bird-af/bird_areas.S` compiles with `-DZ8_SPAF`.
 The adapter is applied after the normal build has produced its MAIN and before the
 final identity/build-id stamp, then the build id is recomputed. The output package
 remains a standard complete-profile package; `verify.py --check-package` and the

@@ -34,6 +34,9 @@ extern uint32_t z8_sq_osd_pose_rot(uint32_t vw, uint32_t vh);
 extern void z8_sq_osd_compose_rotated_rgba(uint32_t sq_status, uint32_t rot_mode, uint8_t *rgba_out);
 extern uint32_t z8_ai_hud_status(void);
 extern void z8_ai_hud_compose_rgba(uint32_t hud_status, uint32_t rot_mode, uint8_t *rgba_out);
+#if defined(Z8_UI_LVGL) && Z8_UI_LVGL
+extern int z8_face_lvgl_prepare(uint32_t status, uint32_t vw, uint32_t vh, uint16_t rot_deg, uint8_t *out_clear_transp);
+#else
 extern int z8_enroll_hud_compose_scene_img(uint32_t status, uint32_t rot_mode,
                                            uint8_t **out_scene_data, uint32_t *out_scene_cap,
                                            uint32_t *out_scene_bytes);
@@ -48,6 +51,7 @@ extern int z8_p0_direct_confirm_compose_scene_img(uint32_t status, uint32_t vw, 
                                                   uint8_t **out_scene_data, uint32_t *out_scene_cap,
                                                   uint32_t *out_scene_bytes);
 extern void z8_face_insp_release_heap_buf(void);
+#endif
 extern void z8_sq_imenu_poll_redraw(void);
 #define FN(a,t) ((t)(uintptr_t)(a))
 #define UI_MAGIC 0x4c50554bu /* icon32 layout; cold boot required */
@@ -96,6 +100,9 @@ typedef struct {
     uintptr_t aux_backing;
     uint64_t lv_settle_us; /* pure-0x5D7 re-attach settle hysteresis after leaving menu/i-menu */
     _Atomic uint32_t submit_deferred; /* 1 when live_ui_evf_submit skipped while compositor blit busy */
+#if defined(Z8_UI_LVGL) && Z8_UI_LVGL
+    uint8_t z8ui_face_mode,z8ui_clear_transp,z8ui_release_pending,z8ui_pad;
+#endif
 } UiState;
 _Static_assert(sizeof(FxSceneImage)==24u,"image ABI");
 _Static_assert(offsetof(UiState,badge_data)%4u==0u,"pixel alignment");
@@ -174,7 +181,7 @@ extern void photo_worker_shutdown(void);
 
 void live_ui_menu_text(int32_t language,int32_t id,const uint16_t **text,uint32_t *bytes) {
     if(id>=0x1F40&&id<=0x1F4A&&v71r7_photo_menu_lookup_text(language,(uint32_t)id,text,bytes))return;
-    if(id>=0x1F50&&id<=0x1F6F&&v71nf_ext_menu_lookup_text(language,(uint32_t)id,text,bytes))return;
+    if(id>=0x1F50&&id<=0x1F77&&v71nf_ext_menu_lookup_text(language,(uint32_t)id,text,bytes))return;
     live_old_menu_text(language,id,text,bytes);
 }
 __attribute__((minsize))
@@ -400,8 +407,10 @@ static __attribute__((noinline,minsize)) void hide(UiState *u) {
     if(u->display.attached&&!atomic_load_explicit(&u->display.readers,memory_order_acquire))icon32_hide_display(u,0);
     if(!atomic_load_explicit(&u->display.readers,memory_order_acquire)) {
         u->scene.data=u->badge_data;u->scene.data_capacity=sizeof(u->badge_data);u->scene.data_bytes=0u;
+#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
         z8_enroll_hud_release_heap_buf();
         z8_face_insp_release_heap_buf();
+#endif
     }
     u->display_status=UINT32_MAX;u->icon_retry=0u;u->icon_fallback_until=0u;
     u->aux_active=0u;u->aux_status=0u;
@@ -435,7 +444,16 @@ static __attribute__((section(".reserve_slot_a"),noinline,minsize)) uint32_t ico
     uint32_t result=1;
     if(atomic_load_explicit(d->gate,memory_order_seq_cst)==ticket &&
        fx_native_display_is_current_locked(d)) {
+#if defined(Z8_UI_LVGL) && Z8_UI_LVGL
+        if(!u->z8ui_face_mode && u->z8ui_release_pending) {
+            if(icon32_flush_z8ui_release(d,&fx_native_display_profile)) u->z8ui_release_pending=0u;
+        }
+        result=u->z8ui_face_mode
+            ?icon32_paint_z8ui(d,&fx_native_display_profile,0,&u->icon_backing,d->scene,u->z8ui_clear_transp)
+            :icon32_paint(d,&fx_native_display_profile,0,&u->icon_backing);
+#else
         result=icon32_paint(d,&fx_native_display_profile,0,&u->icon_backing);
+#endif
         uint32_t blocked=(result==2u);
         if(result!=0u && u->aux_active) {
             uint32_t cb_save=d->callbacks;
@@ -520,6 +538,20 @@ static __attribute__((noinline,minsize)) void icon32_compose(UiState *u,uint32_t
     u->commands[n++]=(FxSceneCommand){FX_SCENE_RECT,x,y,b.w,b.h,0u};
     u->scene.data=u->badge_data;u->scene.data_capacity=sizeof(u->badge_data);
     u->scene.data_bytes=0u;
+#if defined(Z8_UI_LVGL) && Z8_UI_LVGL
+    uint8_t prev_z8ui_face=u->z8ui_face_mode;
+    u->z8ui_face_mode=0u;u->z8ui_clear_transp=0u;
+    if(is_dir||guide||is_insp||is_enr) {
+        if(z8_face_lvgl_prepare(status,b.w,b.h,0u,&u->z8ui_clear_transp)) {
+            u->z8ui_face_mode=1u;
+            u->z8ui_release_pending=0u;
+        } else if(prev_z8ui_face) {
+            u->z8ui_release_pending=1u;
+        }
+    } else {
+        if(prev_z8ui_face) u->z8ui_release_pending=1u;
+        if(!is_sq&&!is_ai&&((status&LIVE_ERROR)||atomic_load(&u->save_error)||u->icon_fallback_until)) {
+#else
     if(is_dir) {
         if(z8_p0_direct_confirm_compose_scene_img(status,vw,vh,&u->scene.data,&u->scene.data_capacity,&u->scene.data_bytes)) {
             u->commands[n++]=(FxSceneCommand){FX_SCENE_IMAGE,x,y,b.w,b.h,0u};
@@ -531,6 +563,7 @@ static __attribute__((noinline,minsize)) void icon32_compose(UiState *u,uint32_t
     } else if(is_enr&&z8_enroll_hud_compose_scene_img(status,0u,&u->scene.data,&u->scene.data_capacity,&u->scene.data_bytes)) {
         u->commands[n++]=(FxSceneCommand){FX_SCENE_IMAGE,x,y,b.w,b.h,0u};
     } else if(!is_sq&&!is_ai&&((status&LIVE_ERROR)||atomic_load(&u->save_error)||u->icon_fallback_until)) {
+#endif
         const char *label=atomic_load(&u->save_error)?"LIVE CARD":status&LIVE_ERROR?"LIVE WAIT":"LIVE";
         for(uint32_t i=0;label[i]&&i<12u&&4u+i*6u+5u<=b.w&&b.h>=11u;i++)
             u->commands[n++]=(FxSceneCommand){FX_SCENE_GLYPH,(uint16_t)(x+4u+i*6u),(uint16_t)(y+4u),(uint16_t)label[i],1u,0xffffffu};
@@ -556,6 +589,9 @@ static __attribute__((noinline,minsize)) void icon32_compose(UiState *u,uint32_t
         u->scene.data_bytes=sizeof(im)+sw*sh*4u;
         u->commands[n++]=(FxSceneCommand){FX_SCENE_IMAGE,fb.x,fb.y,fb.w,fb.h,0u};
     }
+#if defined(Z8_UI_LVGL) && Z8_UI_LVGL
+    }
+#endif
     u->scene.count=n;
 }
 static __attribute__((section(".reserve_slot_a"),noinline,minsize)) void icon32_compose_aux(UiState *u,uint32_t aux_st) {
@@ -605,9 +641,25 @@ static __attribute__((section(".reserve_slot_a"),noinline,minsize)) void icon32_
             (void)FN(0x403f0b5c,uint32_t (*)(void *,void *))(d->surface,d->object);
         if(FN(0x403f0b58,void *(*)(uint32_t,void *))(0x7fe0u,d->surface)!=d->object) {
             valid=valid&&icon32_owner(d,p);
+#if defined(Z8_UI_LVGL) && Z8_UI_LVGL
+            uint32_t z8ui_erased=0u,z8ui_flushed=0u;
+#endif
             if(valid) {
                 uint32_t previously_painted=(u->icon_backing!=0)||(u->aux_backing!=0);
+#if defined(Z8_UI_LVGL) && Z8_UI_LVGL
+                if(!u->z8ui_face_mode && u->z8ui_release_pending) {
+                    z8ui_flushed=icon32_flush_z8ui_release(d,p)?1u:0u;
+                }
+                uint32_t pub_main=0u;
+                if(u->z8ui_face_mode) {
+                    pub_main=icon32_paint_z8ui(d,p,1,&u->icon_backing,d->scene,1u)==1u;
+                    z8ui_erased=pub_main;
+                } else {
+                    pub_main=icon32_paint(d,p,1,&u->icon_backing)==1u;
+                }
+#else
                 uint32_t pub_main=icon32_paint(d,p,1,&u->icon_backing)==1u;
+#endif
                 uint32_t pub_aux=(u->aux_backing!=0)?(icon32_paint_scene(d,p,1,&u->aux_backing,&u->aux_scene)==1u):0u;
                 published=pub_main||pub_aux;
                 if((published || (!previously_painted && fx_native_display_is_current_locked(d))) &&
@@ -619,6 +671,9 @@ static __attribute__((section(".reserve_slot_a"),noinline,minsize)) void icon32_
                 }
             }
             u->icon_backing=0;u->aux_backing=0;
+#if defined(Z8_UI_LVGL) && Z8_UI_LVGL
+            icon32_z8ui_finish_hide(&u->z8ui_face_mode,&u->z8ui_release_pending,valid,z8ui_erased,z8ui_flushed);
+#endif
             atomic_store_explicit(&d->attached,0u,memory_order_release);
         }
     }

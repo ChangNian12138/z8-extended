@@ -12,6 +12,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -24,5 +26,7 @@ jobs:
           python -B build.py --check-paths --profile core-no-lut
       - name: Run Python unit tests (stdlib-only)
         run: python -B -m unittest discover -s tests -v
+      - name: Compare AArch64 Live Photo and playback layouts in both paint modes
+        run: bash tests/ui/abi.sh
       - name: Run Host C11 ASan+UBSan tests (incl. LUT stub & USB PTP boundary)
         run: bash tests/run_host_c_tests.sh

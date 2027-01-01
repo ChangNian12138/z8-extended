@@ -252,9 +252,11 @@ class CharacterTests(unittest.TestCase):
         gen = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(gen)
         menu = REPO_ROOT / 'core/runtime/ext_menu/ext_menu_ui.c'
+        all_text = gen.menu_texts(menu)
         lines = [ln for ln in menu.with_name('ext_help.inc').read_text(encoding='utf-8').splitlines() if ln.startswith('HELP')]
-        labels = gen.menu_texts(menu).splitlines()[-len(lines):]
-        self.assertGreater(len(lines), 80)
+        labels = all_text.splitlines()[-len(lines):]
+        self.assertGreater(len(lines), 50)
+        self.assertGreater(all_text.count('LABEL4('), 100)
         self.assertTrue(all(ln.startswith('LABEL4("') for ln in labels), [ln[:40] for ln in labels if not ln.startswith('LABEL4("')])
 
     def test_label_source(self):
@@ -417,9 +419,14 @@ class SelectionTests(unittest.TestCase):
                     self.assertEqual(features.generate_c(modules, MANIFESTS, ICONS).count('*/ {'), len(set(modules) - {'burst-precapture', 'c-burst'}))
 
     def test_every_hook_is_written_and_guarded(self):
-        plan = build_plan(with_nfp=True, enable=['burst-precapture', 'c-burst', 'dx-fx-sim', 'gyroflow'])
+        plan = build_plan(with_nfp=True, enable=['burst-precapture', 'c-burst', 'dx-fx-sim', 'gyroflow', 'card-wav'])
         self.assertEqual(set(plan['zone_modules']), set(MANIFESTS))
-        listed = [(m, h) for m in MANIFESTS for h in MANIFESTS[m]['hooks']]
+        # Shared (before) sites install only the head handler in ROM; the rest chain via <handler>_next.
+        shared = zone.shared_hooks(plan['zone_modules'], MANIFESTS)
+        listed = [
+            *((m, h) for m in plan['zone_modules'] for h in MANIFESTS[m]['hooks'] if 'before' not in h),
+            *(chain[0] for chain in shared.values()),
+        ]
         image = bytearray(max(int(h['va'], 16) for _, h in listed) + 8 - BASE)
         for _, h in listed:
             stock = bytes.fromhex(h['stock'])

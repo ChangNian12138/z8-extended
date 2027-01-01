@@ -46,6 +46,7 @@
  *   0xA1171FF00..0xA1171FFFF : Photo performance (FPT1)
  *   0xA11720000..0xA117243FF : AF mailboxes and rings, not general scratch
  *   0xA11724400..0xA117244FF : Z8HilCtrlState (256 B, 'HIL1' USB HIL controller)
+ *   0xA11724500..0xA117245FF : Z8UiSharedState (256 B, 'Z8U1' Z8UI active_ctx + shared LVGL host)
  *   0xA11724800..0xA11724BFF : ZFV1 + Z8EnrollSharedBlock + Z8_VOICE_ACTIVE_CTX_VA (1,024 B)
  *   0xA11724C00..0xA11724FFF : Z8AiHubState (1,024 B, 'AIH1' async loader + C2 async slot)
  *   0xA11725000..0xA1172517F : Z8SubjectPolicyState (384 B, 'ZSP1' SubjectPolicy v2)
@@ -87,6 +88,7 @@
 #define Z8_NF_FP_F2_STATE_VA       UINT64_C(0xA1171FD00) /* 64 B (-> FD3F, 256 B slot), 'FPF2', 0 LL/SC */
 #include "z8_af_photo_layout.h"
 _Static_assert(Z8_NF_FP_F2_STATE_VA + 256u <= Z8_NF_C2L3_STATE_VA, "FPF2 overlaps C2L3");
+#define Z8_NF_Z8UI_STATE_VA        UINT64_C(0xA11724500) /* 256 B (-> 45FF), 'Z8U1' Z8UI   */
 #define Z8_NF_AI_HUB_STATE_VA      UINT64_C(0xA11724C00) /* 1,024 B (-> 4FFF)              */
 #define Z8_NF_SUBJ_POLICY_STATE_VA UINT64_C(0xA11725000) /* 384 B (-> 517F)                */
 #define Z8_NF_ROUTE_B_STATE_VA     UINT64_C(0xA11725180) /* 128 B (-> 51FF)                */
@@ -246,7 +248,7 @@ static inline int z8_nf_is_safe_bypass(void) {
 
 typedef struct {
     uint32_t magic;            /* +0x00: 'FPF2' (0x32465046)                          */
-    uint32_t active_bank;      /* +0x04: Nikon Custom Settings Bank 0..3 (0x06001700) */
+    uint32_t active_bank;      /* +0x04: Nikon Custom Settings Bank 0..3 (0x02001613) */
     uint32_t f2_btn_mask[4];   /* +0x08..+0x17: Per-bank A/B/C/D 16-bit button masks  */
     uint32_t sync_count;       /* +0x18: Diagnostic counter of NVRAM syncs            */
     uint32_t heal_count;       /* +0x1C: Diagnostic counter of self-healed bits       */
@@ -264,6 +266,35 @@ static inline volatile Z8FpF2State *z8_fp_f2_state(void) {
 #else
 static inline volatile Z8FpF2State *z8_fp_f2_state(void) {
     return (volatile Z8FpF2State *)(uintptr_t)Z8_NF_FP_F2_STATE_VA;
+}
+#endif
+
+/* ============================================================================
+ * Shared Z8UI LVGL Runtime Control Block (0xA11724500..0xA117245FF, 256 B)
+ * Offset +0x00 MUST remain active_ctx (matches -DZ8UI_DRAM_CTX_SLOT_VA=0xA11724500).
+ * ============================================================================ */
+#define Z8_Z8UI_STATE_MAGIC        UINT32_C(0x3155385A)  /* 'Z8U1' */
+
+typedef struct {
+    uintptr_t active_ctx;       /* +0x00: active z8ui_context_t * for Z8UI_DRAM_CTX_SLOT_VA */
+    uintptr_t shared_host;      /* +0x08: single heap z8ui_overlay_host_t * (0=none, 1=init) */
+    uintptr_t shared_font_glue; /* +0x10: single heap 3-tier z8_font glue (0=none, 1=init)   */
+    uint32_t  magic;            /* +0x18: 'Z8U1'                                             */
+    uint32_t  font_lang;        /* +0x1C: last configured font language                      */
+    uint32_t  reserved[56];     /* +0x20..+0xFF                                              */
+} Z8UiSharedState;
+_Static_assert(sizeof(Z8UiSharedState) == 256u, "Z8UiSharedState must be 256 B");
+_Static_assert(offsetof(Z8UiSharedState, active_ctx) == 0u, "active_ctx must be at +0x00");
+_Static_assert(Z8_NF_Z8UI_STATE_VA + sizeof(Z8UiSharedState) <= UINT64_C(0xA11724800), "Z8UI state overlaps ZFV1");
+
+#ifdef V71R7_HOST_TEST
+extern Z8UiSharedState z8_z8ui_host_state;
+static inline volatile Z8UiSharedState *z8_z8ui_shared_state(void) {
+    return &z8_z8ui_host_state;
+}
+#else
+static inline volatile Z8UiSharedState *z8_z8ui_shared_state(void) {
+    return (volatile Z8UiSharedState *)(uintptr_t)Z8_NF_Z8UI_STATE_VA;
 }
 #endif
 
