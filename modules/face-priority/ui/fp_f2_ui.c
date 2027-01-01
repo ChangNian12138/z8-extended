@@ -85,17 +85,9 @@ static const FpF2Label4 k_fp_f2_help FP_F2_RODATA = LABEL4(
 );
 
 #ifdef Z8_BIRD_AF
-static const FpF2Label4 k_fp_f2_bird_texts[2u * (Z8_BIRD_KEYS - 1u)] FP_F2_RODATA = {
-    LABEL4("Bird AF on/off", "鸟类对焦开关", "鳥類對焦開關", "鳥 AF オン/オフ"),
-    LABEL4("Switches Bird AF on or off.", "按一下开启或关闭鸟类对焦。", "按一下開啟或關閉鳥類對焦。", "鳥 AF のオン/オフを切り替えます。"),
-    LABEL4("Bird in flight / perched", "飞版/静版切换", "飛版/靜版切換", "飛行/静止を切り替え"),
-    LABEL4("Each press: always flight, never flight, by shutter speed.", "每按一次切换：始终飞版、始终静版、按快门速度。", "每按一次切換：始終飛版、始終靜版、按快門速度。", "押すたびに切替え：常に飛行、常に静止、シャッタースピードで選ぶ。"),
-    LABEL4("Birds in Dynamic S/M/L", "多点SML识别开关", "多點SML識別開關", "ダイナミック S/M/L で鳥認識"),
-    LABEL4("Bird detection in Dynamic-area AF on or off.", "开启或关闭动态区域 AF（S、M、L）的鸟类识别。", "開啟或關閉動態區域 AF（S、M、L）的鳥類識別。", "ダイナミックエリア AF での鳥認識をオン/オフします。"),
-    LABEL4("FTZ focus limiter", "FTZ限位器开关", "FTZ限位器開關", "FTZ フォーカスリミッター"),
-    LABEL4("The focus limiter for lenses on the FTZ on or off.", "开启或关闭 FTZ 镜头的对焦限制器。", "開啟或關閉 FTZ 鏡頭的對焦限制器。", "FTZ のレンズのフォーカスリミッターをオン/オフします。"),
+static const uint16_t k_fp_f2_bird_icons[Z8_BIRD_KEYS - 1u] FP_F2_RODATA = {
+    0x1682u, 0x1681u, 0x125Fu, 0x0DF1u, 0x0D59u, 0x146Du, 0x0D4Fu, 0x0D6Cu, 0x14FEu, 0x1203u,
 };
-static const uint16_t k_fp_f2_bird_icons[Z8_BIRD_KEYS - 1u] FP_F2_RODATA = { 0x1682u, 0x1681u, 0x125Fu, 0x0DF1u };
 #endif
 
 static FP_F2_TEXT const uint16_t *fp_f2_pick4(const FpF2Label4 *l, uint32_t lang) {
@@ -112,7 +104,7 @@ FP_F2_TEXT int fp_f2_lookup_text(uint32_t lang, uint32_t id,
     if (id == Z8_FP_F2_TITLE_TEXT_ID)      lbl = &k_fp_f2_title;
     else if (id == Z8_FP_F2_HELP_TEXT_ID)  lbl = &k_fp_f2_help;
 #ifdef Z8_BIRD_AF
-    else if (id - Z8_FP_F2_BIRD_TEXT < 2u * (Z8_BIRD_KEYS - 1u)) lbl = &k_fp_f2_bird_texts[id - Z8_FP_F2_BIRD_TEXT];
+    else if (id - Z8_FP_F2_BIRD_TEXT < 2u * (Z8_BIRD_KEYS - 1u)) lbl = (const FpF2Label4 *)z8_bird_key_text(id - Z8_FP_F2_BIRD_TEXT);
 #endif
     else return 0;
     const uint16_t *s = fp_f2_pick4(lbl, lang);
