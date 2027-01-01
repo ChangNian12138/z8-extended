@@ -91,7 +91,7 @@ All 21 features can be selected independently at build time. Use `--profile core
 
 Open [Setup Menu → Z8 Extensions](docs/features-and-usage.md#3-z8-extensions). Press `J` (OK), press right or tap a switch to toggle it in place. An arrow opens a submenu or a list of choices. Browse with up/down, then press `J`, press right or tap to confirm. Press left or tap the return arrow to cancel a pending choice and go back one level.
 
-With `Birds` selected in photo mode and `Bird AF boost` enabled, AF Strategy shows only that switch. Turn it off or choose another subject to see Subject tracking and HD detection.
+With `Birds` selected in photo mode and `Bird AF boost` enabled, AF Strategy shows that switch and `Bird AF settings >` (11 rows, including Single-point AF, Dynamic-area AF, 3D-tracking, FTZ limiter and 120/s screen and AF switches, assignable with `C120 on/off` in `f2`). Turn it off or choose another subject to see Subject tracking and HD detection.
 
 ## Visual Overview
 

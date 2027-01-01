@@ -12,7 +12,8 @@ REGISTER = re.compile(r'\b(?:[bhsdqv]\d+|fpcr|fpsr)\b')
 INSTRUCTION = re.compile(r'^\s*[0-9a-f]+:\s+([a-z][a-z0-9.]*)\s*(.*)$')
 UNITS = (
     'all.c', 'task.c', 'lens.c', 'focus.c', 'motion.c', 'picture.c', 'cells.c',
-    'hooks.c', 'packet.c', 'record.c', 'engine.c', 'soft.c', 'lens_kind.S', 'options.c', 'menu.c', 'areas.S',
+    'hooks.c', 'packet.c', 'record.c', 'engine.c', 'soft.c', 'lens_kind.S', 'options.c', 'menu.c',
+    'screen.c', 'rates.c', 'modes.c', 'sign.c', 'areas.S',
 )
 
 

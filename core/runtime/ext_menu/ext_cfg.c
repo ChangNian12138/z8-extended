@@ -713,8 +713,8 @@ int ext_cfg_early_af(char drive) {
             _Alignas(64) ExtAfOptCfg af;
             uint32_t got;
             make_fen_path(path, drive, i ? "AFOPT1.CFG" : "AFOPT0.CFG");
-            if (cfg_store_get(store, path, &af, sizeof af, &got) && got == sizeof af &&
-                ext_af_cfg_valid(&af) && (!found || af.seq > seq)) {
+            if (cfg_store_get(store, path, &af, sizeof af, &got) && ext_af_cfg_read(&af, got) &&
+                (!found || af.seq > seq)) {
                 found = 1;
                 enabled = af.master_on == 1;
                 seq = af.seq;
@@ -1985,8 +1985,8 @@ static void load_all_configs(ExtCfgCtx *ctx, char drv, int card_store) {
             ExtAfOptCfg tmp;
             uint32_t got = 0u;
             make_fen_path(p, drv, s ? "AFOPT1.CFG" : "AFOPT0.CFG");
-            if (read_small_file(p, &tmp, sizeof(tmp), &got) && got == sizeof(tmp) &&
-                ext_af_cfg_valid(&tmp) && (!found || tmp.seq > best_seq)) {
+            if (read_small_file(p, &tmp, sizeof(tmp), &got) && ext_af_cfg_read(&tmp, got) &&
+                (!found || tmp.seq > best_seq)) {
                 best = tmp; best_seq = tmp.seq; best_slot = s; found = 1;
             }
         }

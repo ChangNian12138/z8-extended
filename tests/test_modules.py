@@ -163,12 +163,13 @@ class ModuleRegistryTests(unittest.TestCase):
     def test_bird_hooks_survive_later_overlays(self):
         names = {'z8_bird_hits', 'z8_bird_window', 'z8_bird_lens',
                  'z8_bird_lens_kind', 'z8_bird_lens_place', 'z8_bird_cells_wanted'}
+        from core.pipeline.builder import BIRD_AF_SINGLE
         from core.pipeline.resources import load_resources
         declared = {h['handler'] for h in load_resources()['hooks'] if h['owner'] == 'module:bird-af'}
         self.assertLessEqual(names, declared)
         sites = [(int(h['va'], 16), h['handler']) for h in load_resources()['hooks']
                  if h['owner'] == 'module:bird-af']
-        self.assertCountEqual([(va, name) for va, _, name, _ in BIRD_AF_HOOKS], sites)
+        self.assertCountEqual([(va, name) for va, _, name, _ in (*BIRD_AF_HOOKS, *BIRD_AF_SINGLE)], sites)
         hooks = tuple((BASE + 4 * i, *entry[1:]) for i, entry in enumerate(BIRD_AF_HOOKS))
         linked = bytes(range(4 * (len(hooks) + 1)))
         final = bytearray(linked)
