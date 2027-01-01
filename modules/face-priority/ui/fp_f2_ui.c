@@ -85,6 +85,9 @@ static const FpF2Label4 k_fp_f2_help FP_F2_RODATA = LABEL4(
 );
 
 #ifdef Z8_BIRD_AF
+#include "z8_features.h"
+_Static_assert(sizeof(Z8Text) == sizeof(FpF2Label4) && offsetof(Z8Text, en) == offsetof(FpF2Label4, en) && offsetof(Z8Text, sc) == offsetof(FpF2Label4, sc)
+    && offsetof(Z8Text, tc) == offsetof(FpF2Label4, tc) && offsetof(Z8Text, ja) == offsetof(FpF2Label4, ja), "the texts of Bird AF are read as labels");
 static const uint16_t k_fp_f2_bird_icons[Z8_BIRD_KEYS - 1u] FP_F2_RODATA = {
     0x1682u, 0x1681u, 0x125Fu, 0x0DF1u, 0x0D59u, 0x146Du, 0x0D4Fu, 0x0D6Cu, 0x14FEu, 0x1203u,
 };
@@ -401,7 +404,7 @@ static FP_F2_TEXT uint32_t fp_f2_bird_key(uint32_t button) {
     if (button >= Z8_BIRD_BUTTONS || z8_nf_is_safe_bypass()) return Z8_BIRD_KEY_NONE;
     ext_cfg_bird_get(&o);
     uint32_t key = z8_bird_key(&o, fp_f2_bird_bank(), button);
-    return key < Z8_BIRD_KEYS && !fp_f2_rom_get_setting(z8_fp_f2_key_info(button)->setting_id) ? key : Z8_BIRD_KEY_NONE;
+    return fp_f2_rom_get_setting(z8_fp_f2_key_info(button)->setting_id) ? Z8_BIRD_KEY_NONE : key;
 }
 
 static FP_F2_TEXT void fp_f2_bird_bind(uint32_t button, uint32_t key) {
@@ -428,7 +431,7 @@ static FP_F2_TEXT void fp_f2_bird_rows(void *page, uint32_t btn_row) {
     uint32_t button = fp_f2_bird_button(btn_row), key = fp_f2_bird_key(button);
     int show = button < Z8_BIRD_BUTTONS && !z8_nf_is_safe_bypass();
     for (uint32_t i = 0u; i < Z8_BIRD_KEYS - 1u; ++i) {
-        fp_f2_show_row(page, Z8_FP_F2_BIRD_ROW + i, Z8_FP_F2_BIRD_ITEM + i, show);
+        fp_f2_show_row(page, Z8_FP_F2_BIRD_ROW + i, Z8_FP_F2_BIRD_ITEM + i, show && z8_bird_key_there(i + 1u));
         fp_f2_mark_row(page, Z8_FP_F2_BIRD_ITEM + i, key == i + 1u);
     }
 }

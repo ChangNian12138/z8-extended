@@ -24,13 +24,8 @@ uint32_t z8_bird_rate(uint32_t rate, uintptr_t rule)
 
 int z8_bird_ftz_rate(void) { return bird_runs(bird_mem()) && bird_switch(Z8_BIRD_FTZ_RATE_OFF); }
 
-static uint32_t now_us(void)
-{
-    uint64_t c;
-
-    __asm__ volatile("mrs %0, cntpct_el0" : "=r"(c));
-    return (uint32_t)(c / 24u);
-}
+static uint32_t now_us(void) { return (uint32_t)(bird_ticks() / (bird_hz() / 1000000u)); }
+static int takes_every(void) { return z8_bird_af_on() && bird_switch(Z8_BIRD_BURST_OFF); }
 
 void z8_bird_next_buffer(void)
 {
@@ -64,7 +59,7 @@ uint32_t z8_bird_cells_read(uint32_t count, const uint64_t *part)
     volatile struct bird_waiting *w = &bird_anchor()->waiting;
     uint32_t busy;
 
-    if (!z8_bird_af_on() || !bird_switch(Z8_BIRD_BURST_OFF))
+    if (!takes_every())
         return (uint32_t)STOCK(CELLS_ARE_READ, 0);
     count &= 0xFFFFu;
     (void)STOCK(TAKE_LOCK, READING_LOCK);
@@ -93,6 +88,10 @@ static void begin_waiting(void)
     int32_t age, turned;
     int own;
 
+    if (!takes_every()) {
+        w->count = w->given = 0;
+        return;
+    }
     (void)STOCK(TAKE_LOCK, READING_LOCK);
     count = w->count;
     age = (int32_t)(now_us() - w->since);
@@ -100,7 +99,7 @@ static void begin_waiting(void)
     own = turned > -period / 2;
     for (uint32_t i = 0; i < count; i++)
         part[i] = w->part[i];
-    if (word(READING_NOW) || !z8_bird_af_on() || age >= lasts || turned >= period / 2 || (own && age - turned >= lasts) || !count || !needs_no_subject(part[0]))
+    if (word(READING_NOW) || age >= lasts || turned >= period / 2 || (own && age - turned >= lasts) || !count || !needs_no_subject(part[0]))
         count = 0;
     w->count = 0;
     w->given = count && own && w->rows ? w->buffer | GIVEN : 0;

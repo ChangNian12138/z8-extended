@@ -845,7 +845,7 @@ Calls of the stock firmware go through the module, each at the one place where i
 - `z8_bird_resting_rate` (`0x40F2987C`): At rest the camera shows 30 pictures a second on the monitor and 60 in the finder. While the module leads it is 60 on both: the finder network sees a bird twice as often before the first half-press.
 - `z8_bird_ftz_rate`, `z8_bird_lens_orders` (`0x40DEDC54`): For a lens on the FTZ the camera drops an order that comes within 14 ms of one of the same type, so of 120 a second half get through. While the module runs and the switch is on, such a lens takes a changed goal at once, as a Z lens does.
 - `z8_bird_cells_read` (`0x40DABAA0`): The cells of a picture have come. While those of the last one are at work the camera drops them; here their places are written down.
-- `begin_waiting`, `z8_bird_next_frame` (`0x40E2B3E8`): What was written down goes in as soon as the way is free, before the camera waits for the next picture, unless a newer picture is about to begin or a record still needs the subject of the camera (`needs_no_subject`).
+- `begin_waiting`, `z8_bird_next_frame` (`0x40E2B3E8`): What was written down goes in as soon as the way is free, before the camera waits for the next picture, unless a newer picture is about to begin or a record still needs the subject of the camera (`needs_no_subject`). With the switch off nothing is kept, and no lock is taken.
 - `z8_bird_next_row`, `z8_bird_next_buffer`, `z8_bird_buffer` (`0x40DAEF7C`, `0x40DAEF80`, `0x40E18B8C`): Which of its two buffers the camera has the cells of a picture in. A picture that is handed on late is read from its own.
 
 Above `cv_mode` `0x212`, in video and in C15, C30, C60 and C120, the camera has its second accelerator off, for it looks for no animals and vehicles there. `c2v_want_keep_on` in `z8_faceprio_hook.c` keeps it on in those photo modes while birds are wanted (`birds`), under the same guards as in video, and has the camera decide again when the wish changes.
@@ -882,7 +882,7 @@ Above `cv_mode` `0x212`, in video and in C15, C30, C60 and C120, the camera has 
 - `reads_keys`: The function of each button in the bank in use. A button that has a stock function by now has none of ours.
 - `takes`: A button with a function of ours is taken out of the reading for as long as it is pressed, so the camera does nothing with it. The function counts once, when it goes down on the shooting screen (`shooting`). `body`, `lens`: the buttons that are pressed (`down`), and that were taken (`taken`), a bit for each; the camera reads the two groups apart.
 - `pressed`: What a button does: turns the switch (`switches`), asks for C120, or takes `Flight from` from the chosen time to always, never and back. The chosen time stays in the low six bits.
-- `z8_bird_menu_title`, `_value`, `_help`, `_switch`, `_press`: The page: name, value and help of a row, whether it is a switch and how it stands, and what `OK` does to it. `z8_bird_key_text`: title and help of each function in `f2`. The rows of the functions in `f2` (`.bird_f2`) lie in the feature zone too: the bank of that page has no room for them.
+- `z8_bird_menu_title`, `_value`, `_help`, `_switch`, `_press`: The page: name, value and help of a row, whether it is a switch and how it stands, and what `OK` does to it. `z8_bird_key_text`: title and help of each function in `f2`. `z8_bird_key_there`: whether this build has a function; one that it lacks is not listed, and a button that the card gives it does nothing. The rows of the functions in `f2` (`.bird_f2`) lie in the feature zone too: the bank of that page has no room for them.
 
 ## The button C120
 
@@ -893,11 +893,13 @@ Above `cv_mode` `0x212`, in video and in C15, C30, C60 and C120, the camera has 
 | `ASKS_FOR` | `1000` | Ms that a press waits while the camera itself lets no button act or has its C modes greyed out. After that nobody expects its effect any more. |
 | `MODE_LANDS` | `1000` | Ms in which the capture takes over a new release mode at the most; it takes a few. |
 | `C_MODES_CLOSED`, `PIXEL_SHIFT` | `0x070006A5`, `0x06006200` | Settings that grey out the C modes. |
+| `LINE_RESTS` | `100` | Ms in which an edge that is on its way through the stock line has to be done. It only posts messages and takes far less; if it is not done by then the mode stays, and the shutter button is never held for longer. |
 | `BIRD_EDGES` | `128` | Edges of the shutter button that can wait. A finger makes some 40 in a second. |
 
 - `bird_obey_c120`: At a press goes to C120, or from there back to the mode before it, CH when none is known. The mode before is kept on the card (`mode`).
-- `capture_rests`: The high-speed capture of the camera reads the release mode anew at each of its steps: C15 and C30 go one way through its states, C60 and C120 another. A mode that changes on the way leaves a step that never ends, and the capture stands still for good. So the mode changes only while the shutter button is not pressed through, neither a half-press nor AF-ON captures ahead, and the capture rests.
-- `change_mode`, `line_waits`, `line_goes_on`: The settings change at once, the mode that the capture reads follows a moment later. A press in between would begin in the old mode and end in the new one. So the edges of the shutter button stay in `edge`, in their order, from before the last look at `capture_rests` until the capture has the new mode, and then go on as if they came then; one that the camera already has is left out.
+- `capture_rests`: The high-speed capture of the camera reads the release mode anew at each of its steps: C15 and C30 go one way through its states, C60 and C120 another. A mode that changes on the way leaves a step that never ends, and the capture stands still for good. So the mode changes only while the shutter button is not pressed through, neither a half-press nor AF-ON captures ahead, and the capture rests. In CL and CH with pre-release on, a half-press alone is enough to wait for: `burst-precapture` begins its burst with it.
+- `is_c120`: The setting `HIGH_SPEED` may have any value beside C120 and does not count.
+- `change_mode`, `line_waits`, `line_goes_on`: The settings change at once, the mode that the capture reads follows a moment later. A press in between would begin in the old mode and end in the new one. So the edges of the shutter button stay in `edge`, in their order, from before the last look at `capture_rests` until the capture has the new mode, and then go on as if they came then; one that the camera already has is left out. An edge whose place is taken and that is not written yet is passed on at the next turn of the worker, which never waits for it.
 - `z8_bird_line` (`0x40FD9350`): Every edge comes through here, from the camera or from `burst-precapture`.
 - `z8_bird_captures_ahead` (`0x40FDA268`, `0x40FDB59C`, `0x40FDBDC0`): For as long, a half-press or AF-ON focuses without a capture ahead.
 - `asks_for_c120`: A press while one still waits takes it back.
@@ -909,7 +911,7 @@ Above `cv_mode` `0x212`, in video and in C15, C30, C60 and C120, the camera has 
 A button has turned Bird AF: the camera shows a bird and `ON` or `OFF` for `SIGN_MS`, on the monitor and in the finder, at the place under the sign of the image area.
 
 - `bird_obey_sign`: Says what is to be shown, and has the camera draw its signs anew when that changes.
-- `z8_bird_signs` (`0x40413064`): The camera has drawn its signs. Ours uses widgets that are free there: the two icons `BIRD_SHAPE` and `BIRD_EDGE` from its font, and the words of a sign that is not shown. `under_fx`: the signs that may stand at the same place; while one of them is shown ours goes `AWAY` px beside it.
+- `z8_bird_signs` (`0x40413064`): The camera has drawn its signs. Ours uses widgets that are free there: the two icons `BIRD_SHAPE` and `BIRD_EDGE` from its font, and the words of a sign that is not shown. `under_fx`: the signs that may stand at the same place; while one of them is shown ours goes `AWAY` px beside it. That is looked up at every drawing, since the finder has other signs there than the monitor.
 
 ## Records between tasks
 

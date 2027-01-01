@@ -40,12 +40,24 @@ static inline int z8_bird_switch(const struct z8_bird_options *o, uint32_t which
     return !(o->switches & which) != !!(Z8_BIRD_OFF_AT_FIRST & which);
 }
 
+/* A card of newer firmware may name a function that this one does not know. Single-point AF belongs to SPAF where that is built in. */
+static inline int z8_bird_key_there(uint32_t key)
+{
+#ifdef Z8_SPAF
+    if (key == Z8_BIRD_KEY_SINGLE)
+        return 0;
+#endif
+    return key < Z8_BIRD_KEYS;
+}
+
 static inline uint32_t z8_bird_key(const struct z8_bird_options *o, uint32_t bank, uint32_t button)
 {
     const uint8_t *k = o->keys[bank % Z8_BIRD_BANKS];
     const uint32_t at = 3u * button, i = at / 8u, more = o->more[bank % Z8_BIRD_BANKS][button / 2u] >> 4u * (button & 1u) & 15u;
 
-    return more ? Z8_BIRD_KEY_LIMITER + more : ((uint32_t)k[i] | (i < 6u ? (uint32_t)k[i + 1u] << 8 : 0u)) >> at % 8u & 7u;
+    const uint32_t key = more ? Z8_BIRD_KEY_LIMITER + more : ((uint32_t)k[i] | (i < 6u ? (uint32_t)k[i + 1u] << 8 : 0u)) >> at % 8u & 7u;
+
+    return z8_bird_key_there(key) ? key : Z8_BIRD_KEY_NONE;
 }
 
 static inline void z8_bird_key_set(struct z8_bird_options *o, uint32_t bank, uint32_t button, uint32_t key)

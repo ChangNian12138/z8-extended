@@ -1642,7 +1642,8 @@ SECTIONS {
         fp_src / 'integration/z8_xm6_c2_probe.c',
         *([] if plan.get('bird_af_enabled') else [REPO_ROOT / 'modules/bird-af/stub/bird_af_stub.c']),
     ]
-    bird_ui = ['-DZ8_BIRD_AF'] if plan.get('bird_af_enabled') else []       # rows of modules/bird-af in the menu and in the list of f2
+    bird_spaf = ['-DZ8_SPAF'] if bird_af_has_spaf(plan, bird_spaf_gates) else []
+    bird_ui = ['-DZ8_BIRD_AF', *bird_spaf] if plan.get('bird_af_enabled') else []       # rows of modules/bird-af in the menu and in the list of f2
     for src_p in ext_c_srcs:
         o = obj / f'v71nf_ext_{src_p.name}.o'
         ext_objs.append(o)
@@ -1795,7 +1796,6 @@ SECTIONS {
     # Birds: all units keep -mstrict-align (EL1 uncached DRAM safety), and only the scalar ones run in hooks of any task.
     # No frame records (-fomit-frame-pointer): nothing in the firmware walks them.
     bird_objs: list[Path] = []
-    bird_spaf = ['-DZ8_SPAF'] if bird_af_has_spaf(plan, bird_spaf_gates) else []
     bird_common = [f for f in aio_common if f != '-std=c11'] + ['-std=gnu17', *bird_spaf]
     for name in BIRD_AF_UNITS if plan.get('bird_af_enabled') else ():
         o = obj / f'v71nf_bird_{Path(name).name}.o'
