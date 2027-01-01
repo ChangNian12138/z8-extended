@@ -7276,6 +7276,7 @@ int main(void)
                                    g_host_dram+2*n, g_host_dram+3*n, sy+2*n, sy+3*n,
                                    w, h, w, NULL) == Z8_XM6_STILL_OK);
         assert(benv.sync_submit_calls == 1);
+        mock_env_destroy(&benv);
         filmsim_host_free(rt);
     }
     puts("PASS standalone RGBLUT dispatch with FilmSim disabled");
