@@ -398,14 +398,14 @@ class SharedSiteTests(unittest.TestCase):
 class SelectionTests(unittest.TestCase):
     """Every choice of the modules with a manifest is a build without a clash."""
 
-    CHOICE = ('hs-rate', 'burst-precapture', 'video-dual-card', 'dx-fx', 'lut-dial', 'gyroflow')
+    CHOICE = ('hs-rate', 'burst-precapture', 'c-burst', 'video-dual-card', 'dx-fx', 'lut-dial', 'gyroflow')
 
     def test_all_selections(self):
         for nfp in (False, True):
             for chosen in itertools.chain.from_iterable(itertools.combinations(self.CHOICE, n) for n in range(len(self.CHOICE) + 1)):
                 with self.subTest(nfp=nfp, chosen=chosen):
                     plan = build_plan(with_nfp=nfp, enable=list(chosen), disable=[m for m in self.CHOICE if m not in chosen])
-                    modules = [m for m in chosen if m != 'hs-rate' or nfp]       # needs the pre-capture of NFP
+                    modules = [m for m in chosen if m not in ('hs-rate', 'c-burst') or nfp]       # need the pre-capture and the C-mode RAW of NFP
                     self.assertEqual(plan['zone_modules'], modules)
                     areas = areas_for_plan(plan)
                     self.assertEqual(audit_areas(areas), [])
@@ -416,10 +416,10 @@ class SelectionTests(unittest.TestCase):
                             self.assertIn((int(h['va'], 16), h['handler'], f'module:{m}'), {(a.lo, a.symbol, a.owner) for a in areas if a.symbol})
                     self.assertEqual(bool(zone.next_symbols(modules, MANIFESTS)), bool({'burst-precapture', 'lut-dial'} & set(modules)))
                     self.assertEqual(('hs-rate' in modules), 'z8_hs_rate_frame_engaged' not in zone.absent_source(modules, MANIFESTS))
-                    self.assertEqual(features.generate_c(modules, MANIFESTS, ICONS).count('*/ {'), len(set(modules) - {'burst-precapture'}))
+                    self.assertEqual(features.generate_c(modules, MANIFESTS, ICONS).count('*/ {'), len(set(modules) - {'burst-precapture', 'c-burst'}))
 
     def test_every_hook_is_written_and_guarded(self):
-        plan = build_plan(with_nfp=True, enable=['burst-precapture', 'dx-fx-sim', 'gyroflow', 'card-wav'])
+        plan = build_plan(with_nfp=True, enable=['burst-precapture', 'c-burst', 'dx-fx-sim', 'gyroflow', 'card-wav'])
         self.assertEqual(set(plan['zone_modules']), set(MANIFESTS))
         # Shared (before) sites install only the head handler in ROM; the rest chain via <handler>_next.
         shared = zone.shared_hooks(plan['zone_modules'], MANIFESTS)

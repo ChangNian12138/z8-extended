@@ -624,6 +624,48 @@ The idea of one half-press pre-capture for every speed of `CL` and `CH`, switche
 
 ---
 
+## C-Mode Bursts When the Buffer Is Full (`--enable c-burst`)
+
+Optional and off by default. Needs a build with `--with-nfp`, which gives the C modes RAW. There is no menu row: a build with the module always behaves like this, except in Safe Bypass and without a card, where the camera is stock.
+
+**What changes in `C15`, `C30`, `C60` and `C120`**
+
+| | Stock | With the module |
+| :--- | :--- | :--- |
+| The buffer is full, RAW or RAW + JPEG | The burst stops | It goes on: a photo is taken whenever there is room for one |
+| Shutter sound | One even sound until the burst ends | The same until the buffer is full. From then on single sounds, at most about 13 per second |
+| Remaining-shots number `r` | Rounded up to tens: 40, 30, 20, 10, 0 | Exact |
+| `r` in a half-press with pre-capture | Always the size of the buffer minus the pre-captured photos | The same, but the real room if photos of the last burst still fill the buffer |
+
+A burst still ends as in stock when the card is full (also if the buffer is full at the same time), at the limit of 1, 2 or 3 seconds after the full press, and with JPEG only when the buffer is full. Stock counts that limit in photos, so a burst that had to wait for the buffer takes longer to reach it. The remaining-shots number is exact with JPEG only as well.
+
+**Speed when the buffer is full.** It is that of the stock write path, which decodes every RAW photo for its preview. The numbers of `C30` and of `C60` in HE★ were measured on a camera by the authors of NFP and Born2Ski. All others are calculated and also depend on the card.
+
+| | HE★ | HE |
+| :--- | :--- | :--- |
+| `C15`, `C30` | about 8.6 per second | about 14 per second |
+| `C60` | about 20 per second | about 30 per second |
+| `C120` | up to about 34 per second | up to about 57 per second |
+
+The photos are not evenly spaced then: at `C30` the gaps are whole frames of 33 ms. In `C60` and `C120` the sounds only tell that the buffer is full, there are more photos than sounds.
+
+**How it works**
+
+| Step | Address | What happens |
+| :--- | :--- | :--- |
+| Stop test | `0x40F80608`, `0x40F80668`, `0x40F8067C` | For every frame, stock stops when the free photos are not more than the photos that have not been submitted yet, or when flag `0x55` or `0x56` is set. With a full buffer the test now sees one free photo more, and no flag, unless the card is full |
+| Choice of the frame | `0x40F80A2C` | A frame for which there is no room is skipped like the frames between two photos |
+| Sound | `0x40F80A2C` | Stock starts one endless sound per burst. The first skipped frame stops it through the stock function. After that each photo plays the sound that `CH` uses for one photo, if the last one ended at least 45 ms ago. It ends by itself, and the endless sound is not started again before the next burst |
+| Number | `0x40F99378` | The exact count, which stock keeps next to the rounded one. The stop test and the pre-capture do not read this number |
+
+Stock's free count and flag may be some frames late, so the choice of the frame also asks the buffer itself, and keeps the photos of about 33 ms free: 1 in `C15` and `C30`, 2 in `C60`, 4 in `C120`. `r` stays at about that number when the buffer is full.
+
+**Tests**: `tests/test_c_burst_host.c` (part of `tests/run_host_c_tests.sh`) checks the rules, `tests/test_c_burst.py` the sites, and `python3 -B tests/check_c_burst_arm64.py <build directory>` runs whole bursts through the stock and the new code of a finished build in Unicorn.
+
+Going on when the buffer is full is an idea of [Born2Ski/NikonFirmwarePatch](https://github.com/Born2Ski/NikonFirmwarePatch) photo-tools v18.3 (GPL-3.0), and the four sites in the frame handler come from there. New here are `C15` and `C120`, the limit after the full press that still ends a burst, the sound and the number.
+
+---
+
 ## 15. Flashing, Safe Bypass & Stock Rollback Checklist
 
 1. **Verify before copying**: Confirm `verify.py --check-package <output>/Z_8_0471.BIN` (or `compat/nfp/packager.py --verify <output>/Z_8_0471.BIN`) passes with exact `99,051,117` bytes, valid CRC-16, and valid SHA-1.

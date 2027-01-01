@@ -778,6 +778,11 @@ echo "Host ASan+UBSan: modules/burst-precapture windows, stamps and verdicts (te
   "$ROOT/tests/test_burst_precapture_host.c" -o "$TMPDIR_TESTS/test_burst_precapture_host"
 "$TMPDIR_TESTS/test_burst_precapture_host"
 
+echo "Host ASan+UBSan: modules/c-burst stop test, frames, sound and number (test_c_burst_host.c)"
+"$CC" "${ASAN_FLAGS[@]}" -I"$ROOT/modules/c-burst/src" \
+  "$ROOT/tests/test_c_burst_host.c" -o "$TMPDIR_TESTS/test_c_burst_host"
+"$TMPDIR_TESTS/test_c_burst_host"
+
 echo "Host ASan+UBSan: modules/video-dual-card policy, mirror engine and settings (test_video_dual_host.c)"
 "$CC" "${ASAN_FLAGS[@]}" -DV71R7_HOST_TEST=1 \
   -I"$ROOT/modules/video-dual-card" \

@@ -1,0 +1,14 @@
+{
+  "schema": "z8-extended.module/v1",
+  "id": "c-burst",
+  "units": ["src/cb_burst.c", "src/cb_hooks.S"],
+  "include": ["src"],
+  "exports": [],
+  "hooks": [
+    {"va": "0x40F80608", "stock": "1d5d0094", "kind": "BL", "handler": "cb_room", "why": "Stop test of a C burst: the free photos. Call of 0x40F97A7C"},
+    {"va": "0x40F80668", "stock": "00013fd6", "kind": "BL", "handler": "cb_flag_entry", "why": "Stop test of a C burst: blr x8 reads flag 0x55 or 0x56, no room"},
+    {"va": "0x40F8067C", "stock": "00013fd6", "kind": "BL", "handler": "cb_flag_entry", "why": "Stop test of a C burst: blr x8 reads flag 0x55 or 0x56, no room"},
+    {"va": "0x40F80A2C", "stock": "28110094", "kind": "BL", "handler": "cb_frame", "why": "C burst: is this frame a photo? Call of 0x40F84ECC"},
+    {"va": "0x40F99378", "stock": "0910941a", "kind": "BL", "handler": "cb_number_entry", "why": "Remaining shots of a C mode: csel w9, w0, w20, ne takes the number rounded to tens. The entry replays it"}
+  ]
+}
