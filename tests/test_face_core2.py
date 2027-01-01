@@ -18,6 +18,13 @@ class FaceCore2Tests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(text).hexdigest(), core2.TEXT_SHA)
         self.assertLess(core2.ENTRIES[1] - core2.ENTRIES[0], len(text))
 
+    def test_optional_pose_payload(self):
+        data = core2.POSE_TEXT.read_bytes()
+        self.assertEqual(len(data), core2.POSE_SIZE)
+        self.assertEqual(hashlib.sha256(data).hexdigest(), core2.POSE_SHA)
+        self.assertNotEqual(core2.TEXT_SHA, core2.POSE_SHA)
+        self.assertLessEqual(core2.CODE + len(data), core2.SIZE)
+
     def test_sources_present(self):
         src_dir = core2.TEXT.parent / 'src'
         for name in (
@@ -39,14 +46,22 @@ class FaceCore2Tests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('Z8_STOCK_BIN'), 'set Z8_STOCK_BIN to test stock ELF relocation')
     def test_stock_relocation(self):
         stock = Z8Package.from_stock_file(Path(os.environ['Z8_STOCK_BIN'])).main
+        for pose in (False, True):
+            with self.subTest(pose=pose):
+                self.check_relocation(stock, pose)
+
+    def check_relocation(self, stock, pose):
         main = bytearray(stock)
-        core2.apply(main)
-        self.assertEqual(core2.verify(main)['slots_35_36'], ['0x42124500', '0x42126000'])
+        core2.apply(main, pose=pose)
+        with self.assertRaises(ValueError):
+            core2.verify(main, pose=not pose)
+        self.assertEqual(core2.verify(main, pose=pose)['slots_35_36'], ['0x42124500', '0x42126000'])
         end = core2.OFFSET + core2.SIZE
         self.assertEqual(main[:core2.OFFSET], stock[:core2.OFFSET])
         self.assertEqual(main[end:], stock[end:])
-        for offset in (core2.SLOTS, core2.CODE, core2.PHOFF):
+        size = core2.POSE_SIZE if pose else core2.TEXT_SIZE
+        for offset in (core2.SLOTS, core2.CODE, core2.CODE + size - 1, core2.PHOFF):
             main[core2.OFFSET + offset] ^= 1
             with self.assertRaises(ValueError):
-                core2.verify(main)
+                core2.verify(main, pose=pose)
             main[core2.OFFSET + offset] ^= 1

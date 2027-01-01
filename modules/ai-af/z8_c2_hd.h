@@ -83,7 +83,7 @@ typedef struct z8_bhaf_state {
     uint32_t last_l0_h;        /* +0x104: live Layer 0 height (682 LCD / 852 EVF)    */
     uint32_t reserved5[2];
     uint32_t menu_sync;        /* +0x110: 1<<16 | menu mode<<8 | menu epoch applied  */
-    uint32_t reserved6[3];
+    uint32_t reserved6[3];     /* +0x114: [0]=lv_rearm_cnt, [1]=lv_rearm_pend, [2]=last_crop_tap_seq */
 
     uint32_t reserved_tail[24]; /* +0x120..+0x17F: Z8_BHAF_RT_*                      */
     uint32_t reserved7[32];
@@ -122,6 +122,23 @@ typedef struct z8_bhaf_bench_ring {
 _Static_assert(sizeof(z8_bhaf_bench_ring_t) == 4128u, "z8_bhaf_bench_ring_t must be 4128 B");
 _Static_assert((Z8_BHAF_RING_VA + sizeof(z8_bhaf_bench_ring_t)) <= UINT64_C(0x0A11724400),
                "BHR1 must fit strictly before reserved tail @ 0x0A11724400");
+
+/* Dedicated synchronous People Core 2 Slot 36 IPC block (576 B @ 0x0A11723800).
+ * Keeps People FC2Z / Pose18 Slot 36 req/resp/seq strictly disjoint from stock async
+ * pb_m1_on_submit (busy_ping_bypass) in Z8M1U384ArmState @ 0x0A1171E400. */
+#define Z8_BHAF_C2_IPC_VA           UINT64_C(0x0A11723800)
+
+typedef struct z8_bhaf_c2_ipc {
+    Z8M1U384ModeBReq  req;          /* +0x000..+0x03F ( 64 B) */
+    Z8M1U384ModeBResp resp;         /* +0x040..+0x1FF (448 B) */
+    uint32_t          seq;          /* +0x200: monotonic People Slot 36 sequence */
+    uint32_t          dsp_va;       /* +0x204: cached m1_rom_arm2dsp(0x60, Z8_BHAF_C2_IPC_VA) */
+    uint32_t          reserved[14]; /* +0x208..+0x23F (pad to 576 B, 64B-aligned) */
+} z8_bhaf_c2_ipc_t;
+
+_Static_assert(sizeof(z8_bhaf_c2_ipc_t) == 576u, "z8_bhaf_c2_ipc_t must be 576 B");
+_Static_assert((Z8_BHAF_C2_IPC_VA + sizeof(z8_bhaf_c2_ipc_t)) <= UINT64_C(0x0A11724400),
+               "BHAF C2 IPC must fit strictly before reserved tail @ 0x0A11724400");
 
 /* Named indices inside z8_bhaf_state_t.reserved_tail[24] (+0x120..+0x17F) */
 #define Z8_BHAF_RT_CROP_LAST_US        0u
@@ -175,6 +192,17 @@ uint32_t z8_bhaf_deadline_sleep_ms(
 );
 
 /* Bare-metal runtime entrypoints (no-op unless armed) */
+#define Z8_BHAF_MAX_LV_REARM_RETRIES   8u
+
+int  z8_bhaf_should_rearm_on_lv_return(
+    volatile z8_bhaf_state_t *st,
+    uint32_t                  c2_mode,
+    int                       req_ovrd,
+    int                       lv_blocked,
+    uint32_t                  c2_hw_state,
+    uint32_t                  qdata_clobbered
+);
+int  z8_c2_hd_view_blocks_liveview(void);
 void z8_bhaf_poll_hil_arm(void);
 int  z8_bhaf_is_armed(void);
 /* The state block, set up on first use; 0 while the camera goes to standby. */
@@ -184,6 +212,9 @@ void z8_c2_hd_restore_slot29(volatile z8_bhaf_state_t *st);
 /* The same once after a disarm request. */
 void z8_c2_hd_finish_disarm(void);
 /* Puts the bundle of `model` in place and finds the work memory of the accelerator; below 0: st->last_err says why. */
+#ifdef Z8_WITH_POSE18
+int  z8_c2_hd_face_ready(void);
+#endif
 int  z8_c2_hd_open(volatile z8_bhaf_state_t *st, uint32_t model, uint32_t subj, uint64_t *arena_va);
 void z8_c2_hd_cache_bundle_meta(volatile z8_bhaf_state_t *st, const Z8M1U384ArmState *m1, int reset_ring);
 /* DSP address of a piece of memory that the accelerator sees in one run; 0: it does not. */
@@ -196,6 +227,19 @@ int  z8_bhaf_people_serial_active(void);
 int  z8_bhaf_people_deadline_active(void);
 int  z8_bhaf_people_force_zoom_active(void);
 void z8_bhaf_people_active_restore_slot29(void);
+#ifdef Z8_WITH_POSE18
+int  z8_bhaf_people_slot36_exec_pose_crop(
+    void           *user,
+    int32_t         cv_x0,
+    int32_t         cv_y0,
+    int32_t         cv_w,
+    int32_t         cv_h,
+    const int16_t **out_pose_i16,
+    uint32_t       *out_scale_q24,
+    uint32_t       *out_crop_us,
+    uint32_t       *out_c2_us
+);
+#endif
 int  z8_bhaf_people_slot36_exec_crop(
     int32_t         cv_x0,
     int32_t         cv_y0,
@@ -225,7 +269,8 @@ uint32_t z8_fc2z_b1_apply_with_state(
     int32_t        fw,
     int32_t        fh,
     uint32_t       ref_fid,
-    int            pan_now
+    int            pan_now,
+    uint32_t       side      /* eye to prefer when both are found: 1 left, 2 right, 0 left first */
 );
 
 uint32_t z8_fc2z_b1_apply(
@@ -234,7 +279,8 @@ uint32_t z8_fc2z_b1_apply(
     int32_t  fw,
     int32_t  fh,
     uint32_t ref_fid,
-    int      pan_now
+    int      pan_now,
+    uint32_t side
 );
 
 void z8_asy1_bump_b1_funnel(int non_shadow);

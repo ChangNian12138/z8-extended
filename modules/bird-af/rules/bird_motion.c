@@ -106,7 +106,9 @@ PIXELS static struct sums compare(const struct model *m, const unsigned char *in
     for (int y = 0; y < PATCH; y += 2, in += 2 * row, t += 48) {
         const int8x16_t of[3] = { vreinterpretq_s8_u8(u8x16(in)), vreinterpretq_s8_u8(u8x16(in + row)), two_ends(in + 16, row) };
 
+#if defined(__clang__)
 #pragma clang loop unroll(full)
+#endif
         for (int i = 0; i < 3; i++) {
             const int8x16_t u = s8x16(t + 16 * i), w = veorq_s8(of[i], middle);
 
@@ -221,7 +223,9 @@ PIXELS static void thin(const struct bird_plane *v, struct bird_origin from, int
             const uint8x16_t a = u8x16(of[i]), b = u8x16(of[i + 1]);
             uint16x8_t one = vdupq_n_u16(0), two = one;
 
+#if defined(__clang__)
 #pragma clang loop unroll(full)
+#endif
             for (int t = 0; t < TAPS; t++) {
                 one = vpadalq_u8(one, vqtbl4q_u8(vld1q_u8_x4(in[t] + at[i]), a));
                 two = vpadalq_u8(two, vqtbl4q_u8(vld1q_u8_x4(in[t] + at[i + 1]), b));
@@ -346,12 +350,16 @@ PIXELS static float like_middle(const struct middle *m, const unsigned char *in,
     int all, square;
     float d;
 
+#if defined(__clang__)
 #pragma clang loop unroll_count(2)
+#endif
     for (int y = 0; y < PATCH; y++, in += row) {
         const uint8x8x3_t of = vld1_u8_x3(bell + y * PATCH), at = vld1_u8_x3(in);
         const int16x8x3_t own = vld1q_s16_x3(m->v + y * PATCH);
 
+#if defined(__clang__)
 #pragma clang loop unroll(full)
+#endif
         for (int i = 0; i < 3; i++) {
             const uint16x8_t low = vmull_u8(of.val[i], at.val[i]), is = vmovl_u8(at.val[i]);
 
@@ -496,7 +504,9 @@ PIXELS static inline int32x4_t both_of(const int8x8_t *m, const signed char *in,
 {
     int32x4_t is[4] = { vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0) };
 
+#if defined(__clang__)
 #pragma clang loop unroll(full)
+#endif
     for (int y = 0; y < SMALL; y += 2, in += 2 * row) {
         const int8x16_t a = s8x16(in), b = s8x16(in + row);
 
@@ -784,7 +794,9 @@ PIXELS static float same(const struct profile *a, const struct profile *b, int n
     for (int x = 0; x < m; x += 16) {
         const int16x8x2_t p = vld1q_s16_x2(a->v + from + x), q = vld1q_s16_x2(b->v + to + x);
 
+#if defined(__clang__)
 #pragma clang loop unroll(full)
+#endif
         for (int i = 0; i < 2; i++)
             sum = vmlal_high_s16(vmlal_s16(sum, vget_low_s16(p.val[i]), vget_low_s16(q.val[i])), p.val[i], q.val[i]);
     }

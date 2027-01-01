@@ -476,6 +476,10 @@ static inline int v71r7_lut_is_module_loaded(void) {
 #ifdef V71R7_HOST_TEST
     return __atomic_load_n(V71R7_DRAM_PTR(uint32_t, V71R7_DRAM_HOST_MOD_VA),
                            __ATOMIC_ACQUIRE) == 0u;
+#elif defined(Z8_LUT_ENGINE) && defined(Z8_NO_LUT_3D)
+    /* The independent dial uses the engine without a LUT settings row. */
+    return !z8_nf_is_safe_bypass() &&
+           __atomic_load_n(&z8_nf_ctrl()->boot_phase, __ATOMIC_ACQUIRE) == Z8_NF_BOOT_ACTIVE;
 #else
     return z8_nf_mod_enabled(Z8_NF_MOD_LUT);
 #endif

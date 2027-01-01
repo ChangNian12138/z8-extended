@@ -29,12 +29,25 @@ extern "C" {
 
 #define Z8_M1U384_MAGIC                0x3355314Du /* 'M1U3' */
 #define Z8_BIRD_C2_MAGIC               0x55324342u /* 'BC2U' */
+#ifdef Z8_WITH_POSE18
+#define Z8_M1U384_POSE_EXT_MAGIC       0x58324342u /* 'BC2X' (+0x400 256B v7 pose ext) */
+#endif
 #define Z8_M1U384_VERSION              1u
 #define Z8_BIRD_C2_VER_HD5             5u          /* Parameterized HD 5-reg */
 #define Z8_BIRD_C2_VER_HD6_P3          6u          /* Parameterized HD 6-reg + P3 */
+#ifdef Z8_WITH_POSE18
+#define Z8_BIRD_C2_VER_POSE8           7u          /* 8-reg FACE_C2 Eye (0..4) + V4 Pose (5..7) */
+#define Z8_M1U384_HEADER_BYTES         1024u
+#define Z8_M1U384_POSE_EXT_BYTES       256u
+#define Z8_M1U384_NUM_REGS             5u
+#define Z8_M1U384_MAX_REGS             6u
+#define Z8_M1U384_POSE8_REGS           8u
+#define Z8_M1U384_POSE_CHANNELS        120u
+#else
 #define Z8_M1U384_HEADER_BYTES         1024u
 #define Z8_M1U384_NUM_REGS             5u
 #define Z8_M1U384_MAX_REGS             6u
+#endif
 #define Z8_M1U384_NEUPRO_MAGIC         0x5AA5A55Au
 #define Z8_M1U384_SLOT31_32_BUDGET     3735552u    /* 3.5625 MiB (+0xC70000..+0xFFFFFF) */
 #define Z8_M1U384_CDNN_HEAP_BYTES      3335872u    /* g_pPrivate + 0x18 (3.18 MiB)      */
@@ -52,6 +65,10 @@ extern "C" {
 #define Z8_M1_STEP_REG4                0x47u
 #define Z8_M1_STEP_POSTPROC            0x48u
 #define Z8_M1_STEP_REG5                0x49u
+#ifdef Z8_WITH_POSE18
+#define Z8_M1_STEP_REG6                0x4Au
+#define Z8_M1_STEP_REG7                0x4Bu
+#endif
 #define Z8_M1_STEP_DONE                0x05u
 
 /* Verified ELF#2 Postprocess & Private DRAM Constants (C3.11) */
@@ -215,6 +232,35 @@ _Static_assert(offsetof(Z8M1U384BundleHeader, off_buf_coarse) == 0x78u, "off_buf
 _Static_assert(offsetof(Z8M1U384BundleHeader, regs) == 0x80u, "regs offset must be 0x80");
 _Static_assert(offsetof(Z8M1U384BundleHeader, input_lut) == 0x200u, "input_lut offset must be 0x200");
 
+#ifdef Z8_WITH_POSE18
+/* 256-byte BC2U v7 Pose Extension Header @ bundle_base + 0x400 (input_lut at +0x200 untouched!) */
+typedef struct z8_m1_u384_pose_ext_header {
+    uint32_t         ext_magic;           /* +0x00: Z8_M1U384_POSE_EXT_MAGIC ('BC2X') */
+    uint32_t         ext_version;         /* +0x04: 1                                 */
+    uint32_t         ext_bytes;           /* +0x08: 256                               */
+    uint32_t         ext_crc32;           /* +0x0C: masked CRC32 over 256 B           */
+    uint16_t         pose_c;              /* +0x10: 120                               */
+    uint16_t         pose_w;              /* +0x12: 48                                */
+    uint16_t         pose_h;              /* +0x14: 32                                */
+    uint16_t         pose_flags;          /* +0x16: 1                                 */
+    float            pose_out_scale;      /* +0x18: 8585 / 2^24                       */
+    uint32_t         pose_out_scale_q24;  /* +0x1C: 8585                              */
+    uint32_t         off_pose_stem;       /* +0x20: 0                                 */
+    uint32_t         off_pose_down1;      /* +0x24: 196736                            */
+    uint32_t         off_pose_down2;      /* +0x28: 245952                            */
+    uint32_t         off_pose_sum24;      /* +0x2C: 258240                            */
+    uint32_t         off_pose_up1;        /* +0x30: 307392                            */
+    uint32_t         off_pose_sum48;      /* +0x34: 356544                            */
+    uint32_t         off_pose_out;        /* +0x38: 897024                            */
+    uint32_t         pose_peak_bytes;     /* +0x3C: 1377792                           */
+    Z8M1U384RegEntry regs_ext[2];         /* +0x40..+0xBF: Reg 6 & Reg 7              */
+    uint32_t         reserved[16];        /* +0xC0..+0xFF                             */
+} Z8M1U384PoseExtHeader;
+
+_Static_assert(sizeof(Z8M1U384PoseExtHeader) == 256u, "Z8M1U384PoseExtHeader must be 256 B");
+_Static_assert(offsetof(Z8M1U384PoseExtHeader, regs_ext) == 0x40u, "regs_ext offset must be 0x40");
+
+#endif
 /* Exact 12-byte ELF#2 OutBox layout (CAnimalDetectionPostprocess_Main / CVehicleDetectionPostprocess_Main) */
 typedef struct z8_elf2_out_box {
     uint16_t cx;
@@ -356,12 +402,21 @@ uint32_t z8_m1_u384_init_registries(
     const Z8M1U384RuntimeOps *ops
 );
 
-/* Run full 5- or 6-registry + 4- or 5-XM6-bridge inference */
+/* Run the original eye path, including for a combined BC2U v7 bundle. */
 uint32_t z8_m1_u384_run_inference(
     Z8M1U384Context          *ctx,
     const Z8M1U384RuntimeOps *ops,
     const uint8_t            *in_bgr_u8_chw
 );
+
+#ifdef Z8_WITH_POSE18
+/* Run V4 Pose path (Reg 0 -> Bridge 1 -> Reg 5 -> Bridge24 -> Reg 6 -> Bridge48 -> Reg 7) on BC2U v7 */
+uint32_t z8_m1_u384_run_pose_inference(
+    Z8M1U384Context          *ctx,
+    const Z8M1U384RuntimeOps *ops,
+    const uint8_t            *in_bgr_u8_chw
+);
+#endif
 
 /* Safe zero-clobber dual postprocess handoff (Animal [0:30] then Vehicle [30:56]; skipped for BC2U) */
 uint32_t z8_m1_u384_run_dual_postprocess(

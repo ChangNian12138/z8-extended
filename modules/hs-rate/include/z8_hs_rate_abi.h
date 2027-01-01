@@ -78,7 +78,7 @@ _Static_assert(sizeof(Z8HsRateState) == Z8_HS_RATE_STATE_BYTES, "Z8HsRateState m
 
 /* The stock words the gate reads. The EL1 runtime fills this in. */
 typedef struct Z8HsRateInputs {
-    uint32_t photo;      /* 1 in photo mode */
+    uint32_t photo;      /* 1 in continuous drive, 0 in Single */
     uint32_t rel_mode;   /* release dial: 3 is C30, 4 is C120 */
     uint32_t hsfc_mode;  /* high-speed frame capture: 3 is C30, 4 is C120 */
     uint32_t ds_218c;    /* DS 0x0000218C liveview photo/movie flag: 0 in photo */

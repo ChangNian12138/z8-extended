@@ -90,6 +90,7 @@
     ENTRY lut_dial_icon_entry
     SAVE
     mov w0, w21
+    mov x1, x10                         /* original display row, including kind and AF glyph */
     bl  lut_dial_tile_icon
     cbz w0, 1f
     mov w21, #1

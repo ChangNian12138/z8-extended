@@ -118,7 +118,19 @@ __attribute__((weak)) int filmsim_runtime_live_layer0_feed_active(void) { return
 __attribute__((weak)) int filmsim_runtime_live_independent_active(void) { return 0; }
 __attribute__((weak)) int filmsim_runtime_xm6_still_in_flight(void) { return 0; }
 __attribute__((weak)) int filmsim_runtime_photo_active(void) { return 0; }
-/* Weak fallbacks for SMP helper telemetry when linked standalone without smp.c. */
+/* Weak fallbacks for SMP helper pool & telemetry when linked standalone without smp.c. */
+__attribute__((weak)) int v71r7_smp_ensure_started(void) { return 0; }
+__attribute__((weak)) int v71r7_smp_run_stripes_copy(uint64_t helper_owner, uint32_t total_rows,
+                                                     uint32_t stripe_rows, V71r7SmpStripeFn fn,
+                                                     const void *ctx_src, size_t ctx_bytes,
+                                                     unsigned caller_hb_slot)
+{
+    (void)helper_owner; (void)stripe_rows; (void)ctx_bytes; (void)caller_hb_slot;
+    if (fn && total_rows > 0U) {
+        fn((void *)(uintptr_t)ctx_src, 0U, total_rows, 0U);
+    }
+    return 0;
+}
 __attribute__((weak)) uint32_t v71r7_smp_online_helpers(void) { return 0U; }
 __attribute__((weak)) void v71r7_smp_get_helper_sentinels(uint32_t out[3])
 {
@@ -488,7 +500,8 @@ extern void     v71r7_stock_power_sync(uint32_t command, uint64_t payload);
 #define SHOOTING_VIEW   UINT64_C(0xa0282dab8)
 #define GUI_LV          UINT64_C(0xa03229bc8)
 #define DELTA           UINT64_C(0x400000000)
-#define CONT_MODE_VA    UINT64_C(0xa03d7c7a4) /* DS 0x00002126: 0=S,1=CL,2=CH,3=C30,4=C120,5=C60,6=C15 */
+#define DRIVE_MODE_VA   UINT64_C(0xa03d74254) /* 0 Single, 1 Continuous */
+#define CONT_MODE_VA    UINT64_C(0xa03d7c7a4) /* last continuous submode (DS 0x2126) */
 
 static uint8_t  l0_u8(uintptr_t p)  { return *(const volatile uint8_t *)p; }
 static uint16_t l0_u16(uintptr_t p) { return *(const volatile uint16_t *)p; }
@@ -549,6 +562,7 @@ static void l0_pool_unlock(void)
     POOL_UNLOCK_FN((uintptr_t)POOL_MUTEX);
 }
 
+static uint32_t l0_gui_drive(void) { return l0_u32(DRIVE_MODE_VA); }
 static uint32_t l0_gui_release_mode(void)
 {
     return l0_u32(CONT_MODE_VA);
@@ -755,6 +769,7 @@ static uint64_t  l0_disp_programmed(void)      { return v71r7_host_disp_programm
 static uintptr_t l0_stock_complete_cb(void)    { return v71r7_host_stock_complete_cb(); }
 static int       l0_pool_lock_timed(uint32_t tmout_ms) { return v71r7_host_pool_lock_timed(tmout_ms); }
 static void      l0_pool_unlock(void)                  { v71r7_host_pool_unlock(); }
+static uint32_t  l0_gui_drive(void)                    { return v71r7_host_gui_drive(); }
 static uint32_t  l0_gui_release_mode(void)             { return v71r7_host_gui_release_mode(); }
 
 static int l0_pool_owns_source(uintptr_t y, PoolOwner *identity)
@@ -1169,13 +1184,12 @@ static uint32_t observe_route(Layer0Ctx *s)
     return prior;
 }
 
-/* Verified C3.11 DS 0x00002126 (0xA03D7C7A4) high-speed burst gate:
- * 0=S, 1=CL, 2=CH, 3=C30, 4=C120, 5=C60, 6=C15.
- * Bypass Layer 0 during C15..C120 High-Speed Frame Capture+ while keeping S/CL/CH active. */
+/* C3.11 retains C30/C120/C60/C15 (3..6) in DS 0x2126 after
+ * returning to Single. Only a confirmed Single can override that gate. */
 static int l0_release_allowed(void)
 {
     uint32_t rel = l0_gui_release_mode();
-    return !(rel >= 3U && rel <= 6U);
+    return rel < 3U || rel > 6U || l0_gui_drive() == 0U;
 }
 
 static int worker_layout(Layer0Ctx *s, uint32_t ticket)
@@ -3515,7 +3529,11 @@ uint32_t layer0_run_lut_rows(Layer0Ctx *s, RenderCancelCtx *cancel,
     int use_smp = (fx_z8_lut_frame_count(v71r7_io_gate()) == 0U &&
                    !filmsim_runtime_photo_active()) ? 1 : 0;
 
+    /* Preview can be disabled while stills or Live Photo keep this LUT
+     * generation loaded. Disabling clears cache_ready_gen. Rebuild once
+     * before pinning that generation again, even if the local tag matches. */
     if (s->cache_lut_gen != cur_gen ||
+        atomic_load_explicit(&s->cache_ready_gen, memory_order_acquire) != cur_gen ||
         atomic_load_explicit(&s->cache_invalidate_req, memory_order_acquire) != 0U) {
         atomic_store_explicit(&s->cache_ready_gen, 0U, memory_order_seq_cst);
         atomic_store_explicit(&s->baked_ready_gen, 0U, memory_order_seq_cst);

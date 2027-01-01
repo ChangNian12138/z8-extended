@@ -431,7 +431,7 @@ def build_sq_child_state_template(main_bytes: bytes) -> bytes:
     return bytes(st)
 
 
-def build_ram_init_patches(main_bytes: bytes, syms: Dict[str, int]) -> List[Dict]:
+def build_ram_init_patches(main_bytes: bytes, syms: Dict[str, int], *, bank=(EXT_BANK_LO, EXT_BANK_HI)) -> List[Dict]:
     required_syms = [
         "v71nf_video_parent_desc",
         "v71nf_sq_video_child_vector",
@@ -445,8 +445,8 @@ def build_ram_init_patches(main_bytes: bytes, syms: Dict[str, int]) -> List[Dict
     ]
     for nm in required_syms:
         va = syms[nm]
-        require(EXT_BANK_LO <= va < EXT_BANK_HI and (va & 7) == 0,
-                f"{nm} VA {va:#x} out of .ext_menu bank")
+        require(bank[0] <= va < bank[1] and (va & 7) == 0,
+                f"{nm} VA {va:#x} out of linked S&Q range")
 
     def ptr_patch(name: str, va: int, orig_val: int, sym_name: str) -> Dict:
         old = read_main(main_bytes, va, 8)

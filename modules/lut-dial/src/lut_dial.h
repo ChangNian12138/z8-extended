@@ -8,7 +8,7 @@
  * pages.c    changes to the f1 and f2 pages
  * hooks.S    entries in the middle of stock functions
  *
- * All of it is inactive, and the pages have their stock tables, while the LUT master switch is off.
+ * The LUT switch gates the LUT actions. The photo AF tile uses the same image provider independently.
  */
 #ifndef LUT_DIAL_H
 #define LUT_DIAL_H
@@ -16,7 +16,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "z8_features.h"
-#include "../../lut-3d/lut_menu/photo_service.h"
+#include "../../../core/runtime/lut/photo_service.h"
 #include "lut_dial_logic.h"
 
 /* Stock functions and variables. The host test replaces these three. */

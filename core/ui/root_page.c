@@ -32,13 +32,13 @@ static const Z8UiText sq_modes[Z8_SQ_MODE_COUNT] = {
 };
 
 Z8UI_HELP(h_live, "Record a short video clip\nalongside each photo (Live\nPhoto). Configure format,\nmute, playback key, folder,\nand diagnostics inside.", "拍照时同步记录一段实况短\n视频（Live Photo）。\n进入后可设置格式、静音、\n回放按键、保存目录与日志。", "拍照時同步記錄一段實況短\n片（Live Photo）。\n進入後可設定格式、靜音、\n重播按鍵、儲存目錄與日誌。", "静止画と同時に短い動画（ラ\nイブフォト）を記録します。\n形式、静音、再生ボタン、保\n存先、ログを確認できます。");
-Z8UI_HELP(h_film, "Configure Nikon Zf-style film\ngrain and Black/White Mist\nHDF soft-highlight effects\nfor JPEG, NEF preview, and\nLive Photo.", "设置 Zf 风格胶片颗粒与黑\n柔/白柔高光柔化（HDF）。\n支持直出 JPEG、NEF 预览\n图、实况视频与实时取景预\n览。", "設定 Zf 風格膠片顆粒與黑\n柔/白柔高光柔化（HDF）。\n支援直出 JPEG、NEF 預覽\n圖、實況影片與即時取景預\n覽。", "Zf 風グレインとブラック/ホ\nワイトミスト（HDF）を設定\nします。\nJPEG、NEF プレビュー、ライ\nブ動画、ライブビューに対応。");
+Z8UI_HELP(h_film, "Adjust grain, diffusion and\npreview settings. NEF previews\nkeep their original appearance.", "设置胶片颗粒、柔焦和取景\n预览。NEF 内嵌预览保持原样。", "設定膠片顆粒、柔焦和取景\n預覽。NEF 內嵌預覽保持原樣。", "粒状感とソフト効果を設定し\nます。NEF 内のプレビューは\n変更しません。");
 Z8UI_HELP(h_lut, "Apply custom 3D .cube LUT\ncolor grading to Live View\npreview, saved JPEG photos,\nand Live Photo clips.", "为实时取景、直出 JPEG 照\n片和实况视频应用自定义\n3D LUT 调色。\n可在照片拍摄菜单中选择卡\n内 .cube 文件。", "為即時取景、直出 JPEG 照\n片和實況影片套用自訂 3D\nLUT 調色。\n可在照片拍攝選單中選擇卡\n內 .cube 檔案。", "カスタム 3D LUT（.cube）を\nライブビュー、JPEG、ライブ\n動画に適用します。\nLUT ファイルは静止画撮影メ\nニューで選びます。");
 Z8UI_HELP(h_slots, "Expand Custom Picture\nControls (C1-C9) up to 32 or\n64 card-backed slots so you\ncan carry more NP3 recipes.", "将自定义优化校准（C1-C9）\n从 9 个扩展到 32 或 64\n个。\n超出的配方自动存储在存储\n卡上，方便随身携带更多\nNP3 预设。", "將自訂優化校準（C1-C9）\n從 9 個擴展到 32 或 64\n個。\n超出的配方自動儲存在記憶\n卡上，方便攜帶更多 NP3\n預設。", "カスタムピクチャーコントロ\nール（C1-C9）を 32 または\n64 個へ拡張します。\n拡張スロットはカードに保存\nされます。");
 Z8UI_HELP(h_vertical, "Allow vertical-orientation\nmovie recording and metadata\ntagging when holding the Z8\nin portrait orientation.", "竖持相机拍摄视频时启用竖\n屏录制与方向标记。\n开启后竖拍素材导入剪辑软\n件无需手动旋转。", "直持相機拍攝影片時啟用直\n向錄製與方向標記。\n開啟後直拍素材匯入剪輯軟\n體無需手動旋轉。", "縦位置での動画撮影と縦向き\nメタデータ記録を有効にしま\nす。\n編集ソフトで回転せずに扱え\nます。");
 Z8UI_HELP(h_sq, "Record Slow & Quick (S&Q)\nmotion movies with selectable\nspeed multipliers and\ncustomizable g1/g2 shortcuts.", "开启视频慢动作与快动作\n（S&Q）录制。\n开启后可在视频拍摄菜单及\ng1/g2 快捷键中随时切换慢\n放或快放倍率。", "開啟影片慢動作與快動作\n（S&Q）錄製。\n開啟後可在影片拍攝選單及\ng1/g2 快捷鍵中隨時切換慢\n放或快放倍率。", "スロー＆クイック（S&Q）動\n画を有効にします。\n動画撮影メニューや g1/g2\nボタンから倍率を切り替えら\nれます。");
 Z8UI_HELP(h_face, "Register up to 8 VIP faces\nfor priority AF in both Photo\nand Video (Core 2 Slot 35 +\nBODYNP). Recognized VIPs get\na blue focus box.", "注册最多 8 位重要人物\n（VIP），拍照与视频模式\n均可在人群中优先对焦并显\n示蓝色识别框（Core2 副路\n+ 人体续追）。\n支持拍照/相册注册、自动\n学习与灵敏度调整。", "註冊最多 8 位重要人物\n（VIP），拍照與影片模式\n均可在人群中優先對焦並顯\n示藍色識別框（Core2 副路\n+ 人體續追）。\n支援拍照/相簿註冊、自動\n學習與靈敏度調整。", "最大 8 名の VIP 顔を登録し、\n静止画・動画の両方で優先\nAF と青枠追尾を行います。\n撮影/画像登録、自動学習、\n感度調整に対応。");
-Z8UI_HELP(h_af, "Tune AI subject tracking, AF\nstyle, occlusion coasting and\nCore 2 HD Sub-NPU zoom (Photo\nAuto & People / Video People).", "调整扩展 AI 追焦策略、追\n焦风格、防背景抢焦，以及\n副路高清加速（照片自动与\n人物 / 视频人物）。", "調整擴展 AI 追焦策略、追\n焦風格、防背景搶焦，以及\n副路高清加速（相片自動與\n人物 / 影片人物）。", "拡張 AI 追尾、AF スタイル、\n背景抜け防止、Core2 高画質\n補助（静止画の自動・人物/\n動画人物）を設定します。");
+Z8UI_HELP(h_af, "Choose tracking settings.\nWith Bird AF active, only the\nbird switch is shown. Other\nsettings are kept.", "调整追焦设置。拍照时鸟类\n增强生效后，仅显示鸟类增强\n开关。其他设置保留。", "調整追焦設定。拍照時鳥類\n增強生效後，僅顯示鳥類增強\n開關。其他設定保留。", "追尾動作を設定します。鳥 AF\n強化時は鳥の設定だけを表示\nします。他の設定は保持します。");
 Z8UI_HELP(h_diag, "Inspect firmware version,\nconfig save counts, module\nstatus, or reset all\nextension settings back to\ndefaults.", "查看扩展固件版本、配置保\n存记录、各模块运行状态，\n或一键将全部扩展设置恢复\n为默认值。", "檢視擴展韌體版本、設定儲\n存記錄、各模組運作狀態，\n或一鍵將全部擴展設定恢復\n為預設值。", "拡張バージョン、設定保存回\n数、各モジュールの状態確認、\nおよび拡張設定の初期化を行\nいます。");
 Z8UI_HELP(h_safe, "Safe Bypass is active: all\nextension hooks are dormant\nand the camera runs as stock\nfirmware.", "当前处于安全旁路模式：全\n部扩展功能均已暂停，相机\n完全按原厂固件逻辑运行。", "目前處於安全旁路模式：全\n部擴展功能均已暫停，相機\n完全按原廠韌體邏輯運作。", "セーフバイパス動作中です。\nすべての拡張機能は停止し、\n純正ファームウェアと同様に\n動作します。");
 Z8UI_HELP(h_folder, "Create the FWEXT folder on\nthe active memory card so\nextension configs and AI\nmodels can load\nautomatically.", "在当前存储卡根目录创建\nFWEXT 文件夹。\n创建后即可自动加载扩展配\n置文件与 AI 模型。", "在目前記憶卡根目錄建立\nFWEXT 資料夾。\n建立後即可自動載入擴展設\n定檔與 AI 模型。", "カードに FWEXT フォルダー\nを作成します。\n作成すると拡張設定と AI モ\nデルが有効になります。");
@@ -77,7 +77,12 @@ static void show_face(const ExtSnapshot *s, Z8UiLine *l) {
     }
 }
 static void show_af(const ExtSnapshot *s, Z8UiLine *l) {
-    z8ui_put(l, s->af_master_on ? &k_af_strategy[s->af_b1_feat_mask >> Z8_AF_STRATEGY_SHIFT] : &z8ui_off);
+    if (s->af_birds) {
+        z8ui_put(l, s->af_bird_on ? &z8ui_on : &z8ui_off);
+        return;
+    }
+    uint32_t strategy = (s->af_b1_feat_mask >> Z8_AF_STRATEGY_SHIFT) & 3u;
+    z8ui_put(l, s->af_master_on ? &k_af_strategy[strategy] : &z8ui_off);
 }
 
 #ifdef Z8_UI_PLUGIN_MANAGER

@@ -47,11 +47,12 @@ FORBIDDEN_EXTENSIONS = {'.wlm', '.zip', '.dmg', '.main', '.nef', '.NEF', '.mov',
 
 # Only tiny audited DSP coexist blobs (< 32 KiB) are permitted as .bin assets
 CORE2_TEXT = 'modules/face-priority/xm6_neupro/text_z8c2reid_0x42124500.bin'
+CORE2_POSE = 'modules/face-priority/xm6_neupro/text_z8c2pose_0x42124500.bin'
 ALLOWED_SMALL_BINS = {
-    CORE2_TEXT,
-    'modules/filmsim-hdf/xm6_coexist/text_z8fx_0x418c4580.bin',
-    'modules/filmsim-hdf/xm6_coexist/text_z8fx_0x418c4580_raw_le.bin',
-    'modules/filmsim-hdf/xm6_coexist/rodata_idm_0x0003bc40.bin',
+    CORE2_TEXT, CORE2_POSE,
+    'core/runtime/photo/xm6_coexist/text_z8fx_0x418c4580.bin',
+    'core/runtime/photo/xm6_coexist/text_z8fx_0x418c4580_raw_le.bin',
+    'core/runtime/photo/xm6_coexist/rodata_idm_0x0003bc40.bin',
 }
 
 SECRET_PATTERNS = (
@@ -87,6 +88,25 @@ def audit_text_file_bytes(rel: str, suffix: str, data: bytes) -> list[str]:
         elif m_spdx.group(1) != 'GPL-3.0-only':
             violations.append(f'Non-GPL-3.0-only SPDX ({m_spdx.group(1)}) in: {rel}')
     return violations
+
+
+def audit_adapter_paths(root: Path, registry: dict) -> list[str]:
+    """Every external adapter has one source directory owned by the registry."""
+    errors = []
+    registered = set()
+    for key, adapter in registry['compat_adapters'].items():
+        rel = adapter['path']
+        if rel != f'compat/{key}' or Path(rel).name != key or not (root / rel).is_dir():
+            errors.append(f'Invalid external adapter directory for {key}: {rel}')
+        registered.add(rel)
+    for folder in sorted((root / 'compat').iterdir()):
+        if not folder.is_dir() or folder.name in IGNORED_DIRS:
+            continue
+        rel = folder.relative_to(root).as_posix()
+        if rel not in registered and any(p.is_file() and not IGNORED_DIRS.intersection(p.relative_to(folder).parts)
+                                         for p in folder.rglob('*')):
+            errors.append(f'Unregistered external adapter directory: {rel}')
+    return errors
 
 
 def audit_source_tree(root: Path = REPO_ROOT) -> dict:
@@ -132,6 +152,9 @@ def audit_source_tree(root: Path = REPO_ROOT) -> dict:
                 if rel == CORE2_TEXT and (size != 26272 or hashlib.sha256(p.read_bytes()).hexdigest() !=
                                           'f34eb90ba69e4cee94b04cee35f720a775a93367596938b301f2b8195a26fe15'):
                     violations.append('Invalid Core 2 payload')
+                if rel == CORE2_POSE and (size != 28512 or hashlib.sha256(p.read_bytes()).hexdigest() !=
+                                          '0da717a3b0090ca5dfe59c5b34f59e4222c7ecc3f5e72a2eee920ff05667dc2f'):
+                    violations.append('Invalid Core 2 pose payload')
                 if rel not in ALLOWED_SMALL_BINS or size > 256 * 1024:
                     violations.append(f'Unapproved or oversized .bin asset ({size} B): {rel}')
                 continue
@@ -147,18 +170,32 @@ def audit_source_tree(root: Path = REPO_ROOT) -> dict:
 
     # Validate module registry, profiles, path existence, and ROM bank disjointness
     reg = load_registry(root / 'modules/registry.json')
+    violations.extend(audit_adapter_paths(root, reg))
     nfp_man = load_nfp_manifest(root / 'compat/nfp/manifest.json')
     for profile in reg['profiles']:
         for with_nfp in (False, True):
             for with_spaf in (False, True):
-                for extra_en, extra_dis in (([], []), (['usb-diag'], []), (['card-wav'], []), ([], ['bird-af']), ([], ['lut-3d'])):
-                    plan = build_plan(profile=profile, enable=extra_en, disable=extra_dis,
-                                      with_nfp=with_nfp, with_spaf=with_spaf)
-                    missing = check_paths_for_plan(plan)
-                    for m in missing:
-                        violations.append(
-                            f'Missing path for profile={profile} en={extra_en} dis={extra_dis} '
-                            f'nfp={with_nfp} spaf={with_spaf}: {m}')
+                for with_wav in (False, True):
+                    for extra_en, extra_dis in (
+                        ([], []),
+                        (['usb-diag'], []),
+                        (['card-wav'], []),
+                        (['fwext-internal'], []),
+                        (['imenu-rows'], []),
+                        (['imenu-nand'], []),
+                        (['pose18'], []),
+                        ([], ['bird-af']),
+                        ([], ['lut-3d']),
+                    ):
+                        if with_wav and 'card-wav' in extra_en:
+                            continue
+                        plan = build_plan(profile=profile, enable=extra_en, disable=extra_dis,
+                                          with_nfp=with_nfp, with_spaf=with_spaf, with_wav=with_wav)
+                        missing = check_paths_for_plan(plan)
+                        for m in missing:
+                            violations.append(
+                                f'Missing path for profile={profile} en={extra_en} dis={extra_dis} '
+                                f'nfp={with_nfp} spaf={with_spaf} wav={with_wav}: {m}')
 
     # Double-check NFP relocated ranges never overlap declared forbidden banks
     nfp_reloc_spans = []
@@ -171,8 +208,8 @@ def audit_source_tree(root: Path = REPO_ROOT) -> dict:
             if rlo < fhi and flo < rhi:
                 violations.append(f'NFP relocation {rid} ({rlo:#x}..{rhi:#x}) overlaps forbidden bank {fb["name"]}')
 
-    # Full-set bank check (all modules + NFP v0.5.2 + SPAF simultaneously!)
-    all_spans = collect_banks(reg, list(reg['modules']), include_nfp=True, include_spaf=True)
+    # Full-set bank check (all modules + NFP v0.5.2 + SPAF + WAV simultaneously!)
+    all_spans = collect_banks(reg, list(reg['modules']), include_nfp=True, include_spaf=True, include_wav=True)
     for a, b in audit_bank_overlaps(all_spans):
         violations.append(f'Bank overlap: {a.owner}/{a.name} vs {b.owner}/{b.name}')
     for s in all_spans:
@@ -208,13 +245,18 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check_package:
         raw = args.check_package.read_bytes()
-        pkg = Z8Package(raw)
+        if len(raw) > PACKAGE_BYTES:
+            from compat.wav.relocate_wav import verify_grown_package
+            pkg = verify_grown_package(raw)
+        else:
+            pkg = Z8Package(raw)
         print(json.dumps({
             'passed': True,
             'bytes': len(raw),
             'sha256': pkg.sha256,
             'eg_module': pkg.modules[2].name,
-            'main_sha256': pkg.modules[2].sha256,
+            'eg_sha256': pkg.modules[2].sha256,
+            'main_sha256': hashlib.sha256(pkg.main).hexdigest(),
         }, indent=2))
         return 0
 

@@ -5,6 +5,7 @@
  */
 #include <assert.h>
 #include <stdint.h>
+#include "z8_imenu.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -250,6 +251,12 @@ static void test_multislot_and_physical_ok_no_double_step(void) {
     /* Multi-slot binding: slots 0 and 11 bound; both respond to touch tap */
     reset_video_imenu((uint16_t)((1u << 0u) | (1u << 11u)), 2u /* 60p */);
     z8_sq_host_imenu_slot = 0u;
+    z8_imenu_set_overlay(0x3Fu, 0);
+    assert(!sq_imenu_on_activate() && !sq_imenu_on_release(0, 0));
+    assert(!sq_imenu_override_tile_bmp(0) && sq_imenu_override_tile_bmp(11));
+    z8_imenu_set_overlay(0xfffu, 1u << 9);
+    assert(sq_imenu_override_tile_bmp(9) && !sq_imenu_override_tile_bmp(11));
+    z8_imenu_set_overlay(0, 0);
     assert(sq_imenu_on_activate() == 1u);
     assert(z8_sq_host_state.mode == Z8_SQ_MODE_SLOW_24P);
 

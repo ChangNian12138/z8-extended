@@ -3,6 +3,7 @@
  * module keeps a bit for it. So the tile is empty without the module, and choosing any stock function for
  * it removes the LUT. All functions run on the GUI task except lut_dial_keys. */
 #include "lut_dial.h"
+#include "z8_imenu.h"
 
 #define GET(id) CALL(0x403EC398, uint32_t, uint32_t)(id)
 #define SETTING_BANK   0x02001613u   /* custom settings bank, 0 to 3 for A to D */
@@ -119,6 +120,12 @@ static void clear_touch(void)
 
 /* ---- the open i-menu ---- */
 
+static int imenu_bound(uint32_t tile)
+{
+    int kind = z8_imenu_overlay(tile);
+    return kind ? kind == Z8_IMENU_MODULE && photo_service_enabled() : is_bound_now(tile);
+}
+
 /* The camera has decoded its keys into words: 0 to 3 are bits, 4 and 5 the steps of both dials. */
 void lut_dial_keys(uint32_t *words)
 {
@@ -126,7 +133,11 @@ void lut_dial_keys(uint32_t *words)
     int32_t delta = (int32_t)(words[4] + words[5]);
 
     g_pressed = 0;
-    if (!photo_service_enabled() || !imenu_open() || !is_bound(__atomic_load_n(&g_bank, __ATOMIC_ACQUIRE), IMENU_TILE))
+    if (!photo_service_enabled() || !imenu_open())
+        return;
+    uint32_t tile = IMENU_TILE;
+    int kind = z8_imenu_overlay(tile);
+    if (kind ? kind != Z8_IMENU_MODULE : !is_bound(__atomic_load_n(&g_bank, __ATOMIC_ACQUIRE), tile))
         return;
     /* Also without a list: the stock code would give OK and the dials to the first tile. */
     g_pressed = ok;
@@ -142,7 +153,7 @@ void lut_dial_keys(uint32_t *words)
 /* OK that does not come from a key. Returns 1 if the stock code must not see it. */
 uint32_t lut_dial_activate(void)
 {
-    if (!photo_service_enabled() || !imenu_open() || !is_bound_now(IMENU_TILE))
+    if (!photo_service_enabled() || !imenu_open() || !imenu_bound(IMENU_TILE))
         return 0;
     cycle(1);
     clear_touch();
@@ -152,7 +163,7 @@ uint32_t lut_dial_activate(void)
 /* The finger left the widget that it had pressed. Type 0 is a tile. */
 uint32_t lut_dial_release(uint32_t type, uint32_t tile)
 {
-    if (type || !photo_service_enabled() || !imenu_open() || !is_bound_now(tile))
+    if (type || !photo_service_enabled() || !imenu_open() || !imenu_bound(tile))
         return 0;
     cycle(1);
     clear_touch();
@@ -162,17 +173,37 @@ uint32_t lut_dial_release(uint32_t type, uint32_t tile)
 /* The stock code shows a tile set to None in gray. */
 uint32_t lut_dial_tile_disabled(uint32_t disabled, uint32_t mode, uint32_t tile)
 {
-    return mode == IMENU_PHOTO && is_bound_now(tile) ? 0 : disabled;
+    return mode == IMENU_PHOTO && imenu_bound(tile) ? 0 : disabled;
 }
 
-uint32_t lut_dial_tile_icon(uint32_t tile)
+/* Action 108 has two dials but its stock tile row contains only the area.
+ * Keep the stock area decision, including all point/dynamic and unknown modes.
+ * The photo setting is independent of both the active detector and the movie bank. */
+extern const uint32_t af_tile_0_0;
+
+uint32_t lut_dial_tile_icon(uint32_t tile, const uint32_t *row)
 {
-    return IMENU_MODE == IMENU_PHOTO && is_bound_now(tile) ? lut_dial_icon_lut : 0;
+    static const uint16_t areas[] = {0x996, 0x991, 0x98F, 0x15B8, 0x15BA, 0x14C2};
+    const volatile uint32_t *actions = &STOCK(uint32_t, 0xA032F84E0);
+
+    if (IMENU_MODE != IMENU_PHOTO || tile >= DIAL_TILES)
+        return 0;
+    if (imenu_bound(tile))
+        return lut_dial_icon_lut;
+    if (!row || row[1] != 1 || actions[tile] != 108)
+        return 0;
+    for (uint32_t i = 0; i < sizeof areas / sizeof areas[0]; ++i) {
+        if (row[2] == areas[i]) {
+            uint32_t subject = GET(0x0600069Au);
+            return subject <= 6 ? af_tile_0_0 + 7 * i + subject : 0;
+        }
+    }
+    return 0;
 }
 
 uint32_t lut_dial_tile_title(void)
 {
-    return IMENU_MODE == IMENU_PHOTO && is_bound_now(IMENU_TILE) ? PHOTO_SERVICE_TEXT_TITLE : 0;
+    return IMENU_MODE == IMENU_PHOTO && imenu_bound(IMENU_TILE) ? PHOTO_SERVICE_TEXT_TITLE : 0;
 }
 
 /* ---- custom setting f1 ---- */
@@ -201,7 +232,8 @@ uint32_t lut_dial_grid_title(uint32_t text, const uint32_t *page)
 void dial_pick_mark(void *page)
 {
     uint32_t tile = GRID_TILE;
-    int on = is_bound_now(tile), usable = tile < DIAL_TILES;
+    int kind = z8_imenu_editing(), usable = tile < DIAL_TILES;
+    int on = kind ? kind == Z8_IMENU_MODULE : is_bound_now(tile);
 
     if (!photo_service_enabled())
         return;

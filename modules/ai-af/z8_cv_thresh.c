@@ -13,8 +13,12 @@
  *   - 100% opt-in: SAFE.FLAG, enabled==0 or the Birds subject keeps the stock thresholds bit-for-bit
  */
 #include "z8_cv_thresh_abi.h"
+#include "z8_ai_ui_abi.h"
 #include "z8_nf_shared.h"
 #include "z8_nf_ptp.h"
+#ifdef Z8_WITH_POSE18
+#include "z8_pose18_abi.h"
+#endif
 
 /* ============================================================================
  * 1. Platform Bindings & Stock Mapping Tables (RO const, 0 writable ROM data)
@@ -64,6 +68,10 @@ static inline int cvt_safe_bypass_active(void) {
     return 0;
 }
 
+static inline __attribute__((unused)) uint32_t cvt_read_lv_afon_held(void) {
+    return 0u;
+}
+
 #else /* Bare-metal Nikon Z8 C3.11 EL1 */
 
 volatile Z8CvThreshState *z8_cv_thresh_state(void) {
@@ -98,6 +106,12 @@ static inline int cvt_safe_bypass_active(void) {
     const volatile Z8NfControlState *c = z8_nf_ctrl();
     if (__atomic_load_n(&c->magic, __ATOMIC_ACQUIRE) != Z8_NF_CTRL_MAGIC) return 0;
     return __atomic_load_n(&c->safe_bypass, __ATOMIC_ACQUIRE) != 0u;
+}
+
+static inline __attribute__((unused)) uint32_t cvt_read_lv_afon_held(void) {
+    const volatile Z8AiUiState *u = (const volatile Z8AiUiState *)(uintptr_t)Z8_AI_UI_STATE_VA;
+    if (__atomic_load_n(&u->magic, __ATOMIC_ACQUIRE) != Z8_AI_UI_STATE_MAGIC) return 0u;
+    return __atomic_load_n(&u->af_reserved[Z8_AI_AF_RES_LV_AF_HELD], __ATOMIC_ACQUIRE) != 0u ? 1u : 0u;
 }
 
 #endif
@@ -337,18 +351,35 @@ int32_t z8_cv_thresh_eval_s1(int32_t stock_th,
 
     int32_t cand_th = stock_th;
     uint32_t en = cvt_enabled_for(st, subj_mode);
+    int explicit_hit = 0, turn_hit = 0;
     if (en != 0u) {
         int32_t ovr = stock_th;
         if (cvt_resolve_rules(st, Z8_CVT_STAGE_S1, tbl_id, eff_row, subj_mode, part_type, idx,
                               raw_afon, is_track, stock_th, &ovr)) {
             cand_th = ovr;
+            explicit_hit = 1;
         } else if (cvt_resolve_named(st, 0u, subj_mode, part_type, idx, is_track, is_dyn_eye,
                                      raw_afon, &ovr)) {
             cand_th = ovr;
+            explicit_hit = 1;
         }
     }
+#ifdef Z8_WITH_POSE18
+    if (!explicit_hit) {
+        int32_t tb_th = stock_th;
+        uint32_t eff_afon = (raw_afon != 0u || cvt_read_lv_afon_held() != 0u) ? 1u : 0u;
+        if (z8_pose18_cvt_turn_bridge(0u, mode_row, subj_mode, idx, part_type, is_track,
+                                      eff_afon, stock_th, &tb_th)) {
+            cand_th = tb_th;
+            turn_hit = 1;
+        }
+    }
+#else
+    (void)explicit_hit;
+#endif
 
-    int32_t ret_th = (en != 0u && (flags & Z8_CVT_FLAG_SHADOW_ONLY) == 0u) ? cand_th : stock_th;
+    int32_t ret_th = ((en != 0u || turn_hit != 0) && (flags & Z8_CVT_FLAG_SHADOW_ONLY) == 0u)
+                   ? cand_th : stock_th;
 
     /* Update single-writer CV-thread telemetry */
     st->s1_calls += 1u;
@@ -452,19 +483,36 @@ int32_t z8_cv_thresh_eval_s2(int32_t stock_th,
     uint32_t is_track = (tbl_id == Z8_CVT_TBL_S2_176AD || tbl_id == Z8_CVT_TBL_S2_MATCH) ? 1u : 0u;
     int32_t cand_th = stock_th;
     uint32_t en = cvt_enabled_for(st, subj_mode);
+    int explicit_hit = 0, turn_hit = 0;
     if (en != 0u) {
         int32_t ovr = stock_th;
         if (cvt_resolve_rules(st, Z8_CVT_STAGE_S2, tbl_id, row, subj_mode, part_type, idx,
                               raw_afon, is_track, stock_th, &ovr)) {
             cand_th = ovr;
+            explicit_hit = 1;
         } else if ((flags & Z8_CVT_FLAG_APPLY_NAMED_TO_S2) != 0u &&
                    cvt_resolve_named(st, 1u, subj_mode, part_type, idx, is_track, 0u,
                                      raw_afon, &ovr)) {
             cand_th = ovr;
+            explicit_hit = 1;
         }
     }
+#ifdef Z8_WITH_POSE18
+    if (!explicit_hit) {
+        int32_t tb_th = stock_th;
+        uint32_t eff_afon = (raw_afon != 0u || cvt_read_lv_afon_held() != 0u) ? 1u : 0u;
+        if (z8_pose18_cvt_turn_bridge(1u, row, subj_mode, idx, part_type, is_track,
+                                      eff_afon, stock_th, &tb_th)) {
+            cand_th = tb_th;
+            turn_hit = 1;
+        }
+    }
+#else
+    (void)explicit_hit;
+#endif
 
-    int32_t ret_th = (en != 0u && (flags & Z8_CVT_FLAG_SHADOW_ONLY) == 0u) ? cand_th : stock_th;
+    int32_t ret_th = ((en != 0u || turn_hit != 0) && (flags & Z8_CVT_FLAG_SHADOW_ONLY) == 0u)
+                   ? cand_th : stock_th;
 
     st->s2_calls += 1u;
     if (cand_th != stock_th) st->s2_overrides += 1u;

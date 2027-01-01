@@ -281,9 +281,18 @@ static void nb_start(PbRuntime*r){
  FN(0x403ad6a4,void(*)(uint32_t,uint32_t))(3,0x56c);
  FN(0x403fb660,void(*)(uint32_t))(0);
 }
+/* Playback can also be entered by a remote without a preceding MCU key.
+ * Allocate only for the current playback owner or a pending face album. */
+static PbRuntime *pb_ui_runtime(void){
+ PbRuntime*r=pb_runtime_get();
+ if(!r && (z8_pbf_bind(0)||(pb_livephoto_loaded()&&playback_owner()))){
+  pb_boot();
+  r=pb_runtime_get();
+ }
+ return r;
+}
 uint32_t pb_ui_poll_wrap(void *flags){
- uint32_t native_result=pb_ui_old_poll(flags);PbRuntime*r=pb_runtime_get();
- if(!r && z8_pbf_bind(0)){pb_boot();r=pb_runtime_get();}
+ uint32_t native_result=pb_ui_old_poll(flags);PbRuntime*r=pb_ui_runtime();
  if(!r)return native_result;
  r->ui_polls++;
  if(atomic_exchange_explicit(&r->nb_request,0,memory_order_acq_rel)){nb_start(r);if(LOAD(&r->nb_stage)==2u)return native_result;}
@@ -341,8 +350,7 @@ void pb_ui_leave(void){
 void pb_ui_state_notify(void){
  /* Native view2/state1 owner, before its business callback handles a key.
   * Normal Play exits without calling the separate event1 teardown handler. */
- PbRuntime*r=pb_runtime_get();
- if(!r && z8_pbf_bind(0)){pb_boot();r=pb_runtime_get();}
+ PbRuntime*r=pb_ui_runtime();
  if(!r||!playback_owner())return;
  r->ui_state_calls++;
  if(r->display.display.attached&&(LOAD(&r->ui_leaving)||(!(LOAD(&r->gate)&1)&&LOAD(&r->render_request)!=4u))){

@@ -8,13 +8,13 @@
     "ext_bank_zero_verified": true
   },
   "cjk_glyph_audit": {
-    "label4_entries": 269,
-    "zh_cn_used": 436,
+    "label4_entries": 285,
+    "zh_cn_used": 630,
     "zh_cn_missing": 0,
-    "zh_tw_used": 430,
+    "zh_tw_used": 637,
     "zh_tw_missing": 0,
-    "ja_used": 360,
+    "ja_used": 479,
     "ja_stock_missing": 0
   },
-  "generated_c_sha256": "c39f95070e7ee243e08d867b1c58f47a0e6b506fa1796432eac7ffda5b1a87fe"
+  "generated_c_sha256": "b6c28833204b2606f9df0af30460a979ce2bd71fd58087592746f2581e9075a5"
 }

@@ -260,7 +260,7 @@ typedef struct z8_af_b1_state {
     uint32_t coast_refresh_hits;    /* +0xBC: L4 500ms coast refreshes injected         */
     uint32_t coast_cap_releases;    /* +0xC0: hard <= 1.0s safety cap releases          */
     uint32_t wave2_eye_hits;        /* +0xC4: Wave 2 refined eye injections             */
-    uint32_t reserved_c8;           /* +0xC8                                            */
+    uint32_t eye_side;              /* +0xC8: the eye that is kept, see b1_eye_side_ask */
     uint32_t eye_floor_guards;      /* +0xCC: prevented eye box shrinking below floor   */
     uint32_t trace_frames_written;  /* +0xD0: AFT1 frames written                       */
     int16_t  last_near_bin;         /* +0xD4: last foreground depth bin (0..29, -1=none)*/
@@ -517,6 +517,7 @@ typedef struct z8_af_b1_host_env {
     uint64_t                  (*now_us_fn)(void);
     const uint32_t             *photo_af_area_mode;  /* Optional 0x0A03D484A0 SettingDB mode */
     struct z8_ai_hub_state     *ai_hub;              /* Optional AIH1 hub for Wave2 epoch check */
+    uint8_t                    *ss_helper;           /* Optional Nikon switch helper, 0x180 B    */
 } z8_af_b1_host_env_t;
 
 void z8_af_b1_set_host_env(const z8_af_b1_host_env_t *env);

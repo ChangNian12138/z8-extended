@@ -33,8 +33,8 @@
 #define EXT_PARENT_ROW_COUNT   45u     /* Row 0 = Z8 Extensions (0x2DE8), Rows 1..44 = stock 44 */
 #define EXT_PARENT_ITEM_ID     0x2DE8u
 #define EXT_CHILD_PAGE         0x05D5u
-#define EXT_CHILD_ROWS         14u     /* Enough for root (7) and largest sub-view (FilmSim 11) */
-#define EXT_ROW_BASE_ITEM      0x4820u /* 0x4820..0x482D (in-bounds <=0x4B98, disjoint from LUT 0x4800..0x4816) */
+#define EXT_CHILD_ROWS         15u     /* 8 built-ins, 6 module rows and diagnostics */
+#define EXT_ROW_BASE_ITEM      0x4820u /* 0x4820..0x482E (in-bounds <=0x4B98, disjoint from LUT 0x4800..0x4816) */
 
 #define EXT_FIRST_TEXT_ID      0x1F50u
 #define EXT_TITLE_TEXT_ID      0x1F50u

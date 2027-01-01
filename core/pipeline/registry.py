@@ -79,29 +79,19 @@ def resolve_selection(
             raise ValueError(f'Module {mod!r} is required by the current EL1 runtime and cannot be disabled')
         selected.discard(mod)
 
-    # Enforce dependency closure
-    changed = True
-    while changed:
-        changed = False
-        for mod in list(selected):
-            for dep in all_modules[mod].get('depends', []):
-                if dep == 'core':
-                    continue
-                if dep in (disable or []) and mod not in (enable or []) and all_modules[mod].get('optional', False):
-                    # --disable of a module also leaves out the optional ones of the profile that need it.
-                    selected.discard(mod)
-                    changed = True
-                    break
-                if dep not in selected:
-                    raise ValueError(f'Enabled module {mod!r} requires disabled module {dep!r}')
+    if set(disable or ()).intersection(enable or ()):
+        raise ValueError('Cannot both enable and disable the same module')
+    for mid, spec in all_modules.items():
+        if spec.get('depends') != ['core']:
+            raise ValueError(f'{mid}: optional features may only depend on core services')
 
     # Preserve registry declaration order for determinism
     return [m for m in all_modules if m in selected]
 
 
 def collect_banks(registry: dict, enabled_modules: list[str], *, include_nfp: bool = False,
-                  include_spaf: bool = False) -> list[BankSpan]:
-    """Collect all ROM bank spans for core + enabled modules (+ optional NFP compat)."""
+                  include_spaf: bool = False, include_wav: bool = False) -> list[BankSpan]:
+    """Collect all ROM bank spans for core + enabled modules and enabled external adapters."""
     spans: list[BankSpan] = []
     for b in registry['core']['banks']:
         spans.append(BankSpan('core', b['name'], int(b['lo'], 16), int(b['hi'], 16)))
@@ -111,14 +101,10 @@ def collect_banks(registry: dict, enabled_modules: list[str], *, include_nfp: bo
         for b in mod.get('banks', []):
             spans.append(BankSpan(f'module:{mod_id}', b['name'], int(b['lo'], 16), int(b['hi'], 16)))
 
-    if include_nfp:
-        nfp = registry['compat_adapters']['nfp']
-        for b in nfp.get('relocated_banks', []):
-            spans.append(BankSpan('compat:nfp', b['name'], int(b['lo'], 16), int(b['hi'], 16)))
-    if include_spaf:
-        spaf = registry['compat_adapters']['spaf']
-        for b in spaf.get('relocated_banks', []):
-            spans.append(BankSpan('compat:spaf', b['name'], int(b['lo'], 16), int(b['hi'], 16)))
+    for name, active in (('nfp', include_nfp), ('spaf', include_spaf), ('wav', include_wav)):
+        if active:
+            for b in registry['compat_adapters'][name].get('relocated_banks', []):
+                spans.append(BankSpan(f'compat:{name}', b['name'], int(b['lo'], 16), int(b['hi'], 16)))
 
     return sorted(spans, key=lambda s: (s.lo, s.hi))
 
@@ -146,6 +132,7 @@ def build_plan(
     disable: list[str] | None = None,
     with_nfp: bool = False,
     with_spaf: bool = False,
+    with_wav: bool = False,
     bird_spaf_gates: bool = False,
     no_xm6: bool = False,
     skip_fontzh: bool = False,
@@ -159,15 +146,29 @@ def build_plan(
     enabled = resolve_selection(registry, profile=profile, enable=enable, disable=disable)
     # A module with requires_compat exists only when each adapter it names is
     # active in this build. It moves from enabled to disabled.
-    active_compat = ({'nfp'} if with_nfp else set()) | ({'spaf'} if with_spaf else set())
+    active_compat = ({'nfp'} if with_nfp else set()) | ({'spaf'} if with_spaf else set()) | ({'wav'} if with_wav else set())
     enabled = [m for m in enabled
                if set(registry['modules'][m].get('requires_compat', ())) <= active_compat]
+    if no_xm6 and 'pose18' in enabled:
+        raise ValueError('pose18 requires XM6 Core 2')
     disabled = [m for m in registry['modules'] if m not in enabled]
     lut_3d_enabled = 'lut-3d' in enabled
     bird_af_enabled = 'bird-af' in enabled
     start, _ = zone_limits(ZONE[0] if zone_start is None else zone_start)
     automatic = load_manifests(REPO_ROOT)
-    spans = collect_banks(registry, enabled, include_nfp=with_nfp, include_spaf=with_spaf)
+    native = {}
+    for mid, spec in registry['modules'].items():
+        placement = spec.get('placement')
+        if mid in automatic:
+            if placement is not None:
+                raise ValueError(f'{mid}: two placement recipes')
+        elif placement not in ('early', 'linked', 'early+linked') or spec.get('banks'):
+            raise ValueError(f'{mid}: missing placement recipe or fixed module bank')
+        elif mid in enabled:
+            native[mid] = placement
+    if with_wav and 'card-wav' in enabled:
+        raise ValueError('Choose either --enable card-wav or --with-wav, not both')
+    spans = collect_banks(registry, enabled, include_nfp=with_nfp, include_spaf=with_spaf, include_wav=with_wav)
     overlaps = audit_bank_overlaps(spans)
     if overlaps:
         a, b = overlaps[0]
@@ -187,15 +188,19 @@ def build_plan(
         'schema': 'z8-extended.build-plan/v1',
         'profile': profile,
         'enabled_modules': enabled,
+        'core_services': sorted({s for m in enabled for s in registry['modules'][m].get('services', ())}),
         'disabled_modules': disabled,
         'lut_3d_enabled': lut_3d_enabled,
         'usb_diag_enabled': 'usb-diag' in enabled,
         'bird_af_enabled': bird_af_enabled,
         # Modules that the linker places, and where it starts.
         'zone_modules': [m for m in enabled if m in automatic],
+        'native_modules': list(native),
+        'placement': {m: native.get(m, 'manifest') for m in enabled},
         'zone_start': start,
         'compat_nfp_enabled': with_nfp,
         'compat_spaf_enabled': with_spaf,
+        'compat_wav_enabled': with_wav,
         'bird_spaf_gates': bool(bird_spaf_gates),
         'xm6_dsp_enabled': not no_xm6,
         'font_cjk_enabled': not skip_fontzh,

@@ -849,6 +849,18 @@ static void smp_verify_cb(void *arg, uint32_t r0, uint32_t r1, unsigned worker_i
     }
 }
 
+/* Make both helpers claim work before letting one fast CPU finish the job. */
+static unsigned jpeg_workers;
+static void verify_jpeg_workers(void *arg, uint32_t r0, uint32_t r1, unsigned worker_idx)
+{
+    __atomic_fetch_or(&jpeg_workers, 1u << worker_idx, __ATOMIC_ACQ_REL);
+    for (unsigned i = 0; (__atomic_load_n(&jpeg_workers, __ATOMIC_ACQUIRE) & 6u) != 6u; ++i) {
+        assert(i < 10000u);
+        usleep(100);
+    }
+    smp_verify_cb(arg, r0, r1, worker_idx);
+}
+
 static void test_d_smp_and_quarantine(void)
 {
     printf("[Test (d)] smp dual-core stripe partitioning, JPEG-preempts-Rear & quarantine...\n");
@@ -867,7 +879,8 @@ static void test_d_smp_and_quarantine(void)
     uint32_t *hits = (uint32_t *)calloc(H, sizeof(uint32_t));
     assert(hits != NULL);
     SmpVerifyCtx vc = { hits, H, 0u };
-    v71r7_smp_run_stripes(FX_Z8_LUT_HELPER_JPEG, H, 16u, smp_verify_cb, &vc, FX_Z8_HB_JPEG_LANE0);
+    __atomic_store_n(&jpeg_workers, 0u, __ATOMIC_RELEASE);
+    v71r7_smp_run_stripes(FX_Z8_LUT_HELPER_JPEG, H, 16u, verify_jpeg_workers, &vc, FX_Z8_HB_JPEG_LANE0);
     for (uint32_t r = 0; r < H; ++r) {
         assert(hits[r] == 1u);
     }
@@ -936,7 +949,8 @@ static void test_d_smp_and_quarantine(void)
     v71r7_smp_set_join_timeout_ms(12u);
     memset(hits, 0, H * sizeof(uint32_t));
     vc.sleep_us_helper1 = 80000u; /* Helper 1 stalls 80 ms > 12 ms timeout */
-    v71r7_smp_run_stripes(FX_Z8_LUT_HELPER_JPEG, H, 32u, smp_verify_cb, &vc, FX_Z8_HB_JPEG_LANE0);
+    __atomic_store_n(&jpeg_workers, 0u, __ATOMIC_RELEASE);
+    v71r7_smp_run_stripes(FX_Z8_LUT_HELPER_JPEG, H, 32u, verify_jpeg_workers, &vc, FX_Z8_HB_JPEG_LANE0);
 
     v71r7_smp_get_stats(&st);
     assert(st.quarantine_cnt >= 1u);
@@ -2371,9 +2385,10 @@ static void test_j_r10_stp_and_copy_plane_smp(void)
         SmpVerifyCtx vc = { hits, H, 0u };
         V71r7SmpStats st0, st1;
         v71r7_smp_get_stats(&st0);
+        __atomic_store_n(&jpeg_workers, 0u, __ATOMIC_RELEASE);
         for (int rep = 0; rep < 4; ++rep) {
             memset(hits, 0, H * sizeof(uint32_t));
-            v71r7_smp_run_stripes(FX_Z8_LUT_HELPER_JPEG, H, 16u, smp_verify_cb, &vc, FX_Z8_HB_JPEG_LANE0);
+            v71r7_smp_run_stripes(FX_Z8_LUT_HELPER_JPEG, H, 16u, verify_jpeg_workers, &vc, FX_Z8_HB_JPEG_LANE0);
             for (uint32_t r = 0u; r < H; ++r) assert(hits[r] == 1u);
         }
         v71r7_smp_get_stats(&st1);
@@ -2454,6 +2469,19 @@ static void *r17_mid_stripe_suspender(void *arg)
         usleep(50);
     }
     return NULL;
+}
+
+/* Make a dispatched helper stay active until the caller has observed the
+ * actual quarantine. Stripe execution time varies with host scheduling. */
+static unsigned hold_helper;
+void lut_test_hold_stripe(unsigned worker_idx)
+{
+    if (worker_idx) {
+        for (unsigned i = 0; __atomic_load_n(&hold_helper, __ATOMIC_ACQUIRE); ++i) {
+            assert(i < 10000u);
+            usleep(100);
+        }
+    }
 }
 
 static void test_k_r17_pool_suspend_and_undrained_smp(void)
@@ -2560,9 +2588,9 @@ static void test_k_r17_pool_suspend_and_undrained_smp(void)
         v71r7_smp_stop();
         assert(v71r7_smp_ensure_started() == 1);
         usleep(2000);
-        v71r7_smp_set_join_timeout_ms(1u); /* 1 ms timeout with cache=NULL heavy 3D stripes -> undrained -2 */
+        v71r7_smp_set_join_timeout_ms(1u);
 
-        uint32_t w = 4096u, h = 320u; /* 10 stripes of 32 rows; scalar 3D cube >> 1 ms/stripe */
+        uint32_t w = 4096u, h = 320u; /* 10 stripes of 32 rows */
         uint8_t *sy  = (uint8_t *)malloc((size_t)w * h);
         uint8_t *suv = (uint8_t *)malloc((size_t)w * h);
         uint8_t *dy  = (uint8_t *)malloc((size_t)w * h);
@@ -2573,6 +2601,7 @@ static void test_k_r17_pool_suspend_and_undrained_smp(void)
         memset(dy, 110u, (size_t)w * h);
         memset(duv, 140u, (size_t)w * h);
 
+        __atomic_store_n(&hold_helper, 1u, __ATOMIC_RELEASE);
         int saw_neg2 = 0;
         for (int attempt = 0; attempt < 8 && !saw_neg2; ++attempt) {
             int rc = (mode == 0)
@@ -2583,6 +2612,7 @@ static void test_k_r17_pool_suspend_and_undrained_smp(void)
                 saw_neg2 = 1;
             }
         }
+        __atomic_store_n(&hold_helper, 0u, __ATOMIC_RELEASE);
         assert(saw_neg2 == 1);
         for (int t = 0; t < 400 && !v71r7_smp_quarantine_drained(); ++t) {
             usleep(2000);

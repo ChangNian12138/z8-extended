@@ -15,6 +15,7 @@
  * gen_sq_native_tables.py (0 missing glyphs across zh-CN, zh-TW, JA).
  */
 #include "ext_menu.h"
+#include "z8_imenu.h"
 #include "fp_f2_ui.h"
 #include "sq_imenu_pngs.h"
 #include <string.h>
@@ -720,7 +721,8 @@ int sq_g1_pick_entry(void *page) {
         int32_t slot = sq_g1_focused_slot();
         if (slot >= 0) {
             uint32_t mask = __atomic_load_n(&z8_sq_state()->g1_slot_mask, __ATOMIC_ACQUIRE);
-            if ((mask & (1u << (uint32_t)slot)) != 0u) {
+            int kind = z8_imenu_editing();
+            if (kind ? kind == Z8_IMENU_MODULE : (mask & (1u << (uint32_t)slot)) != 0u) {
                 ROM_ITEM_MARK(page, Z8_SQ_G1_DISABLE_ITEM, 0u);
                 ROM_ITEM_FOCUS(page, Z8_SQ_G1_PICK_ITEM);
                 ROM_ITEM_MARK(page, Z8_SQ_G1_PICK_ITEM, 1u);

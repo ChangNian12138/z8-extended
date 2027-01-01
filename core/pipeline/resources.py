@@ -69,14 +69,14 @@ def named_sites(resources: dict) -> list[Area]:
         for h in resources[kind]:
             va = int(h['va'], 16)
             out.append(Area(va, va + h.get('bytes', 4), h['owner'], tuple(h.get('shared_with', ())),
-                            symbol=h.get('handler', '')))
+                            symbol=h.get('handler', ''), requires_module=h.get('requires_module')))
     return out
 
 
 def all_areas(registry: dict, resources: dict, sites: dict[str, list[tuple[int, int]]]) -> list[Area]:
     """Everything any owner may change, for all modules and adapters together."""
     areas = [Area(b.lo, b.hi, b.owner, bank=True)
-             for b in collect_banks(registry, list(registry['modules']), include_nfp=True, include_spaf=True)]
+             for b in collect_banks(registry, list(registry['modules']), include_nfp=True, include_spaf=True, include_wav=True)]
     areas += [Area(lo, hi, 'compat:nfp', bank=True) for _, lo, hi in NFP_V052_UNRELOCATED_BANKS]
     areas += named_sites(resources)
     areas += [Area(lo, hi, owner) for owner, spans in sites.items() for lo, hi in spans]
@@ -89,6 +89,8 @@ def owners_for_plan(plan: dict) -> set[str]:
         owners.add('compat:nfp')
     if plan['compat_spaf_enabled']:
         owners.add('compat:spaf')
+    if plan.get('compat_wav_enabled'):
+        owners.add('compat:wav')
     return owners
 
 
@@ -98,8 +100,10 @@ def areas_for_plan(plan: dict) -> list[Area]:
     shared = shared_hooks(plan['zone_modules'], load_manifests(REPO_ROOT))
     areas = []
     for a in all_areas(load_registry(), load_resources(), load_patch_sites()):
-        if owners & {a.owner, *a.shared}:
-            chain = shared.get(a.lo) if a.symbol else None
+        if a.requires_module is not None and a.requires_module not in plan['enabled_modules']:
+            continue
+        chain = shared.get(a.lo) if a.symbol else None
+        if chain or owners & {a.owner, *a.shared}:
             areas.append(replace(a, owner=f'module:{chain[0][0]}', symbol=chain[0][1]['handler'],
                                  shared=(a.owner, *a.shared)) if chain else a)
     return areas
@@ -398,8 +402,9 @@ def audit_resources(root: Path = REPO_ROOT) -> list[str]:
     registry = load_registry(root / 'modules/registry.json')
     resources = load_resources(root / 'modules/resources.json')
     areas = all_areas(registry, resources, load_patch_sites(root / 'modules/patch_sites.json'))
-    owners = {'core', 'compat:nfp', 'compat:spaf', *(f'module:{m}' for m in registry['modules'])}
+    owners = {'core', *(f'compat:{a}' for a in registry['compat_adapters']), *(f'module:{m}' for m in registry['modules'])}
     named = {a.owner for a in areas} | {o for a in areas for o in a.shared} | {o for d in resources['dram'] for o in (d['owner'], *d.get('used_by', ()))}
+    named |= {f'module:{a.requires_module}' for a in areas if a.requires_module is not None}
     named |= {b['owner'] for spec in resources['flags'].values() for b in spec['bits']}
     automatic = load_manifests(root)
     problems = audit_shared_hooks(automatic, areas)
@@ -409,7 +414,11 @@ def audit_resources(root: Path = REPO_ROOT) -> list[str]:
         ('fixed DRAM blocks', any(f'module:{m}' in (d['owner'], *d.get('used_by', ())) for d in resources['dram']))) if used]
     problems += [f'Shared site {h["va"]} needs a reason' for kind in ('hooks', 'patches') for h in resources[kind]
                  if h.get('shared_with') and not h.get('why')]
-    return problems + audit_areas(areas) + audit_dram(resources, areas) + audit_flags(resources) \
+    # Both WAV implementations own the same shutter sites. build_plan rejects
+    # selecting both. Check each alternative against every other owner.
+    for excluded in ('module:card-wav', 'compat:wav'):
+        problems += audit_areas(a for a in areas if a.owner != excluded)
+    return problems + audit_dram(resources, areas) + audit_flags(resources) \
         + audit_sources(resources, root) + audit_placed_sources(root, automatic, [(a.lo, a.hi) for a in areas if a.bank])
 
 

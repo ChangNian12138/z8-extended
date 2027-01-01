@@ -21,6 +21,7 @@
 #include "z8_subject_select_abi.h"
 #include "z8_ai_hub_abi.h"
 #include "z8_ai_res_guard.h"
+#include "z8_people_link.h"
 #include "z8_faceprio_abi.h"
 #include "z8_p0_mbox_abi.h"
 #include "z8_ai_ui_abi.h"
@@ -2462,8 +2463,12 @@ static FP_P0_REID_HOOK_SEC int fp_eye_is_temple_false_pos(
         }
     }
 
-    /* Rule B1: Zero-cost LAND5/FACENP dual-eye cross-check with live Face (dx, dy) motion compensation */
-    if (l5 != NULL && (l5->flags & Z8_FP_L5_FL_VALID) != 0u && l5->iod_px >= 6u) {
+    /* Rule B1: Zero-cost LAND5/FACENP dual-eye cross-check with live Face (dx, dy) motion compensation.
+     * Skip Rule B1 on foreshortened single-eye profiles (<= 0.82 aspect) where occluded-side LAND5 lags! */
+    int32_t f_horiz = (rot_mode != 0u) ? fh : fw;
+    int32_t f_vert  = (rot_mode != 0u) ? fw : fh;
+    int is_profile_face = (eye_cnt == 1u && f_horiz * 100 <= 82 * f_vert) ? 1 : 0;
+    if (!is_profile_face && l5 != NULL && (l5->flags & Z8_FP_L5_FL_VALID) != 0u && l5->iod_px >= 6u) {
         int32_t mdx = 0, mdy = 0;
         if ((l5->flags & Z8_FP_L5_FL_HAS_FACE_REF) != 0u) {
             mdx = fcx - (int32_t)l5->face_cx;
@@ -2578,7 +2583,7 @@ static FP_P0_REID_HOOK_SEC uint64_t fp_call_ss_cb_sanitized(
                 if (ce->gen16 != 0u && g16 != 0u && ce->gen16 != g16) continue;
                 if (db->frame_id != 0u && ce->frame_id != 0u) {
                     int32_t age = (int32_t)(db->frame_id - ce->frame_id);
-                    if (age < -4 || age > 60) continue;
+                    if (age < -4 || age > 12) continue;
                 }
                 l5_ent = ce;
                 break;
@@ -2620,6 +2625,58 @@ static FP_P0_REID_HOOK_SEC uint64_t fp_call_ss_cb_sanitized(
     for (uint32_t k = 0u; k < n_masked; ++k) {
         db->groups[masked[k].gi].part_slot[masked[k].cat] = masked[k].slot;
     }
+    return ret;
+}
+
+/* No registered person leads: ask Nikon for the one that was held when AF was pressed, by the same
+ * direct-number command, while his number is not the one that Nikon has. */
+FP_P0_REID_HOOK_SEC static uint64_t fp_call_ss_cb_keeping(
+    uintptr_t                    fn_ptr,
+    uint32_t                     msg_id,
+    z8_selection_list_t         *sl,
+    volatile z8_faceprio_state_t *st
+) {
+    const z8_subject_db_t *db = fp_read_subject_db();
+    const int32_t gid = z8_people_number(db);
+    volatile int32_t *has = fp_ss_selected_gid();
+    const uint32_t cmd = fp_read_switch_cmd();
+    z8_rect16_t r = { 0, 0, 0, 0 };
+    const z8_subject_group_t *grp = (gid >= 0) ? fp_db_find_human_geom_ex(db, gid, 1, &r, (uint32_t *)0) : (const z8_subject_group_t *)0;
+
+    if (!grp || !fp_db_resolve_injectable_head_group(db, grp, (const z8_rect16_t *)0) ||
+        !has || *has == gid || !fp_ss_is_running() || fp_read_manual_active() != 0u ||
+        !(cmd == Z8_SW_CMD_AUTO_KEEP || cmd == Z8_SW_CMD_TOUCH_OR_AREA || cmd == Z8_SW_CMD_EYE_HOLD) ||
+        (cmd == Z8_SW_CMD_TOUCH_OR_AREA && fp_read_manual_override() == 1u && fp_read_af_area_mode() == 3u) ||
+        !fp_a0_rect_in_user_af_area(&r)) {
+        return fp_call_ss_cb_sanitized(fn_ptr, msg_id, sl, st);
+    }
+
+    const int32_t slot = fp_read_switch_slot(), arg = fp_read_direct_target_gid();
+    volatile z8_fp_a0b_handoff_t *a0b = fp_a0b_handoff();
+    a0b->magic          = Z8_FP_A0B_HANDOFF_MAGIC;
+    a0b->inject_gid     = gid;
+    a0b->saved_cmd      = cmd;
+    a0b->saved_slot     = slot;
+    a0b->saved_arg      = arg;
+    a0b->applied        = 0u;
+    a0b->yielded_manual = 0u;
+    a0b->armed          = 1u;
+    fp_write_direct_target_gid(gid);
+    fp_write_switch_cmd(Z8_SW_CMD_DIRECT_GID);
+    fp_dmb_ishst();
+
+    const uint64_t ret = fp_call_ss_cb_sanitized(fn_ptr, msg_id, sl, st);
+
+    a0b->armed = 0u;
+    if (a0b->yielded_manual != 0u) {        /* the user turned to somebody else in this very frame */
+        z8_people_forget();
+        return ret;
+    }
+    const uint32_t old_cmd = (a0b->applied != 0u) ? a0b->saved_cmd : cmd;
+    fp_write_switch_cmd(old_cmd);
+    fp_write_direct_target_gid((a0b->applied != 0u) ? a0b->saved_arg : arg);
+    fp_sync_ss_post_direct_gid(old_cmd, (a0b->applied != 0u) ? a0b->saved_slot : slot, grp, gid);
+    fp_dmb_ish();
     return ret;
 }
 
@@ -2681,7 +2738,7 @@ FP_R123_HIL_SECTION uint64_t z8_faceprio_a0_wrap_c(
     uint32_t mode = st->mode;
     if (!fp_nf_allowed(st) || mode == Z8_FP_MODE_OFF || mode > Z8_FP_MODE_REID) {
         fp_reset_reid_hyst_and_epoch(st, 0);
-        return fp_call_ss_cb_sanitized(fn_ptr, msg_id, sl, st);
+        return fp_call_ss_cb_keeping(fn_ptr, msg_id, sl, st);
     }
     if (mode != Z8_FP_MODE_REID) {
         fp_reset_reid_hyst_and_epoch(st, 0);
@@ -2799,7 +2856,7 @@ FP_R123_HIL_SECTION uint64_t z8_faceprio_a0_wrap_c(
         );
         if (target_gid < 0 && human_cnt == 0u) {
             a0->handled_frame_id = frame_id;
-            return fp_call_ss_cb_sanitized(fn_ptr, msg_id, sl, st);
+            return fp_call_ss_cb_keeping(fn_ptr, msg_id, sl, st);
         }
     }
 
@@ -2807,7 +2864,7 @@ FP_R123_HIL_SECTION uint64_t z8_faceprio_a0_wrap_c(
     int32_t orig_ss_gid = ss_gid_ptr ? *ss_gid_ptr : -1;
 
     if (target_gid < 0) {
-        uint64_t ret = fp_call_ss_cb_sanitized(fn_ptr, msg_id, sl, st);
+        uint64_t ret = fp_call_ss_cb_keeping(fn_ptr, msg_id, sl, st);
         int32_t post_ss = ss_gid_ptr ? *ss_gid_ptr : -1;
         a0->handled_frame_id = frame_id;
         a0->was_promoted     = 0u;
@@ -3421,9 +3478,9 @@ static int fp_tap_wanted(volatile const z8_faceprio_state_t *st) {
     const volatile z8_nf_ctrl_view_t *ctrl = fp_nf_ctrl();
     const int known = ctrl && ctrl->magic == Z8_NF_CTRL_MAGIC;
 
-    if (st->magic != Z8_FACEPRIO_STATE_MAGIC) return 0;
-    if ((st->flags & Z8_FP_FLAG_M1_AUTO_HD_TAP) != 0u) return !(known && ctrl->safe_bypass != 0u);
-    if (known && ctrl->safe_bypass == 0u && (__atomic_load_n(&ctrl->reserved[2], __ATOMIC_ACQUIRE) & 0x0Fu) != 0u) return 1;
+    if (st->magic != Z8_FACEPRIO_STATE_MAGIC || (known && ctrl->safe_bypass != 0u)) return 0;
+    if ((st->flags & Z8_FP_FLAG_M1_AUTO_HD_TAP) != 0u) return 1;
+    if (known && (__atomic_load_n(&ctrl->reserved[2], __ATOMIC_ACQUIRE) & 0x0Fu) != 0u) return 1;
     if (z8_bird_af_on()) return 1;
     return fp_nf_allowed_tap(st) &&
            (st->mode == Z8_FP_MODE_REID ||
@@ -3435,14 +3492,13 @@ static uint32_t fp_tap_ms(void) {
     uint64_t ticks, hz;
 
     __asm__ volatile("mrs %0, cntvct_el0\n\tmrs %1, cntfrq_el0" : "=r"(ticks), "=r"(hz));
-    return (uint32_t)(ticks / ((hz ? hz : 24000000u) / 1000u));
+    return (uint32_t)(ticks / ((hz >= 1000u ? hz : 24000000u) / 1000u));
 }
 
 static void fp_tap_picture(volatile z8_faceprio_state_t *st, uint32_t seq, const volatile struct live_planes *p) {
     volatile z8_l0_tap_sync_t *sync = (volatile z8_l0_tap_sync_t *)(uintptr_t)Z8_L0_TAP_SYNC_VA;
-    volatile Z8EnrollSharedBlock *en = z8_enroll_shared_state();
     const volatile z8_subject_db_t *db = fp_read_subject_db();
-    const uint32_t cv_frame = db && db->frame_id != 0u ? db->frame_id : 0u;
+    const uint32_t cv_frame = db ? db->frame_id : 0u;
 
     if (p->width == 0u || p->height == 0u || p->y_stride < p->width || p->uv_stride < p->width || p->y == 0u || p->uv == 0u) {
         st->tap_drops++;
@@ -3451,9 +3507,12 @@ static void fp_tap_picture(volatile z8_faceprio_state_t *st, uint32_t seq, const
     st->l0_tap.seq = seq - 1u;
     sync->seq = seq - 1u;
     fp_dmb_ishst();
+#ifndef Z8_NO_FACE_PRIORITY
+    volatile Z8EnrollSharedBlock *en = z8_enroll_shared_state();
     if (en->magic == Z8_ENROLL_SHARED_MAGIC) {
         en->tap_db_frame = st->reserved[Z8_FP_RES_ENROLL_ACTIVE_FLAG] != 0u || en->check_result == 1u ? cv_frame : 0u;
     }
+#endif
     st->l0_tap.completed_ms = fp_tap_ms();
     st->l0_tap.y_raw        = p->y;
     st->l0_tap.uv_raw       = p->uv;
@@ -3472,15 +3531,22 @@ static void fp_tap_picture(volatile z8_faceprio_state_t *st, uint32_t seq, const
 uint64_t z8_live_picture(uintptr_t step) {
     volatile z8_faceprio_state_t *st = fp_state();
     const uint64_t result = z8_live_picture_stock(step);
-    uintptr_t picture;
+    uintptr_t picture, settings, planes;
     uint32_t shown_on;
 
-    if (*(const volatile uint8_t *)(step + STEP_FAILED) != 0u || !fp_tap_wanted(st)) return result;
+    if (!step || (step & 7u) || *(const volatile uint8_t *)(step + STEP_FAILED) != 0u ||
+        !fp_tap_wanted(st)) return result;
     picture = *(const volatile uintptr_t *)(step + STEP_PICTURE);
-    shown_on = *(const volatile uint32_t *)(*(const volatile uintptr_t *)(picture + PICTURE_SETTINGS) + SHOWN_ON);
+    if (!picture || (picture & 7u)) return result;
+    settings = *(const volatile uintptr_t *)(picture + PICTURE_SETTINGS);
+    if (!settings || (settings & 3u)) return result;
+    shown_on = *(const volatile uint32_t *)(settings + SHOWN_ON);
     if ((shown_on & (ON_CAMERA | OUTSIDE)) == 0u) return result;
+    planes = *(const volatile uintptr_t *)(picture + ((shown_on & ON_CAMERA) != 0u
+                                                     ? PICTURE_ON_CAMERA : PICTURE_OUTSIDE));
+    if (!planes || (planes & 7u)) return result;
     fp_tap_picture(st, z8_l0_tap_seq_of(*(const volatile uint32_t *)(picture + PICTURE_NUMBER)),
-                   *(const volatile struct live_planes *const volatile *)(picture + ((shown_on & ON_CAMERA) != 0u ? PICTURE_ON_CAMERA : PICTURE_OUTSIDE)));
+                   (const volatile struct live_planes *)planes);
     z8_bird_af_pictured(picture, fp_tap_ms());
     return result;
 }

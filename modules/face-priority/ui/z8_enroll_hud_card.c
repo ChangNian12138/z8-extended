@@ -1805,7 +1805,7 @@ uint32_t z8_enroll_hud_measure_utf8_px(const char *utf8_str, int32_t tracking_de
         uint32_t cp = utf8_next_cp(&p);
         if (cp == 0u) break;
         const Z8EnrollGlyph20 *g = font20_find(cp);
-        int32_t adv = g ? (int32_t)g->advance : 10;
+        int32_t adv = g && g->codepoint >= 0x3000u ? 20 : (g ? (int32_t)g->advance : 10);
         adv += tracking_delta;
         if (adv < 4) adv = 4;
         w += adv;

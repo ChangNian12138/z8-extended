@@ -263,6 +263,25 @@ uint32_t z8_m1_u384_crc32(const uint8_t *data, uint32_t len) {
     return ~crc;
 }
 
+#ifdef Z8_WITH_POSE18
+static uint32_t crc32_masked_u32_field(uint8_t *buf, uint32_t len, uint32_t mask_off) {
+    uint8_t s0 = buf[mask_off + 0u], s1 = buf[mask_off + 1u];
+    uint8_t s2 = buf[mask_off + 2u], s3 = buf[mask_off + 3u];
+    buf[mask_off + 0u] = 0u;
+    buf[mask_off + 1u] = 0u;
+    buf[mask_off + 2u] = 0u;
+    buf[mask_off + 3u] = 0u;
+    uint32_t crc = z8_m1_u384_crc32(buf, len);
+    buf[mask_off + 0u] = s0;
+    buf[mask_off + 1u] = s1;
+    buf[mask_off + 2u] = s2;
+    buf[mask_off + 3u] = s3;
+    return crc;
+}
+
+static uint32_t crc32_header_masked_buf(uint8_t *hdr_tcm) {
+    return crc32_masked_u32_field(hdr_tcm, Z8_M1U384_HEADER_BYTES, 0x10u);
+#else
 static uint32_t crc32_header_masked_buf(uint8_t *hdr_tcm) {
     uint8_t s0 = hdr_tcm[0x10], s1 = hdr_tcm[0x11], s2 = hdr_tcm[0x12], s3 = hdr_tcm[0x13];
     hdr_tcm[0x10] = 0u;
@@ -275,6 +294,7 @@ static uint32_t crc32_header_masked_buf(uint8_t *hdr_tcm) {
     hdr_tcm[0x12] = s2;
     hdr_tcm[0x13] = s3;
     return crc;
+#endif
 }
 
 /* ============================================================================
@@ -293,7 +313,7 @@ uint32_t z8_m1_u384_validate_bundle(
         return Z8_M1_ERR_BAD_SIZE;
     }
 
-    Z8M1U384BundleHeader hdr_tcm __attribute__((aligned(32)));
+    static Z8M1U384BundleHeader hdr_tcm __attribute__((aligned(32)));
     copy_bytes((uint8_t *)&hdr_tcm, bundle_base, Z8_M1U384_HEADER_BYTES);
     const Z8M1U384BundleHeader *hdr = &hdr_tcm;
 
@@ -305,17 +325,35 @@ uint32_t z8_m1_u384_validate_bundle(
     if (is_m1 && hdr->version != Z8_M1U384_VERSION && hdr->version != Z8_BIRD_C2_VER_HD5) {
         return Z8_M1_ERR_BAD_VERSION;
     }
+#ifdef Z8_WITH_POSE18
+    if (is_bird && (hdr->version < 1u || hdr->version > Z8_BIRD_C2_VER_POSE8)) {
+#else
     if (is_bird && (hdr->version < 1u || hdr->version > Z8_BIRD_C2_VER_HD6_P3)) {
+#endif
         return Z8_M1_ERR_BAD_VERSION;
     }
 
+#ifdef Z8_WITH_POSE18
+    int is_pose8 = (is_bird && hdr->version == Z8_BIRD_C2_VER_POSE8);
+    int is_param = ((is_bird && (hdr->version == Z8_BIRD_C2_VER_HD5 || hdr->version == Z8_BIRD_C2_VER_HD6_P3)) ||
+                    (is_m1 && hdr->version == Z8_BIRD_C2_VER_HD5));
+    uint32_t exp_regs = is_pose8 ? Z8_M1U384_POSE8_REGS
+                                 : ((is_bird && hdr->version == Z8_BIRD_C2_VER_HD6_P3) ? 6u : 5u);
+    uint32_t min_reg_off = is_pose8 ? (Z8_M1U384_HEADER_BYTES + Z8_M1U384_POSE_EXT_BYTES)
+                                    : Z8_M1U384_HEADER_BYTES;
+#else
     int is_param = ((is_bird && (hdr->version == Z8_BIRD_C2_VER_HD5 || hdr->version == Z8_BIRD_C2_VER_HD6_P3)) ||
                     (is_m1 && hdr->version == Z8_BIRD_C2_VER_HD5));
     uint32_t exp_regs = (is_bird && hdr->version == Z8_BIRD_C2_VER_HD6_P3) ? 6u : 5u;
+#endif
 
     if (hdr->header_bytes != Z8_M1U384_HEADER_BYTES ||
         hdr->total_bytes > bundle_bytes ||
+#ifdef Z8_WITH_POSE18
+        hdr->total_bytes <= min_reg_off ||
+#else
         hdr->total_bytes <= Z8_M1U384_HEADER_BYTES ||
+#endif
         hdr->n_registries != exp_regs ||
         hdr->in_c != Z8_M1_IN_C) {
         return Z8_M1_ERR_BAD_SIZE;
@@ -365,9 +403,56 @@ uint32_t z8_m1_u384_validate_bundle(
         }
     }
 
+#ifdef Z8_WITH_POSE18
+    static Z8M1U384PoseExtHeader ext_tcm __attribute__((aligned(32)));
+    if (is_pose8) {
+        copy_bytes((uint8_t *)&ext_tcm, bundle_base + Z8_M1U384_HEADER_BYTES, Z8_M1U384_POSE_EXT_BYTES);
+        if (ext_tcm.ext_magic != Z8_M1U384_POSE_EXT_MAGIC ||
+            ext_tcm.ext_version != 1u ||
+            ext_tcm.ext_bytes != Z8_M1U384_POSE_EXT_BYTES) {
+            return Z8_M1_ERR_BAD_MAGIC;
+        }
+        if (crc32_masked_u32_field((uint8_t *)&ext_tcm, Z8_M1U384_POSE_EXT_BYTES, 0x0Cu) != ext_tcm.ext_crc32) {
+            return Z8_M1_ERR_HDR_CRC;
+        }
+        if (ext_tcm.pose_c != Z8_M1U384_POSE_CHANNELS ||
+            ext_tcm.pose_w != 48u || ext_tcm.pose_h != 32u) {
+            return Z8_M1_ERR_BAD_SIZE;
+        }
+        const uint32_t s3_bytes       = 64u * 32u * 48u * 2u;
+        const uint32_t stem_bytes     = s3_bytes + 48u * 2u;
+        const uint32_t down1_bytes    = 64u * 16u * 24u * 2u + 24u * 2u;
+        const uint32_t down2_bytes    = 64u * 8u * 12u * 2u;
+        const uint32_t feat24_bytes   = 64u * 16u * 24u * 2u;
+        const uint32_t pose_out_bytes = (uint32_t)ext_tcm.pose_c * (uint32_t)ext_tcm.pose_h * (uint32_t)ext_tcm.pose_w * 2u;
+        const uint32_t peak           = ext_tcm.pose_peak_bytes;
+        if (peak < Z8_M1_ARENA_REQUIRED_BYTES ||
+            peak > (Z8_M1U384_CDNN_HEAP_BYTES - 64u) ||
+            ((ext_tcm.off_pose_stem | ext_tcm.off_pose_down1 | ext_tcm.off_pose_down2 |
+              ext_tcm.off_pose_sum24 | ext_tcm.off_pose_up1 | ext_tcm.off_pose_sum48) & 31u) != 0u ||
+            (ext_tcm.off_pose_out & 63u) != 0u ||
+            ext_tcm.off_pose_stem  > (peak - stem_bytes) ||
+            ext_tcm.off_pose_down1 > (peak - down1_bytes) ||
+            ext_tcm.off_pose_down2 > (peak - down2_bytes) ||
+            ext_tcm.off_pose_sum24 > (peak - feat24_bytes) ||
+            ext_tcm.off_pose_up1   > (peak - feat24_bytes) ||
+            ext_tcm.off_pose_sum48 > (Z8_M1_OFF_BUF_S3_OUT - s3_bytes) ||
+            ext_tcm.off_pose_out   < (Z8_M1_OFF_BUF_S3_OUT + stem_bytes) ||
+            pose_out_bytes > peak ||
+            ext_tcm.off_pose_out   > (peak - pose_out_bytes)) {
+            return Z8_M1_ERR_ARENA_TOO_SMALL;
+        }
+    }
+
+    for (uint32_t i = 0u; i < exp_regs; ++i) {
+        const Z8M1U384RegEntry *re = (i < Z8_M1U384_MAX_REGS) ? &hdr->regs[i]
+                                                               : &ext_tcm.regs_ext[i - Z8_M1U384_MAX_REGS];
+        if (re->offset < min_reg_off ||
+#else
     for (uint32_t i = 0u; i < exp_regs; ++i) {
         const Z8M1U384RegEntry *re = &hdr->regs[i];
         if (re->offset < Z8_M1U384_HEADER_BYTES ||
+#endif
             re->size < 0x50u ||
             re->offset > hdr->total_bytes ||
             re->size > (hdr->total_bytes - re->offset)) {
@@ -796,13 +881,29 @@ uint32_t z8_m1_u384_init_registries(
     const Z8M1U384BundleHeader *hdr = (const Z8M1U384BundleHeader *)ctx->bundle_base;
     Z8M1ArenaLayout L;
     z8_m1_compute_arena_layout(hdr, &L);
+#ifdef Z8_WITH_POSE18
+    uint32_t req_arena = L.peak_bytes;
+    const Z8M1U384PoseExtHeader *ext = (const Z8M1U384PoseExtHeader *)(ctx->bundle_base + Z8_M1U384_HEADER_BYTES);
+    if (hdr->magic == Z8_BIRD_C2_MAGIC && hdr->version == Z8_BIRD_C2_VER_POSE8 &&
+        ext->pose_peak_bytes > req_arena) {
+        req_arena = ext->pose_peak_bytes;
+    }
+    if (ctx->arena_bytes < req_arena) {
+#else
     if (ctx->arena_bytes < L.peak_bytes) {
+#endif
         return Z8_M1_ERR_ARENA_TOO_SMALL;
     }
 
     uint32_t n_regs = hdr->n_registries;
     for (uint32_t i = 0u; i < n_regs; ++i) {
+#ifdef Z8_WITH_POSE18
+        uint32_t roff = (i < Z8_M1U384_MAX_REGS) ? hdr->regs[i].offset
+                                                 : ext->regs_ext[i - Z8_M1U384_MAX_REGS].offset;
+        uint8_t *reg_ptr = ctx->bundle_base + roff;
+#else
         uint8_t *reg_ptr = ctx->bundle_base + hdr->regs[i].offset;
+#endif
         if (ops->init_registry(ops->user, i, reg_ptr) != 0u) {
             return Z8_M1_ERR_INIT_REG;
         }
@@ -973,6 +1074,137 @@ uint32_t z8_m1_u384_run_inference(
     return Z8_M1_OK;
 }
 
+#ifdef Z8_WITH_POSE18
+uint32_t z8_m1_u384_run_pose_inference(
+    Z8M1U384Context          *ctx,
+    const Z8M1U384RuntimeOps *ops,
+    const uint8_t            *in_bgr_u8_chw
+) {
+    if (!ctx || !ops || !in_bgr_u8_chw ||
+        !ops->set_registry || !ops->update_task_buffers ||
+        !ops->execute_task || !ops->wait_task) {
+        return Z8_M1_ERR_BAD_PARAM;
+    }
+    if (!ctx->regs_initialized) {
+        uint32_t ist = z8_m1_u384_init_registries(ctx, ops);
+        if (ist != Z8_M1_OK) {
+            return ist;
+        }
+    }
+
+    const Z8M1U384BundleHeader *hdr = (const Z8M1U384BundleHeader *)ctx->bundle_base;
+    if (hdr->magic != Z8_BIRD_C2_MAGIC ||
+        hdr->version != Z8_BIRD_C2_VER_POSE8 ||
+        hdr->n_registries != Z8_M1U384_POSE8_REGS) {
+        return Z8_M1_ERR_BAD_VERSION;
+    }
+    const Z8M1U384PoseExtHeader *ext =
+        (const Z8M1U384PoseExtHeader *)(ctx->bundle_base + Z8_M1U384_HEADER_BYTES);
+    if (ext->ext_magic != Z8_M1U384_POSE_EXT_MAGIC) {
+        return Z8_M1_ERR_BAD_MAGIC;
+    }
+    if (ctx->arena_bytes < ext->pose_peak_bytes) {
+        return Z8_M1_ERR_ARENA_TOO_SMALL;
+    }
+
+    uint8_t *arena      = ctx->arena_base;
+    uint8_t *buf_in     = arena + Z8_M1_OFF_BUF_IN;
+    uint8_t *buf_stem   = arena + Z8_M1_OFF_BUF_STEM;
+    uint8_t *buf_s2c    = arena + Z8_M1_OFF_BUF_S2C;
+    uint8_t *buf_x_s3   = arena + Z8_M1_OFF_BUF_X_S3;
+    uint8_t *buf_s3_c2  = arena + Z8_M1_OFF_BUF_S3_C2;
+    uint8_t *buf_s3_out = arena + Z8_M1_OFF_BUF_S3_OUT;
+
+    uint8_t *p_stem     = arena + ext->off_pose_stem;
+    uint8_t *p_down1    = arena + ext->off_pose_down1;
+    uint8_t *p_down2    = arena + ext->off_pose_down2;
+    uint8_t *p_sum24    = arena + ext->off_pose_sum24;
+    uint8_t *p_up1      = arena + ext->off_pose_up1;
+    uint8_t *p_sum48    = arena + ext->off_pose_sum48;
+    uint8_t *p_out      = arena + ext->off_pose_out;
+
+    /* Step 0: Zero-FP 0-LSB uint8 [3,256,384] -> int16 [3,256,384] + 1 guard row */
+    m1_mark_stage(ctx, Z8_M1_STEP_PREPROC);
+    z8_m1_u384_u8_to_i16_chw(
+        (int16_t *)buf_in,
+        in_bgr_u8_chw,
+        hdr->input_lut,
+        3u * Z8_M1_IN_H * Z8_M1_IN_W,
+        Z8_M1_IN_W
+    );
+
+    uint32_t st = Z8_M1_OK;
+
+    /* Reg 0: Shared frozen backbone up to S3 [64,32,48] */
+    m1_mark_stage(ctx, Z8_M1_STEP_REG0);
+    uint8_t *reg0 = ctx->bundle_base + hdr->regs[0].offset;
+    if (ops->set_registry(ops->user, 0u, reg0) != 0u) return Z8_M1_ERR_SET_REG;
+    if ((st = patch_task_native(ops, 0u, reg0, 0u, buf_in,   buf_stem))  != Z8_M1_OK) return st;
+    if ((st = patch_task_native(ops, 0u, reg0, 1u, buf_stem, buf_s2c))   != Z8_M1_OK) return st;
+    if ((st = patch_task_native(ops, 0u, reg0, 2u, buf_stem, buf_s2c))   != Z8_M1_OK) return st;
+    if ((st = patch_task_native(ops, 0u, reg0, 3u, buf_s2c,  buf_x_s3))  != Z8_M1_OK) return st;
+    if ((st = patch_task_native(ops, 0u, reg0, 4u, buf_x_s3, buf_s3_c2)) != Z8_M1_OK) return st;
+    if ((st = patch_task_native(ops, 0u, reg0, 5u, buf_x_s3, buf_s3_c2)) != Z8_M1_OK) return st;
+    if ((st = kick_and_wait_reg(ops, 0u)) != Z8_M1_OK) return st;
+
+    const uint32_t n_s3 = 64u * 32u * 48u;
+    z8_m1_u384_bridge_add_leaky(
+        (int16_t *)buf_s3_out,
+        (const int16_t *)buf_x_s3,
+        (const int16_t *)buf_s3_c2,
+        n_s3,
+        1
+    );
+    zero_i16(((int16_t *)buf_s3_out) + n_s3, 48u);
+
+    /* Clear stride-2 guard rows after p_stem (48 i16) and p_down1 (24 i16) before Reg 5 hardware chain */
+    zero_i16(((int16_t *)p_stem)  + (64u * 32u * 48u), 48u);
+    zero_i16(((int16_t *)p_down1) + (64u * 16u * 24u), 24u);
+
+    /* Reg 5: 3-group Pose encoder (T0 stem 48x32x64 -> T1 down1 24x16x64 -> T2 down2 12x8x64) */
+    m1_mark_stage(ctx, Z8_M1_STEP_REG5);
+    uint8_t *reg5 = ctx->bundle_base + hdr->regs[5].offset;
+    if (ops->set_registry(ops->user, 5u, reg5) != 0u) return Z8_M1_ERR_SET_REG;
+    if ((st = patch_task_native(ops, 5u, reg5, 0u, buf_s3_out, p_stem))  != Z8_M1_OK) return st;
+    if ((st = patch_task_native(ops, 5u, reg5, 1u, p_stem,     p_down1)) != Z8_M1_OK) return st;
+    if ((st = patch_task_native(ops, 5u, reg5, 2u, p_down1,    p_down2)) != Z8_M1_OK) return st;
+    if ((st = kick_and_wait_reg(ops, 5u)) != Z8_M1_OK) return st;
+
+    /* Pose Bridge 1: 12x8 -> 24x16 nearest2x + saturating add (32B VPU+TCM fast path!) */
+    z8_m1_u384_bridge_nearest2x_add(
+        (int16_t *)p_sum24,
+        (const int16_t *)p_down1,
+        (const int16_t *)p_down2,
+        64u, 8u, 12u
+    );
+
+    /* Reg 6: 24x16x64 up1 (1 task) */
+    m1_mark_stage(ctx, Z8_M1_STEP_REG6);
+    uint8_t *reg6 = ctx->bundle_base + ext->regs_ext[0].offset;
+    if (ops->set_registry(ops->user, 6u, reg6) != 0u) return Z8_M1_ERR_SET_REG;
+    if ((st = patch_task_native(ops, 6u, reg6, 0u, p_sum24, p_up1)) != Z8_M1_OK) return st;
+    if ((st = kick_and_wait_reg(ops, 6u)) != Z8_M1_OK) return st;
+
+    /* Pose Bridge 2: 24x16 -> 48x32 nearest2x + saturating add (32B VPU+TCM universal fast path!) */
+    z8_m1_u384_bridge_nearest2x_add(
+        (int16_t *)p_sum48,
+        (const int16_t *)p_stem,
+        (const int16_t *)p_up1,
+        64u, 16u, 24u
+    );
+
+    /* Reg 7: 48x32x64 -> 48x32x96 (T0) -> 48x32x120 linear head (T1) */
+    m1_mark_stage(ctx, Z8_M1_STEP_REG7);
+    uint8_t *reg7 = ctx->bundle_base + ext->regs_ext[1].offset;
+    if (ops->set_registry(ops->user, 7u, reg7) != 0u) return Z8_M1_ERR_SET_REG;
+    if ((st = patch_task_native(ops, 7u, reg7, 0u, p_sum48, p_out)) != Z8_M1_OK) return st;
+    if ((st = patch_task_native(ops, 7u, reg7, 1u, p_sum48, p_out)) != Z8_M1_OK) return st;
+    if ((st = kick_and_wait_reg(ops, 7u)) != Z8_M1_OK) return st;
+
+    return Z8_M1_OK;
+}
+
+#endif
 /* ============================================================================
  * 6. Zero-Clobber Dual Postprocess Handoff (Animal [0:30] -> Vehicle [30:56])
  * ============================================================================ */

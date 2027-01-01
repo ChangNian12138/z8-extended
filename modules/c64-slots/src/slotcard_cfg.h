@@ -74,7 +74,13 @@ static inline uint32_t sc_cfg_crc32(const SlotCardDriveCfg *c) {
     raw[13] = 0u;
     raw[14] = 0u;
     raw[15] = 0u;
+#ifdef Z8_NO_C64_SLOTS
+    /* Shared drive selection outlives the optional extended slot store. */
+    extern uint32_t ext_crc32_ieee(const uint8_t *, uint32_t);
+    return ext_crc32_ieee(raw, SLTCARD_CFG_BYTES);
+#else
     return sc_crc32(0u, raw, SLTCARD_CFG_BYTES);
+#endif
 }
 
 static inline void sc_cfg_finalize(SlotCardDriveCfg *c, uint32_t seq, uint8_t drive_mode) {

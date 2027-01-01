@@ -234,7 +234,7 @@ static void test_bug1_native_rom_subject_abi(void) {
     fc.mbox.persons[0].leye_cv_w  = 7;   fc.mbox.persons[0].leye_cv_h  = 7;
     memset(&pkt, 0, sizeof(pkt));
     int32_t fslot = -1;
-    uint32_t frc = z8_fc2z_b1_apply_with_state(&fc, &pkt, &fslot, 384, 256, 51u, 0);
+    uint32_t frc = z8_fc2z_b1_apply_with_state(&fc, &pkt, &fslot, 384, 256, 51u, 0, 0u);
     assert((frc & (Z8_FC2Z_B1_RET_MUTATED | Z8_FC2Z_B1_RET_RC1_RESCUED | Z8_FC2Z_B1_RET_EYE_REFINED)) ==
            (Z8_FC2Z_B1_RET_MUTATED | Z8_FC2Z_B1_RET_RC1_RESCUED | Z8_FC2Z_B1_RET_EYE_REFINED));
     assert(fslot == 2);

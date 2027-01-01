@@ -2,7 +2,7 @@
 /*
  * Host ASan+UBSan verification of Z8UI LVGL page model generation (ext_z8ui_build_model)
  * with all five module-manifest menus (hs-rate, video-dual-card, dx-fx, gyroflow, dx-fx-sim):
- *   - 32-row Z8UI root layout without 14-row native truncation
+ *   - 32-row Z8UI root layout without 15-row native truncation
  *   - Per-module VIEW_FEATURE localized title and distinct page_id (0x100 + feature)
  *   - TOGGLE vs CHOICE vs LINK vs INFO widget kind mapping and checked state
  *   - Independent per-feature focus memory and safe-bypass hiding
@@ -214,7 +214,7 @@ int main(void) {
     assert(strcmp(m.rows[8u + z8_feature_menus].label, "Diagnostics & Reset") == 0);
 
     /* Native 0x5D5 fallback (strip_back == 0, safe_bypass == 0): must cap at
-     * EXT_CHILD_ROWS (14) by truncating dynamic items while preserving both
+     * EXT_CHILD_ROWS (15) by truncating dynamic items while preserving both
      * Diagnostics and Back rows intact. */
     u.z8ui_strip_back = 0u;
     u.z8ui_active = 0u;
@@ -223,9 +223,9 @@ int main(void) {
     assert(fb_cnt == EXT_CHILD_ROWS);
     assert(u.shown_count == EXT_CHILD_ROWS);
     for (uint32_t r = 0u; r < 8u; ++r) assert((u.shown[r] & 0x80u) == 0u);
-    for (uint32_t r = 8u; r < 12u; ++r) assert(u.shown[r] == (uint8_t)(0x80u | (r - 8u)));
-    assert(z8ui_page(VIEW_ROOT)->rows[u.shown[12]].kind == Z8UI_KIND_LINK);
-    assert(z8ui_page(VIEW_ROOT)->rows[u.shown[13]].kind == Z8UI_KIND_BACK);
+    for (uint32_t r = 8u; r < EXT_CHILD_ROWS - 2u; ++r) assert(u.shown[r] == (uint8_t)(0x80u | (r - 8u)));
+    assert(z8ui_page(VIEW_ROOT)->rows[u.shown[EXT_CHILD_ROWS - 2u]].kind == Z8UI_KIND_LINK);
+    assert(z8ui_page(VIEW_ROOT)->rows[u.shown[EXT_CHILD_ROWS - 1u]].kind == Z8UI_KIND_BACK);
 
     /* 2. VIEW_FEATURE for hs-rate (feature 0): unique page_id 0x100, localized title, 3 rows */
     u.view = VIEW_FEATURE;
@@ -422,7 +422,7 @@ int main(void) {
 
     /* 8. Non-first-open Z8UI failure fallback (first_open==0, relayout==0) must close
      *    the active host and reset u.bound=0 so apply_layout() still runs even when Z8UI
-     *    row_count and native 14-row fallback count are both 14 (5 dynamic modules). */
+     *    row_count and native 15-row fallback count are both 15 (6 dynamic modules). */
     u.view = VIEW_ROOT;
     u.bound = 1u;
     u.z8ui_active = 1u;

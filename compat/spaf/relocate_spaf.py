@@ -13,11 +13,6 @@ the old units, moves the AF title message id off 3137 to 0xFAD, dynamically
 chains the currently-installed menu text handler, and relocates the NFP v0.5.2
 opengate Q3 hook when it is present.
 
-``apply_spaf`` accepts an explicit ``bank_lo``/``bank_hi`` pair for packages
-whose default bank is occupied (for example D9 Unified Diag, where usb-diag
-``hil_lab`` owns 0x40ADD000..0x40AE6000; the D9 composition uses the free,
-alias-clean executable code-region bank 0x409AA000..0x409AD000).
-
 The adapter is applied after the normal z8-extended build has produced its
 final MAIN and before the final identity/build-id stamp, so the caller must
 re-stamp the identity afterwards.
@@ -29,23 +24,34 @@ import json
 import struct
 from pathlib import Path
 
+from core.pipeline.registry import load_registry
+
 BASE = 0x40160000
 MAIN_BYTES = 0x4E0495D
 
-# Registered, alias-free bank (modules/registry.json -> compat_adapters.spaf).
-BANK_LO = 0x40948000
-BANK_HI = 0x4094B000
+
+# The allocator, writer and alias audit must all use the same bank.
+def _spaf_bank() -> tuple[int, int]:
+    bank, = load_registry()['compat_adapters']['spaf']['relocated_banks']
+    lo, hi = int(bank['lo'], 16), int(bank['hi'], 16)
+    if (bank['name'] != 'spaf_core' or lo % 4096 or hi - lo != 0x3000
+            or not BASE <= lo < hi <= BASE + MAIN_BYTES):
+        raise ValueError('Expected one aligned 12 KiB spaf_core bank inside MAIN')
+    return lo, hi
+
+
+BANK_LO, BANK_HI = _spaf_bank()
 CORE_VA = BANK_LO
 CORE_OLD_VA = 0x401A0000
-ARENA_VA = 0x40949000
+ARENA_VA = BANK_LO + 0x1000
 ARENA_OLD_VA = 0x401E4000
 ARENA_END = ARENA_VA + 7600
 
 # Tail stubs inside the same bank.
-CHAIN_SHIM = 0x4094ADD0
-GATE_TEXT = 0x4094AE00
-GATE_S1 = 0x4094AE70
-GATE_S2 = 0x4094AF00
+CHAIN_SHIM = BANK_HI - 0x230
+GATE_TEXT = BANK_HI - 0x200
+GATE_S1 = BANK_HI - 0x190
+GATE_S2 = BANK_HI - 0x100
 
 TEXT_HOOK_VA = 0x4032E130
 SPAF_TEXT_OFF = 0x40              # text handler entry inside the core
@@ -122,6 +128,89 @@ def _encode_b(pc: int, target: int, link: bool = False) -> int:
     if delta % 4 or not -(1 << 27) <= delta < (1 << 27):
         raise ValueError(f'branch out of range: {pc:#x} -> {target:#x}')
     return (0x94000000 if link else 0x14000000) | ((delta >> 2) & 0x03FFFFFF)
+
+
+# v36-lite redirects the mask reads away from its initialized template to two
+# saved words. An untouched word reads as zero. Keep the two pages independent
+# and only use the existing transaction when the user actually toggles a row.
+PHOTO_DEFAULT = 0x5F0
+VIDEO_DEFAULT = 0x6F0
+EXPLICIT_EMPTY = 1 << 31  # no row uses this bit, even on an older reader
+MASK_BASE = 0xA03D49D04
+MASK_AF = 0x40F411F8       # tst w8, w9 after photo/video selection
+MASK_PHOTO = 0x40F413B8    # photo checkbox load
+MASK_VIDEO = 0x40F413D4    # video checkbox load
+MASK_TOGGLE = 0x40F414CC   # eor after a validated row selection
+
+
+def _mask_context() -> dict[int, bytes]:
+    """Validate the v36-lite fields, page selection, row bits and store boundary."""
+    return {
+        0x44ECB668: struct.pack('<3I', 0x3146415A, PHOTO_DEFAULT, VIDEO_DEFAULT),
+        0x40F41208: struct.pack('<Q', MASK_BASE),
+        0x40F414F8: struct.pack('<5Q', MASK_BASE, 0x4327A528, 0x4327A500, 0x4327A92C, 0x4327A910),
+        0x4327A528: struct.pack('<10I', 1, 2, 4, 8, 16, 32, 64, 128, 256, 1024),
+        0x4327A92C: struct.pack('<7I', 1, 16, 32, 64, 128, 512, 1024),
+        # AF uses photo when w24 is zero, then passes through the original
+        # subject type (which may itself be off) or zero.
+        MASK_AF - 20: struct.pack('<5I', 0x5800012E, 0xB94005C9, 0xB94009CC, 0x7100031F, 0x1A8C0129),
+        MASK_AF + 4: struct.pack('<I', 0x1A9F114B),
+        0x40F413AC: struct.pack('<I', 0x58000A69),   # ldr x9, mask base literal
+        0x40F41464: struct.pack('<I', 0x580004B5),   # ldr x21, same literal
+        0x40F41480: struct.pack('<I', 0x910012B5),   # add x21, x21, #4
+        0x40F414A0: struct.pack('<I', 0x910022B5),   # add x21, x21, #8
+        MASK_TOGGLE - 8: struct.pack('<2I', 0xB8745ACA, 0xB94002AB),
+        MASK_TOGGLE + 4: struct.pack('<I', 0xB90002AB),  # str w11, [x21]
+    }
+
+
+def _mask_code() -> dict[int, tuple[bytes, bytes]]:
+    """Map each site and its private in-bank continuation to (expected, final)."""
+    def mov(reg: int, value: int) -> int:
+        return 0x52800000 | (value << 5) | reg       # movz Wreg, #value
+
+    def resolve(reg: int, *default: int) -> list[int]:
+        # Resolve zero lazily. Compare with EXPLICIT_EMPTY using only the
+        # destination register, preserving all other registers and NZCV.
+        flip = 0x52010000 | (reg << 5) | reg        # eor Wreg, Wreg, #0x80000000
+        return [0x35000000 | ((len(default) + 1) << 5) | reg, *default,
+                flip, 0x34000040 | reg, flip]       # cbz Wreg, +8
+
+    af = 0x6A09011F        # tst w8, w9
+    photo = 0xB9400534     # ldr w20, [x9, #4]
+    video = 0xB9400934     # ldr w20, [x9, #8]
+    toggle = 0x4A0A016B    # eor w11, w11, w10
+    blocks = (
+        (MASK_AF, af, [
+            *resolve(9, mov(9, VIDEO_DEFAULT), 0x35000058,  # cbnz w24, +8
+                     mov(9, PHOTO_DEFAULT)), af]),
+        (MASK_PHOTO, photo, [photo, *resolve(20, mov(20, PHOTO_DEFAULT))]),
+        (MASK_VIDEO, video, [video, *resolve(20, mov(20, VIDEO_DEFAULT))]),
+        (MASK_TOGGLE, toggle, [
+            # Bit 2 of the checked word address is clear for photo, set for video.
+            *resolve(11, mov(11, PHOTO_DEFAULT), 0x36100055,  # tbz w21, #2, +8
+                     mov(11, VIDEO_DEFAULT)),
+            toggle, 0x3500004B, 0x52B0000B]),  # cbnz w11, +8 / mov w11, #EXPLICIT_EMPTY
+    )
+    out = {}
+    dest = CORE_VA + 0x700  # after the pinned 1552-byte core, before the arena
+    for site, original, words in blocks:
+        words.append(_encode_b(dest + 4 * len(words), site + 4))
+        blob = struct.pack(f'<{len(words)}I', *words)
+        if dest + len(blob) > ARENA_VA:
+            raise ValueError('SPAF mask helper overlaps arena')
+        out[site] = (struct.pack('<I', original), struct.pack('<I', _encode_b(site, dest)))
+        out[dest] = (bytes(len(blob)), blob)
+        dest += len(blob)
+    return out
+
+
+def _check_masks(image: bytes | bytearray, *, final: bool) -> None:
+    expected = _mask_context()
+    expected.update({va: pair[int(final)] for va, pair in _mask_code().items()})
+    for va, data in expected.items():
+        if image[va - BASE:va - BASE + len(data)] != data:
+            raise ValueError(f'Incorrect SPAF mask {"output" if final else "preimage"} at {va:#x}')
 
 
 def _movz_movk(reg: int, value: int) -> list[int]:
@@ -206,34 +295,33 @@ def _relocate_unit(buf: bytes, old_va: int, new_va: int,
                              (word & ~(0x7FFFF << 5)) | ((delta & 0x7FFFF) << 5))
         elif (word & 0x9F000000) == 0x10000000:  # ADR
             imm = (((word >> 5) & 0x7FFFF) << 2) | ((word >> 29) & 3)
-            if imm & 0x200000:
-                imm -= 0x400000
+            if imm & 0x100000:
+                imm -= 0x200000
             target = pc_old + imm
             new_target = _remap_address(target, mappings)
-            if (new_target - pc_new) != (target - pc_old):
-                delta = new_target - pc_new
-                if not -(1 << 20) <= delta < (1 << 20):
-                    raise ValueError(f'ADR out of range at {pc_old:#x}')
-                val = delta & 0x1FFFFF
-                struct.pack_into('<I', out, off,
-                                 (word & ~((0x7FFFF << 5) | (3 << 29))) |
-                                 ((val >> 2) << 5) | ((val & 3) << 29))
+            delta = new_target - pc_new
+            if not -(1 << 20) <= delta < (1 << 20):
+                raise ValueError(f'ADR out of range at {pc_old:#x}')
+            val = delta & 0x1FFFFF
+            struct.pack_into('<I', out, off,
+                             (word & ~((0x7FFFF << 5) | (3 << 29))) |
+                             ((val >> 2) << 5) | ((val & 3) << 29))
         elif (word & 0x9F000000) == 0x90000000:  # ADRP
             imm = (((word >> 5) & 0x7FFFF) << 2) | ((word >> 29) & 3)
-            if imm & 0x200000:
-                imm -= 0x400000
+            if imm & 0x100000:
+                imm -= 0x200000
             target = (pc_old & ~0xFFF) + (imm << 12)
             new_target = _remap_address(target, mappings)
-            if (new_target - (pc_new & ~0xFFF)) != (target - (pc_old & ~0xFFF)):
-                delta = new_target - (pc_new & ~0xFFF)
-                if delta % 0x1000:
-                    raise ValueError(f'ADRP target not page aligned at {pc_old:#x}')
-                val = delta >> 12
-                if not -(1 << 20) <= val < (1 << 20):
-                    raise ValueError(f'ADRP out of range at {pc_old:#x}')
-                struct.pack_into('<I', out, off,
-                                 (word & ~((0x7FFFF << 5) | (3 << 29))) |
-                                 ((val >> 2) << 5) | ((val & 3) << 29))
+            delta = new_target - (pc_new & ~0xFFF)
+            if delta % 0x1000:
+                raise ValueError(f'ADRP target not page aligned at {pc_old:#x}')
+            val = delta >> 12
+            if not -(1 << 20) <= val < (1 << 20):
+                raise ValueError(f'ADRP out of range at {pc_old:#x}')
+            val &= 0x1FFFFF
+            struct.pack_into('<I', out, off,
+                             (word & ~((0x7FFFF << 5) | (3 << 29))) |
+                             ((val >> 2) << 5) | ((val & 3) << 29))
     return bytes(out)
 
 
@@ -282,6 +370,72 @@ def _relocate_q3(image: bytearray, q3: dict) -> None:
                      _encode_b(q3['ret_va'], site + 4 + BASE))
 
 
+def _validate_rows(rows: list, stock: bytes, *, patches: bool) -> None:
+    """All offsets belong to the stock MAIN, including entries skipped by this adapter."""
+    if not isinstance(rows, list):
+        raise ValueError('Expected a SPAF entry list')
+    used = set()
+    names = set()
+    for row in rows:
+        try:
+            va, off = int(row['va'], 16), int(row['file_offset'], 16)
+            data = bytes.fromhex(row['new_hex' if patches else 'bytes'])
+            if patches:
+                name, width, old = row['name'], row['width'], bytes.fromhex(row['old_hex'])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError('Malformed SPAF entry') from exc
+        if (va != BASE + off or off < 0 or off % 4 or not data or len(data) % 4
+                or off + len(data) > len(stock)):
+            raise ValueError(f'Invalid SPAF offset or size at {va:#x}')
+        words = range(off, off + len(data), 4)
+        if not used.isdisjoint(words):
+            raise ValueError(f'Overlapping SPAF entries at {va:#x}')
+        used.update(words)
+        if patches:
+            if not isinstance(name, str) or not name or name in names:
+                raise ValueError('Missing or duplicate SPAF patch name')
+            names.add(name)
+            if (type(width) is not int or width != len(data) or len(old) != width
+                    or old != stock[off:off + width]):
+                raise ValueError(f'Invalid SPAF patch width or stock preimage at {va:#x}')
+
+
+def _load_data(repo: Path, stock: bytes) -> tuple[list, list, bytes, bytes, dict]:
+    inputs = {}
+    for name in ('af0447-spans-lite.json', 'patches-lite.json', 'core_lite.bin', 'arena_v35.bin'):
+        raw = (repo / 'data' / name).read_bytes()
+        inputs[name] = raw.replace(b'\r\n', b'\n') if name.endswith('.json') else raw
+    spans_doc = json.loads(inputs['af0447-spans-lite.json'])
+    patches_doc = json.loads(inputs['patches-lite.json'])
+    if (not isinstance(spans_doc, dict) or not isinstance(patches_doc, dict)
+            or spans_doc.get('schema') != 'z8-af0447-spans-lite/v1'
+            or patches_doc.get('schema') != 'z8-af0447-v36lite-patches/v1'
+            or patches_doc.get('stock_sha256') != hashlib.sha256(stock).hexdigest()):
+        raise ValueError('Wrong SPAF schema or stock MAIN')
+    spans, patches = spans_doc.get('spans'), patches_doc.get('patches')
+    _validate_rows(spans, stock, patches=False)
+    _validate_rows(patches, stock, patches=True)
+    core, arena = inputs['core_lite.bin'], inputs['arena_v35.bin']
+    if spans_doc.get('count') != len(spans) or len(core) != 1552 or len(arena) != 7600:
+        raise ValueError('Invalid SPAF entry count or unit sizes')
+    digests = {name: hashlib.sha256(raw).hexdigest() for name, raw in inputs.items()}
+    if digests != load_registry()['compat_adapters']['spaf']['input_sha256']:
+        raise ValueError('SPAF v36-lite data differs from the reviewed upstream files')
+    return spans, patches, core, arena, digests
+
+
+def _language_shared(image: bytearray, stock: bytes, nfp_enabled: bool) -> bool:
+    from core.pipeline.share_tables import pair
+    if nfp_enabled:
+        from compat.nfp.apply_nfp import STRING_TABLES
+        languages = pair(image, 0)
+        if languages[0] != STRING_TABLES or not languages[1] or languages != pair(image, 35):
+            raise ValueError('Invalid NFP shared language 35 table')
+    elif pair(image, 35)[0] != pair(stock, 35)[0]:
+        raise ValueError('Unexpected language 35 pointer without NFP')
+    return nfp_enabled
+
+
 def _lift_bird_hooks(image: bytearray, stock: bytes) -> dict[int, int]:
     """Put the stock instructions back under the hooks of modules/bird-af, and return the hooks."""
     hooks = {}
@@ -306,17 +460,6 @@ def _place_bird_hooks(image: bytearray, stock: bytes, hooks: dict[int, int]) -> 
             if _branch_target(_u32(image, moved - BASE), moved) != _branch_target(_u32(stock, off), va):
                 raise SystemExit(f'the call of {va:#x} is not at {moved:#x}')
             struct.pack_into('<I', image, moved - BASE, _encode_b(moved, _branch_target(hook, va), True))
-
-
-def _load_data(repo: Path) -> tuple[list, list, bytes, bytes]:
-    data = repo / 'data'
-    spans = json.loads((data / 'af0447-spans-lite.json').read_text(encoding='utf-8'))['spans']
-    patches = json.loads((data / 'patches-lite.json').read_text(encoding='utf-8'))['patches']
-    core = (data / 'core_lite.bin').read_bytes()
-    arena = (data / 'arena_v35.bin').read_bytes()
-    if len(core) != 1552 or len(arena) != 7600:
-        raise SystemExit('unexpected single-point unit sizes')
-    return spans, patches, core, arena
 
 
 def _safe_test(va: int) -> tuple[list[int], int, int]:
@@ -346,16 +489,16 @@ def _patch_safe_branches(code: list[int], idx_cbnz: int, idx_bne: int, bypass_id
     code[idx_bne] = 0x54000001 | (((bypass_off - idx_bne * 4) >> 2) << 5)
 
 
-def _text_gate(spaf_entry: int, live_handler: int, gate_va: int | None = None) -> bytes:
+def _text_gate(spaf_entry: int, text_target: int, gate_va: int | None = None) -> bytes:
     gate_va = GATE_TEXT if gate_va is None else gate_va
     code, idx_cbnz, idx_bne = _safe_test(gate_va)
     branch_idx = len(code)
     code.append(0x14000000)                 # b spaf_entry
     bypass_idx = len(code)
-    code.append(0x14000000)                 # b live_handler
+    code.append(0x14000000)                 # b text_target
     _patch_safe_branches(code, idx_cbnz, idx_bne, bypass_idx)
     code[branch_idx] = _encode_b(gate_va + branch_idx * 4, spaf_entry)
-    code[bypass_idx] = _encode_b(gate_va + bypass_idx * 4, live_handler)
+    code[bypass_idx] = _encode_b(gate_va + bypass_idx * 4, text_target)
     return b''.join(struct.pack('<I', w) for w in code)
 
 
@@ -388,7 +531,7 @@ def _s2_gate(gate_va: int | None = None, arena_va: int | None = None) -> bytes:
     return b''.join(struct.pack('<I', w) for w in code)
 
 
-def _chain_shim(live_handler: int, shim_va: int | None = None) -> bytes:
+def _chain_shim(text_target: int, shim_va: int | None = None) -> bytes:
     shim_va = CHAIN_SHIM if shim_va is None else shim_va
     code: list[int] = [
         0x2A1503E0 | (21 << 16),            # mov w0, w21
@@ -399,49 +542,63 @@ def _chain_shim(live_handler: int, shim_va: int | None = None) -> bytes:
         _ldp_x(22, 21, 0x10),               # ldp x22,x21,[sp,#0x10]
         _ldp_x(29, 30, 0x30, writeback=True),  # ldp x29,x30,[sp],#0x30
     ]
-    code.append(_encode_b(shim_va + len(code) * 4, live_handler))
+    code.append(_encode_b(shim_va + len(code) * 4, text_target))
     return b''.join(struct.pack('<I', w) for w in code)
 
 
-def apply_spaf(img: bytearray, stock_main: bytes, repo: Path, *,
-               bank_lo: int = BANK_LO, bank_hi: int = BANK_HI) -> dict:
-    """Apply the single-point AF layer to ``img`` (final z8-extended MAIN).
+def verify_hooks(image: bytes | bytearray, receipt: dict) -> None:
+    """Check normal and fallback destinations in the finished image, including the miss path."""
+    _check_masks(image, final=True)
+    handler = int(receipt['text_chain_target'], 16)
+    miss = CORE_VA + SPAF_TEXT_MISS_OFF
+    for va, data in (
+        (TEXT_HOOK_VA, struct.pack('<I', _encode_b(TEXT_HOOK_VA, GATE_TEXT))),
+        (miss, struct.pack('<I', _encode_b(miss, CHAIN_SHIM))),
+        (S1_SITE_VA, struct.pack('<I', _encode_b(S1_SITE_VA, GATE_S1, link=True))),
+        (S2_SITE_VA, struct.pack('<I', _encode_b(S2_SITE_VA, GATE_S2))),
+        (CHAIN_SHIM, _chain_shim(handler)),
+        (GATE_TEXT, _text_gate(CORE_VA + SPAF_TEXT_OFF, handler)),
+        (GATE_S1, _s1_gate()),
+        (GATE_S2, _s2_gate()),
+    ):
+        if image[va - BASE:va - BASE + len(data)] != data:
+            raise ValueError(f'Incorrect SPAF hook or continuation at {va:#x}')
+    q3 = receipt['nfp_q3']
+    if q3 is not None:
+        relocated = Q3_RELOC_SITE + BASE
+        if (_u32(image, Q3_RELOC_SITE) != _encode_b(relocated, q3['stub'])
+                or _u32(image, q3['ret_va'] - BASE) != _encode_b(q3['ret_va'], relocated + 4)):
+            raise ValueError('Incorrect SPAF/NFP Q3 continuation')
 
-    ``bank_lo``/``bank_hi`` select the 12 KiB code bank.  The default is the
-    registered spaf_core bank; an explicit pair is allowed for layouts where
-    that bank is occupied (D9 usb-diag hil_lab uses 0x40ADD000..0x40AE6000).
-    """
+
+def apply_spaf(img: bytearray, stock_main: bytes, repo: Path, *, nfp_enabled: bool = False) -> dict:
+    """Apply the single-point AF layer in the registered spaf_core bank."""
     if len(img) < MAIN_BYTES or len(stock_main) != MAIN_BYTES:
         raise SystemExit('unexpected MAIN length')
-    if bank_lo & 0xFFF or bank_lo + 0x1000 & 0xFFF:
-        raise SystemExit('spaf bank must be 4 KiB aligned (core and arena are ADRP targets)')
-    if bank_hi - bank_lo < 0x3000:
-        raise SystemExit('spaf bank must be at least 12 KiB')
-    spans, patches, core, arena = _load_data(repo)
+    spans, patches, core, arena, digests = _load_data(repo, stock_main)
+    shared = _language_shared(img, stock_main, nfp_enabled)
+    if (_u32(img, S1_SITE_VA - BASE) != _encode_b(S1_SITE_VA, S1_ORIGINAL_VA, link=True)
+            or _u32(img, S2_SITE_VA - BASE) != S2_ORIGINAL_CMP):
+        raise ValueError('SPAF producer or dual-box site differs from stock')
 
-    core_va = bank_lo
-    arena_va = bank_lo + 0x1000
-    arena_end = arena_va + len(arena)
-    chain_shim = bank_hi - 0x230
-    gate_text = bank_hi - 0x200
-    gate_s1 = bank_hi - 0x190
-    gate_s2 = bank_hi - 0x100
-
-    if any(img[bank_lo - BASE:bank_hi - BASE]):
+    if any(img[BANK_LO - BASE:BANK_HI - BASE]):
         raise SystemExit('spaf bank is not zero before applying the overlay')
 
     mappings = [
-        (CORE_OLD_VA, CORE_OLD_VA + len(core), core_va),
-        (ARENA_OLD_VA, ARENA_OLD_VA + len(arena), arena_va),
+        (CORE_OLD_VA, CORE_OLD_VA + len(core), CORE_VA),
+        (ARENA_OLD_VA, ARENA_OLD_VA + len(arena), ARENA_VA),
     ]
 
     # Dynamic menu-text chain target (z8-extended already hooked 0x4032E130).
-    live_handler = _branch_target(_u32(img, TEXT_HOOK_VA - BASE), TEXT_HOOK_VA)
-    if live_handler is None:
+    text_target = _branch_target(_u32(img, TEXT_HOOK_VA - BASE), TEXT_HOOK_VA)
+    if (text_target is None or _u32(img, TEXT_HOOK_VA - BASE) >> 26 != 0x05
+            or not BASE <= text_target < BASE + len(img)):
         raise SystemExit('0x4032E130 is not a branch in this build')
 
     # NFP Q3 hook is detected before the large AF span overwrites its site.
     q3 = _detect_nfp_q3(img)
+    if nfp_enabled != (q3 is not None):
+        raise ValueError('SPAF Q3 hook does not match NFP selection')
 
     image = bytearray(img)
     bird_hooks = _lift_bird_hooks(image, stock_main)
@@ -459,9 +616,7 @@ def apply_spaf(img: bytearray, stock_main: bytes, repo: Path, *,
         title_hits += hits
         old = stock_main[off:off + len(new)]
         cur = bytes(image[off:off + len(new)])
-        if va == LANG35_PTR_VA and cur != old:
-            # --with-nfp + share_tables.py already relocated language 35; keep it intact.
-            # On pure builds (cur == old), apply the span so language 35 redirects to language 0.
+        if va == LANG35_PTR_VA and shared:
             continue
         if cur == new:
             continue
@@ -486,9 +641,7 @@ def apply_spaf(img: bytearray, stock_main: bytes, repo: Path, *,
         new, hits = _migrate_title_id(new)
         title_hits += hits
         cur = bytes(image[off:off + len(new)])
-        if va == LANG35_PTR_VA and cur != old:
-            # --with-nfp + share_tables.py already relocated language 35; keep it intact.
-            # On pure builds (cur == old), apply the span so language 35 redirects to language 0.
+        if va == LANG35_PTR_VA and shared:
             continue
         if cur == new:
             continue
@@ -502,56 +655,68 @@ def apply_spaf(img: bytearray, stock_main: bytes, repo: Path, *,
     _place_bird_hooks(image, stock_main, bird_hooks)
 
     # Core/arena relocation with dynamic title-id migration.
-    core_new = _relocate_unit(core, CORE_OLD_VA, core_va, mappings)
-    arena_new = _relocate_unit(arena, ARENA_OLD_VA, arena_va, mappings)
+    core_new = _relocate_unit(core, CORE_OLD_VA, CORE_VA, mappings)
+    arena_new = _relocate_unit(arena, ARENA_OLD_VA, ARENA_VA, mappings)
     core_new, hits = _migrate_title_id(core_new)
     title_hits += hits
     arena_new, hits = _migrate_title_id(arena_new)
     title_hits += hits
-    if any(image[core_va - BASE:core_va - BASE + len(core_new)]):
+    if any(image[CORE_VA - BASE:CORE_VA - BASE + len(core_new)]):
         raise SystemExit('core target region is not zero')
-    if any(image[arena_va - BASE:arena_va - BASE + len(arena_new)]):
+    if any(image[ARENA_VA - BASE:ARENA_VA - BASE + len(arena_new)]):
         raise SystemExit('arena target region is not zero')
-    image[core_va - BASE:core_va - BASE + len(core_new)] = core_new
-    image[arena_va - BASE:arena_va - BASE + len(arena_new)] = arena_new
+    image[CORE_VA - BASE:CORE_VA - BASE + len(core_new)] = core_new
+    image[ARENA_VA - BASE:ARENA_VA - BASE + len(arena_new)] = arena_new
 
+    text_gate = _text_gate(CORE_VA + SPAF_TEXT_OFF, text_target)
     tail = [
-        (chain_shim, _chain_shim(live_handler, chain_shim)),
-        (gate_text, _text_gate(core_va + SPAF_TEXT_OFF, live_handler, gate_text)),
-        (gate_s1, _s1_gate(gate_s1, arena_va)),
-        (gate_s2, _s2_gate(gate_s2, arena_va)),
+        (CHAIN_SHIM, _chain_shim(text_target, CHAIN_SHIM)),
+        (GATE_TEXT, text_gate),
+        (GATE_S1, _s1_gate(GATE_S1, ARENA_VA)),
+        (GATE_S2, _s2_gate(GATE_S2, ARENA_VA)),
     ]
     for va, blob in tail:
-        if va < arena_end or va + len(blob) > bank_hi:
+        if va < ARENA_END or va + len(blob) > BANK_HI:
             raise SystemExit(f'tail region {va:#x} overlaps arena or bank end')
         if any(image[va - BASE:va - BASE + len(blob)]):
             raise SystemExit(f'tail region {va:#x} is not zero')
         image[va - BASE:va - BASE + len(blob)] = blob
 
     # Patch miss block -> shim, text head -> gate, S1/S2 -> gates.
-    struct.pack_into('<I', image, core_va - BASE + SPAF_TEXT_MISS_OFF,
-                     _encode_b(core_va + SPAF_TEXT_MISS_OFF, chain_shim))
+    struct.pack_into('<I', image, CORE_VA - BASE + SPAF_TEXT_MISS_OFF,
+                     _encode_b(CORE_VA + SPAF_TEXT_MISS_OFF, CHAIN_SHIM))
     struct.pack_into('<I', image, TEXT_HOOK_VA - BASE,
-                     _encode_b(TEXT_HOOK_VA, gate_text))
+                     _encode_b(TEXT_HOOK_VA, GATE_TEXT))
     struct.pack_into('<I', image, S1_SITE_VA - BASE,
-                     _encode_b(S1_SITE_VA, gate_s1, link=True))
+                     _encode_b(S1_SITE_VA, GATE_S1, link=True))
     struct.pack_into('<I', image, S2_SITE_VA - BASE,
-                     _encode_b(S2_SITE_VA, gate_s2))
+                     _encode_b(S2_SITE_VA, GATE_S2))
 
-    img[:] = image
-    return {
+    _check_masks(image, final=False)
+    for va, (_, data) in _mask_code().items():
+        image[va - BASE:va - BASE + len(data)] = data
+
+    receipt = {
+        'mask_defaults': {'photo': PHOTO_DEFAULT, 'video': VIDEO_DEFAULT,
+                          'explicit_empty': EXPLICIT_EMPTY, 'write_on_read': False},
         'spans_applied': applied_spans,
         'patches_applied': applied_patches,
         'title_id_touchpoints': title_hits,
-        'bank_lo': hex(bank_lo),
-        'bank_hi': hex(bank_hi),
-        'core_va': hex(core_va),
-        'arena_va': hex(arena_va),
-        'chain_shim': hex(chain_shim),
-        'gate_text': hex(gate_text),
-        'gate_s1': hex(gate_s1),
-        'gate_s2': hex(gate_s2),
-        'live_ui_menu_text': hex(live_handler),
+        'bank_lo': hex(BANK_LO),
+        'bank_hi': hex(BANK_HI),
+        'core_va': hex(CORE_VA),
+        'arena_va': hex(ARENA_VA),
+        'chain_shim': hex(CHAIN_SHIM),
+        'gate_text': hex(GATE_TEXT),
+        'text_gate_resume': hex(GATE_TEXT + len(text_gate) - 4),
+        'gate_s1': hex(GATE_S1),
+        'gate_s2': hex(GATE_S2),
+        'text_chain_target': hex(text_target),
+        'input_sha256': digests,
+        'language_35_shared': shared,
         'nfp_q3': q3,
         'safe_bypass_gated': ['menu-text', 'producer-S1', 'dualbox-S2'],
     }
+    verify_hooks(image, receipt)
+    img[:] = image
+    return receipt

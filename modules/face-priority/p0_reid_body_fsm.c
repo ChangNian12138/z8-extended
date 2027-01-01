@@ -1295,7 +1295,10 @@ P0_BODY_SEC(p0_reid_body_fsm_step) void p0_reid_body_fsm_step(
             return;
         }
 
-        if (cfg->allow_kin_reassoc && ctx->shadow.valid && ctx->shadow.coast_age <= 12u) {
+        /* A face nobody has recognized yet may continue the lock when the track got a new number. While the old
+         * track still has its head, that face belongs to somebody else. */
+        if (cfg->allow_kin_reassoc && ctx->shadow.valid && ctx->shadow.coast_age <= 12u &&
+            (in->tick_flags & P0_TICK_FLAG_VIP_HEAD_TRACKED) == 0u) {
             int32_t kin_gate = p0b_clamp32(((ref_w * 3) >> 2) + (int32_t)ctx->shadow.coast_age + 8, 20, 56);
             int32_t eff_kin  = p0b_min32(kin_gate, max_dist);
             int64_t kin_d2   = (int64_t)eff_kin * (int64_t)eff_kin;

@@ -4,11 +4,12 @@
 
 [ui 子模块](../ui)记录已测试的 z8-ui 提交。默认固件构建和原厂行表预览仍可独立使用。开发 UI 或运行完整主机测试时需要初始化子模块。
 
+默认固件沿用原厂的 15 行控制器。主机快照使用七个示例模块，依次打开选项、模块页和「更多扩展」。测试另覆盖 0、5、6、7、20 个模块以及两种安全模式。选项页每次先打开父菜单。插件选择器每页容纳 12 项，分别保存背屏和取景器选择。`--ui-direct-paint` 编译直绘入口，插件管理、卡包加载和 LVGL 仍需单独适配。
+
 ## 复现固定版本
 
 ```sh
-git clone -b feat/ui-framework --recurse-submodules https://github.com/YCX81/z8-extended.git
-cd z8-extended
+git submodule update --init -- ui
 git submodule status -- ui
 bash tests/ui/paint.sh
 bash tests/ui/menu.sh check

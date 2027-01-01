@@ -393,18 +393,37 @@ static void test_registration_panels(void) {
         memset(pixels+n,0xa5,16);
         z8_p0_guide_render_rgba(pixels,w,h,0,0);
         assert(pixels[4*(w*(h/2)+w/2)+3]==0);
-        assert(pixels[3]==255 && pixels[4*w*60+3]==96);
+        assert(pixels[3]==96 && pixels[4*w*60+3]==96);
         unsigned side=((w<h?w:h)/2)&~1u;
         unsigned x=(w-side)/2,y=(h-side)/2;
         assert(pixels[4*(w*y+x)+3]==96);             /* outside the arc */
         assert(pixels[4*(w*y+x+side/6)+3]==255);    /* white bracket */
         assert(pixels[4*(w*y+x+side/2)+3]==0);      /* open edge */
         for(unsigned j=0;j<16;j++) assert(pixels[n+j]==0xa5);
-        z8_p0_direct_confirm_render_rgba(pixels,w,h,Z8_P0_DIR_CONFIRM,0,1,
-            i==4?Z8_P0_DIR_FLAG_FROM_ALBUM:0,1,NULL,0,0,NULL);
-        assert(pixels[3]==255);
-        for(unsigned j=0;j<16;j++) assert(pixels[n+j]==0xa5);
+        /* The message box stays below the frame. */
+        assert(pixels[4*(w*(h-20)+w/2)+3]>=204 && pixels[4*(w*(y+side+2)+w/2)+3]==96);
+        const unsigned phases[]={Z8_P0_DIR_EXTRACTING,Z8_P0_DIR_CONFIRM,Z8_P0_DIR_SAVING,Z8_P0_DIR_DONE,Z8_P0_DIR_ERROR};
+        for(unsigned k=0;k<5;k++) {
+            memset(pixels,0x5a,n);
+            z8_p0_direct_confirm_render_rgba(pixels,w,h,phases[k],0,1,
+                i==4?Z8_P0_DIR_FLAG_FROM_ALBUM:0,NULL,0,0,NULL);
+            assert(pixels[3]==0); /* The view stays visible around the rounded box. */
+            unsigned l=0,row=h/2;
+            while(l<w && !pixels[4*(w*row+l)+3]) ++l;
+            assert(l<w/4 && pixels[4*(w*row+l+1)]==120 && pixels[4*(w*row+l+1)+3]==255);
+            assert(pixels[4*(w*row+l+6)+3]==(phases[k]==Z8_P0_DIR_CONFIRM?255:204));
+            for(unsigned j=0;j<16;j++) assert(pixels[n+j]==0xa5);
+        }
     }
+}
+
+/* Every page names a person by position. Only a real name replaces that. */
+static void test_person_names(void) {
+    char a[24],b[24];
+    assert(!strcmp(z8_face_person(a,2,"VIP 7"),z8_face_person(b,2,NULL)));
+    assert(!strcmp(z8_face_person(a,2,""),"人物 2"));
+    assert(!strcmp(z8_face_person(a,2,"ANNA"),"ANNA"));
+    assert(z8_enroll_hud_count_missing_glyphs(z8_face_person(a,8,NULL))==0u);
 }
 
 static void test_persistent_fp_hud_and_60x60_badge(void) {
@@ -498,8 +517,10 @@ static void test_face_reg_bugfixes_and_batch(void) {
         P0_F20_DIR_BTN_FINISH,
         P0_F20_DIR_BTN_NEXT_SHOT,
         P0_F20_DIR_BTN_NEXT_ALBUM,
-        P0_F20_DIR_FOOTER_BATCH,
-        P0_F20_DIR_FOOTER_ALB_NEXT
+        P0_F20_DIR_ASK_NEW,
+        P0_F20_DIR_KNOWN,
+        P0_F20_ENABLED_OK,
+        P0_F20_DISABLED_OK
     };
     for (unsigned i = 0u; i < sizeof(new_labels) / sizeof(new_labels[0]); ++i) {
         assert(z8_enroll_hud_count_missing_glyphs(new_labels[i]) == 0u);
@@ -835,21 +856,32 @@ static void test_face_reg_bugfixes_and_batch(void) {
         z8_p0_grid_host_state.dir_c2.direct_phase   = Z8_P0_DIR_DONE;
         uint8_t raw[0x60]; uint32_t dec[8];
         memset(raw, 0, sizeof(raw)); memset(dec, 0, sizeof(dec));
-        /* First press OK (default focus_btn=1 -> [再拍一张]) emits Z8_P0_DIR_OP_CONTINUE */
+        /* OK continues. LEFT and RIGHT do nothing, there is no movable focus. MENU finishes. */
         raw[0x2Au] = 1u;
         assert(z8_p0_direct_handle_keys(raw, dec) == 1);
         assert(z8_p0_grid_host_state.dir_c0.btn_op == Z8_P0_DIR_OP_CONTINUE);
-        /* Release, press LEFT -> focus_btn=0 ([完成]), press OK -> Z8_P0_DIR_OP_CANCEL */
-        raw[0x2Au] = 0u;
-        assert(z8_p0_direct_handle_keys(raw, dec) == 1);
-        raw[0x23u] = 1u; /* LEFT */
-        assert(z8_p0_direct_handle_keys(raw, dec) == 1);
-        assert(z8_p0_grid_host_state.dir_c0.focus_btn == 0u);
-        raw[0x23u] = 0u;
-        assert(z8_p0_direct_handle_keys(raw, dec) == 1);
-        raw[0x2Au] = 1u; /* OK */
-        assert(z8_p0_direct_handle_keys(raw, dec) == 1);
-        assert(z8_p0_grid_host_state.dir_c0.btn_op == Z8_P0_DIR_OP_CANCEL);
+        uint32_t pressed = z8_p0_grid_host_state.dir_c0.btn_seq;
+        assert(z8_p0_direct_handle_keys(raw, dec) == 1); /* held */
+        const struct { uint8_t key; uint32_t phase, op; } presses[] = {
+            {0x23u, Z8_P0_DIR_DONE, 0}, {0x43u, Z8_P0_DIR_DONE, Z8_P0_DIR_OP_CANCEL},
+            {0x23u, Z8_P0_DIR_CONFIRM, 0}, {0x2Au, Z8_P0_DIR_CONFIRM, Z8_P0_DIR_OP_CONFIRM},
+            {0x43u, Z8_P0_DIR_CONFIRM, Z8_P0_DIR_OP_CANCEL}, {0x23u, Z8_P0_DIR_ERROR, 0},
+            {0x2Au, Z8_P0_DIR_ERROR, Z8_P0_DIR_OP_RESHOOT}, {0x43u, Z8_P0_DIR_ERROR, Z8_P0_DIR_OP_CANCEL},
+            {0x2Au, Z8_P0_DIR_SAVING, 0}, {0x43u, Z8_P0_DIR_SAVING, 0}
+        };
+        for (unsigned i = 0u; i < sizeof(presses) / sizeof(presses[0]); ++i) {
+            memset(raw, 0, sizeof(raw)); memset(dec, 0, sizeof(dec));
+            z8_p0_grid_host_state.dir_c2.direct_phase = presses[i].phase;
+            assert(z8_p0_direct_handle_keys(raw, dec) == 1);
+            assert(z8_p0_grid_host_state.dir_c0.btn_seq == pressed);
+            raw[presses[i].key] = 1u;
+            assert(z8_p0_direct_handle_keys(raw, dec) == 1);
+            if (presses[i].op) {
+                ++pressed;
+                assert(z8_p0_grid_host_state.dir_c0.btn_op == presses[i].op);
+            }
+            assert(z8_p0_grid_host_state.dir_c0.btn_seq == pressed);
+        }
         /* Render DONE screen across all 5 canvas sizes (album batch, shoot batch, 4/4 complete) */
         static uint8_t pixels[720*480*4 + 16];
         const unsigned sizes[][2] = {{720,480},{480,720},{672,504},{504,672},{600,380}};
@@ -858,11 +890,11 @@ static void test_face_reg_bugfixes_and_batch(void) {
             memset(pixels + n, 0xA5, 16u);
             z8_p0_direct_confirm_render_rgba(pixels, w, h, Z8_P0_DIR_DONE, 0u, 1u,
                 (1u << 1u) | Z8_P0_DIR_FLAG_BATCH_CONT | (i == 4u ? Z8_P0_DIR_FLAG_FROM_ALBUM : 0u),
-                1u, NULL, 0u, 0u, &vault);
+                NULL, 0u, 0u, &vault);
             for (unsigned j = 0u; j < 16u; ++j) assert(pixels[n + j] == 0xA5u);
             z8_p0_direct_confirm_render_rgba(pixels, w, h, Z8_P0_DIR_DONE, 0u, 1u,
                 (4u << 1u) | (i == 4u ? Z8_P0_DIR_FLAG_FROM_ALBUM : 0u),
-                1u, NULL, 0u, 0u, &vault);
+                NULL, 0u, 0u, &vault);
             for (unsigned j = 0u; j < 16u; ++j) assert(pixels[n + j] == 0xA5u);
         }
         /* Reset host mailboxes so subsequent HUD tests observe clean dormant state */
@@ -1255,7 +1287,7 @@ static void test_trash_delete_confirm_and_ok_disp_flow(void) {
     /* 1. Verify all new delete-confirm & footer labels have 0 missing glyphs */
     const char *lbls[] = {
         P0_F20_DEL_CONFIRM_Q, P0_F20_DEL_CONFIRM_CANCEL, P0_F20_DEL_CONFIRM_YES,
-        P0_F20_FOOT_OCC_TOP, P0_F20_FOOT_OCC_OTHER
+        P0_F20_DEL_PERSON, P0_F20_KEY_MENU, P0_F20_KEY_DELETE, P0_F20_SAMPLES
     };
     for (unsigned i = 0u; i < sizeof(lbls) / sizeof(lbls[0]); ++i) {
         assert(z8_enroll_hud_count_missing_glyphs(lbls[i]) == 0u);
@@ -1312,6 +1344,19 @@ static void test_trash_delete_confirm_and_ok_disp_flow(void) {
     assert(p0_face_grid_handle_key_mask(&st, slots, P0_KEY_MENU, 1, 50u, &ev));
     assert(st.mode == P0_GRID_MODE_BROWSE);
 
+    /* The delete row opens the same dialog. A second OK never deletes. */
+    assert(p0_face_grid_handle_key_mask(&st, slots, 0u, 1, 51u, &ev));
+    assert(p0_face_grid_handle_key_mask(&st, slots, P0_KEY_OK, 1, 52u, &ev));
+    st.action_cursor = P0_QACT_DELETE;
+    for (unsigned i = 0u; i < 2u; ++i) {
+        assert(p0_face_grid_handle_key_mask(&st, slots, 0u, 1, 53u, &ev));
+        assert(p0_face_grid_handle_key_mask(&st, slots, P0_KEY_OK, 1, 54u, &ev));
+        assert(ev.action == P0_GRID_ACT_NONE);
+        assert(st.mode == (i ? P0_GRID_MODE_ACTIONS : P0_GRID_MODE_DEL_CONFIRM));
+    }
+    assert(p0_face_grid_handle_key_mask(&st, slots, 0u, 1, 54u, &ev));
+    assert(p0_face_grid_handle_key_mask(&st, slots, P0_KEY_MENU, 1, 54u, &ev));
+
     /* In BROWSE: DISP on slot #2 directly opens Sample Inspector */
     assert(p0_face_grid_handle_key_mask(&st, slots, 0u, 1, 55u, &ev));
     assert(p0_face_grid_handle_key_mask(&st, slots, P0_KEY_DISP, 1, 60u, &ev));
@@ -1335,13 +1380,12 @@ static void test_trash_delete_confirm_and_ok_disp_flow(void) {
     memset(rgba + P0_GRID_BYTES, 0xA5, 16u);
     p0_face_grid_render_rgba(&st, &vault, slots, 310u, rgba);
     for (unsigned j = 0u; j < 16u; ++j) assert(rgba[P0_GRID_BYTES + j] == 0xA5u);
-    /* Border pixel at (90, 107) must be #787878 (120,120,120) */
-    const uint8_t *bp = rgba + (107u * P0_GRID_W + 90u) * 4u;
+    /* Stock message box: 480x165 centred, grey edge, red (!) at the top. */
+    const uint8_t *bp = rgba + (190u * P0_GRID_W + 61u) * 4u;
     assert(bp[0] == 120u && bp[1] == 120u && bp[2] == 120u);
-    /* Red (!) warning icon bbox (280..320, 123..163) must contain #F04848 pixels */
     unsigned red_px = 0u;
-    for (uint32_t yy = 123u; yy <= 163u; ++yy) {
-        for (uint32_t xx = 280u; xx <= 320u; ++xx) {
+    for (uint32_t yy = 108u; yy <= 160u; ++yy) {
+        for (uint32_t xx = 276u; xx <= 324u; ++xx) {
             const uint8_t *rp = rgba + (yy * P0_GRID_W + xx) * 4u;
             if (rp[0] >= 200u && rp[1] <= 90u && rp[2] <= 90u) red_px++;
         }
@@ -1446,6 +1490,7 @@ int main(void) {
     test_album_face_fit();
     test_supplement_pages();
     test_registration_panels();
+    test_person_names();
     test_face_reg_bugfixes_and_batch();
     test_trash_delete_confirm_and_ok_disp_flow();
     test_module_c_enroll_crop_geom_and_gates();

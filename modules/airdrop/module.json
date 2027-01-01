@@ -1,0 +1,62 @@
+{
+  "schema": "z8-extended.module/v1",
+  "id": "airdrop",
+  "units": [
+    "src/z8_airdrop_ctrl.c",
+    "src/z8_airdrop_ui.c",
+    "src/z8_airdrop_c311.c",
+    "src/z8_airdrop_hooks.S"
+  ],
+  "include": ["include"],
+  "exports": [],
+  "config": {
+    "magic": "ZAD2",
+    "apply": "z8_airdrop_apply",
+    "values": [{"key": "mode", "max": 1}]
+  },
+  "menu": {
+    "key": "mode",
+    "title": {"en": "AirDrop", "sc": "AirDrop", "tc": "AirDrop", "ja": "AirDrop"},
+    "help": {
+      "en": "Tap AirDrop on the playback monitor\nto send a JPEG or HEIF to a Mac.\nSelect a device, then select Send.\nRequires FWEXT/AIRDROP.BIN.",
+      "sc": "回放时轻触显示屏上的 AirDrop，\n选择 Mac，然后选择发送。\n支持 JPEG 和 HEIF。\n需有 FWEXT/AIRDROP.BIN。",
+      "tc": "重播時輕觸螢幕上的 AirDrop，\n選擇 Mac，再選擇傳送。\n支援 JPEG 和 HEIF。\n需有 FWEXT/AIRDROP.BIN。",
+      "ja": "再生画面の AirDrop をタッチし、\nMac を選んで送信します。\nJPEG と HEIF に対応しています。\nFWEXT/AIRDROP.BIN が必要です。"
+    }
+  },
+  "events": {
+    "shutdown": "z8_airdrop_on_shutdown",
+    "resume": "z8_airdrop_on_resume",
+    "card": "z8_airdrop_on_card"
+  },
+  "hooks": [
+    {
+      "va": "0x4067E8F0",
+      "stock": "ff4302d1",
+      "kind": "B",
+      "handler": "z8_ad_hook_touch",
+      "why": "Still Playback touch handler prologue sub sp, sp, #144 (0x4065cd90)"
+    },
+    {
+      "va": "0x4065D420",
+      "stock": "ff8301d1",
+      "kind": "B",
+      "handler": "z8_ad_hook_key",
+      "why": "Still Playback pb55_event prologue sub sp, sp, #96 (covers all 10 callsites)"
+    },
+    {
+      "va": "0x40618B6C",
+      "stock": "d2bef597",
+      "kind": "BL",
+      "handler": "z8_ad_hook_loop",
+      "why": "Playback main loop bl 0x403886b4"
+    },
+    {
+      "va": "0x402AB0DC",
+      "stock": "690640f9",
+      "kind": "B",
+      "handler": "z8_ad_hook_l0_c2",
+      "why": "OSD L0 C2 pre-scanout ldr x9, [x19, #8]"
+    }
+  ]
+}

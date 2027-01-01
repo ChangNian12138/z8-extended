@@ -265,7 +265,12 @@ void z8_face_insp_release_heap_buf(void);
 #define Z8_FACE_ICON_TRASH  3u
 #define Z8_FACE_ICON_MENU   4u
 #define Z8_FACE_ICON_STAR   5u
-#define Z8_FACE_ICON_COUNT  6u
+#define Z8_FACE_ICON_NEXT   6u
+#define Z8_FACE_ICON_COUNT  7u
+
+/* Text of the stock popups on a 480 line canvas. */
+#define Z8_FACE_EM 37
+enum { Z8_FACE_DLG_ASK, Z8_FACE_DLG_ERROR, Z8_FACE_DLG_DONE, Z8_FACE_DLG_FACE };
 
 void z8_face_corners(uint8_t *,int,int,int,int,int,int,int,int,uint32_t);
 void z8_face_text_rgb(uint8_t *,uint32_t,uint32_t,int,int,int,const char *,int,uint8_t,uint8_t,uint8_t);
@@ -279,6 +284,20 @@ void     z8_font20_draw_utf8_buf(uint8_t *rgba, uint32_t w, uint32_t h,
                                  const char *s, int32_t tracking_delta,
                                  uint8_t r, uint8_t g, uint8_t b);
 uint32_t z8_font20_measure_utf8(const char *s, int32_t tracking_delta);
+
+/* Parts of the stock popups, shared by the registration pages. */
+void z8_face_fill(uint8_t *rgba,uint32_t w,uint32_t h,int x,int y,int bw,int bh,uint32_t rgb);
+void z8_face_box(uint8_t *rgba,uint32_t w,uint32_t h,int l,int t,int r,int b,unsigned alpha);
+void z8_face_line(uint8_t *rgba,uint32_t w,uint32_t h,int left,int right,int cy,
+                  const char *s,int size,uint32_t rgb);
+int  z8_face_hint(uint8_t *rgba,uint32_t w,uint32_t h,int right,int cy,unsigned icon,const char *text);
+void z8_face_row(uint8_t *rgba,uint32_t w,uint32_t h,int l,int t,int r,const char *text,
+                 int selected,int next);
+void z8_face_dialog(uint8_t *rgba,uint32_t w,uint32_t h,int icon,const char *text,const char *more,
+                    unsigned key,const char *hint,unsigned key2,const char *hint2);
+const char *z8_face_person(char out[24],unsigned person,const char *label);
+/* Framed person mark on a 240 x 240 grid: 0 clear, 1 frame, 2 person. */
+uint32_t z8_face_mark_at(int32_t x,int32_t y);
 
 #ifdef __cplusplus
 }

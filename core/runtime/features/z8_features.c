@@ -6,7 +6,7 @@
 
 extern uint32_t ext_crc32_ieee(const uint8_t *p, uint32_t n);
 
-/* Two files take turns, and the newer valid one counts. A failed write leaves the older one. */
+/* Two logical records per module. The active FWEXT store publishes shared snapshots. */
 typedef struct {
     uint32_t magic;
     uint16_t version;
@@ -82,6 +82,22 @@ static void apply(uint32_t feature)
     }
 }
 
+#ifndef Z8_ALL_CONFIGS_PERSIST
+static uint32_t session_epoch;
+
+uint32_t z8_features_session_epoch(void)
+{
+    return __atomic_load_n(&session_epoch, __ATOMIC_ACQUIRE);
+}
+
+static void expire_session(void)
+{
+    __atomic_add_fetch(&session_epoch, 1u, __ATOMIC_RELEASE);
+}
+#else
+static inline void expire_session(void) {}
+#endif
+
 void z8_features_load(void)
 {
     for (uint32_t n = 0; n < z8_feature_count; n++) {
@@ -94,6 +110,10 @@ void z8_features_load(void)
         __atomic_store_n(&s->changed, 0u, __ATOMIC_RELEASE);
         for (uint32_t i = 0; i < Z8_FEATURE_VALUES; i++)
             set(n, i, 0);
+#ifndef Z8_ALL_CONFIGS_PERSIST
+        if (!f->file[0])
+            continue;  /* Never import a previous session from either slot. */
+#endif
         for (uint32_t slot = 0; f->values && slot < 2u; slot++) {
             SettingsFile file;
 
@@ -106,6 +126,7 @@ void z8_features_load(void)
             }
         }
     }
+    expire_session();
     __atomic_store_n(&g_system, Z8_SYSTEM_READY, __ATOMIC_RELEASE);
     for (uint32_t n = 0; n < z8_feature_count; n++)
         apply(n);
@@ -128,6 +149,10 @@ uint32_t z8_features_save(void)
         if (!__atomic_load_n(&s->changed, __ATOMIC_ACQUIRE))
             continue;
         __atomic_store_n(&s->changed, 0u, __ATOMIC_SEQ_CST);
+#ifndef Z8_ALL_CONFIGS_PERSIST
+        if (!f->file[0])
+            continue;
+#endif
         for (uint32_t i = 0; i < sizeof file; i++)
             raw[i] = 0;
         file.magic = f->magic;
@@ -150,6 +175,7 @@ uint32_t z8_features_save(void)
 
 void z8_features_reset(void)
 {
+    expire_session();
     if (z8_system_state() != Z8_SYSTEM_READY)
         return;
     for (uint32_t n = 0; n < z8_feature_count; n++) {
@@ -164,6 +190,7 @@ void z8_features_reset(void)
 
 void z8_features_off(void)
 {
+    expire_session();
     __atomic_store_n(&g_system, Z8_SYSTEM_STOCK, __ATOMIC_RELEASE);
     for (uint32_t n = 0; n < z8_feature_count; n++)
         apply(n);
@@ -182,11 +209,21 @@ void z8_features_press(uint32_t feature, const Z8FeatureRow *row)
     uint8_t values[Z8_FEATURE_VALUES];
     uint32_t next;
 
-    if (!row->count || z8_system_state() != Z8_SYSTEM_READY)
+    if (feature >= z8_feature_count || !row || !row->count ||
+        row->value >= z8_features[feature].values || z8_system_state() != Z8_SYSTEM_READY)
         return;
     z8_features_get(feature, values);
     next = values[row->value] + 1u;
-    set(feature, row->value, next < row->count ? next : 0);
+    z8_features_select(feature, row, next < row->count ? next : 0);
+}
+
+void z8_features_select(uint32_t feature, const Z8FeatureRow *row, uint32_t choice)
+{
+    if (feature >= z8_feature_count || !row || choice >= row->count ||
+        row->value >= z8_features[feature].values || choice > z8_features[feature].max[row->value] ||
+        z8_system_state() != Z8_SYSTEM_READY)
+        return;
+    set(feature, row->value, choice);
     __atomic_store_n(&z8_feature_state[feature].changed, 1u, __ATOMIC_SEQ_CST);
     apply(feature);
 }
@@ -203,6 +240,12 @@ int z8_features_store(void (*feature_apply)(const uint8_t *values), const uint8_
                 return 0;
         if (z8_system_state() != Z8_SYSTEM_READY)
             return 0;
+#ifndef Z8_ALL_CONFIGS_PERSIST
+        /* Even a same-mode write can race a card edge and restore stale
+         * auxiliary permissions. Only the GUI edits this group. */
+        if (!f->file[0])
+            return 0;
+#endif
         for (uint32_t i = 0; i < f->values; i++)
             set(n, i, values[i]);
         __atomic_store_n(&z8_feature_state[n].changed, 1u, __ATOMIC_SEQ_CST);
@@ -246,8 +289,30 @@ uint32_t z8_features_choice(const Z8FeatureRow *row, const uint8_t *values)
     return any != 0;
 }
 
+#ifndef Z8_ALL_CONFIGS_PERSIST
+void z8_features_revoke_session(void)
+{
+    expire_session();
+    for (uint32_t n = 0; n < z8_feature_count; n++) {
+        const Z8Feature *f = &z8_features[n];
+
+        if (!f->values || f->file[0])
+            continue;
+        for (uint32_t i = 0; i < f->values; i++)
+            set(n, i, 0);
+        __atomic_store_n(&z8_feature_state[n].changed, 0u, __ATOMIC_RELEASE);
+        apply(n);  /* Revoke before notifying any lifecycle handler. */
+    }
+}
+#endif
+
 void z8_features_event(uint32_t event)
 {
+#ifndef Z8_ALL_CONFIGS_PERSIST
+    if (event == Z8_EVENT_START || event == Z8_EVENT_CARD ||
+        event == Z8_EVENT_SHUTDOWN || event == Z8_EVENT_RESUME)
+        z8_features_revoke_session();
+#endif
     for (uint32_t i = 0; i < z8_feature_event_count; i++)
         if (z8_feature_events[i].event == event)
             z8_feature_events[i].handler();

@@ -1,127 +1,87 @@
 # Architecture & ROM Bank Layout
 
-`z8-extended` separates firmware responsibilities into three strictly disjoint layers so that every feature can evolve independently without cross-repository coupling or upstream forking:
+The repository separates shared runtime code, selectable features and external adapters.
 
 ```text
 z8-extended/
 ├── core/               # Pure-EL1 runtime base, Layer 0 preview, display binding, CJK font, standalone .bin codec
-├── modules/            # Self-contained feature modules (lut-3d, bird-af, usb-diag and all modules with a module.json can be left out)
-└── compat/nfp/         # External non-fork compatibility adapter & packager for upstream XinmiaoZhao/NikonFirmwarePatch v0.5.2
+├── modules/            # Selectable features and their build recipes
+└── compat/             # Registered external adapters for NFP, SPAF and card WAV
 ```
 
-## Disjoint ROM Bank Allocation (`MAIN` Base `0x40160000`, `C 4.71` / `04.71.p3`)
+## External compatibility
 
-Every module and optional external compatibility layer owns strictly non-overlapping ROM caves enforced by `core/pipeline/registry.py`, `core/pipeline/builder.py`, and `verify.py`.
+Each external checkout has one entry in `modules/registry.json`. Combine the
+adapter flags in one build from stock. A firmware version or a set of flags
+does not need its own adapter. The source audit rejects unregistered adapter
+directories. Each plan reserves the banks for its active adapters.
 
-In `C 4.71` (`04.71.p3`), **`+118.75 KiB`** of additional zero-collision ROM capacity is unlocked across **9 `reserve_*` banks** while strictly guarding the NFP Log recording workspace:
+SPAF uses the registered `spaf_core` range in builds with and without USB
+diagnostics. Card WAV extends EG with separate table and code banks. Its Live
+helpers come from the current link map. The shared menu chain is SPAF → WAV →
+the linked text handler, omitting disabled adapters. The same write ledger
+checks the stock prefix, appended banks, and each continuation through the last
+identity stamp. See [SPAF](../compat/spaf/README.md) and
+[card WAV](../compat/wav/README.md) for coverage and deployment limits.
 
-- **CJK Font Tail Trim (`reserve_font_a/b`, 44.0 KiB)**: Reclaims unused trailing padding from `cjk_ext_1` (`0x4094B000..0x40951000`, `24.0 KiB`) and `cjk_ext_2` (`0x40BFB000..0x40C00000`, `20.0 KiB`).
-- **6 Duplicate Language Table Sharing (`share_tables.py` → `reserve_lang_a/b/c`)**: Deduplicates 6 byte-identical stock language tables (`DUP = 25, 28, 29, 30, 31, 35`) by redirecting their table/data descriptors to language `0` after verifying exact content parity across both stock and NFP builds, reclaiming `reserve_lang_a` (`0x40ACFB00..0x40AD2E00`, `12.75 KiB`), `reserve_lang_b` (`0x40AD9400..0x40ADD000`, `15.0 KiB` inside the `0x40AD9400..0x40AE6000` shared span), and `reserve_lang_c` (`0x40AEF900..0x40AF2C00`, `12.75 KiB`).
-- **C64 Slot Padding Reclamation (`reserve_slot_a/b/c/d`, 24.0 KiB)**: Reclaims unused inter-table padding within `0x40B50000..0x40B6B000` into four 4 KiB-aligned caves (`reserve_slot_a` `12.0 KiB`, `reserve_slot_b/c/d` `4.0 KiB` each) while keeping all C64 slot segments strictly contiguous to their live tables.
-- **NFP Log Recording Workspace Zero-Guard (`0x40B0E000..0x40B10000`)**: `.auto_hd_aux` is relocated out of `0x40B0F000..0x40B10000` into **`0x401E1000..0x401E2000`** (shrinking `.ext_menu` to `0x401B0000..0x401E1000`), leaving `0x40B0E000..0x40B10000` **100% zero-guarded** and verified zero before and after linking for NFP's Log recording workspace.
+## Automatic placement
 
-| VA Range | Size | Owner | Purpose |
-| :--- | ---: | :--- | :--- |
-| `0x4018E000..0x40195000` | 28.0 KiB | `modules/ai-af` (`core2_hd`) | Core 2 HD dispatcher and XM6 helpers |
-| `0x40196000..0x4019F020` | 36.0 KiB | `core` (`pb_fix37`) | Playback/key/lifecycle runtime hooks & P0 direct-confirm bridge |
-| `0x4019F020..0x4019FF40` | 3.8 KiB | `modules/live-photo` | Shutter prepare/fire/dispatch bank |
-| `0x4019FF40..0x401A0000` | 192 B | `modules/portrait-video` | `crop_fix` + NFP-aware `aspect_fix` |
-| `0x401A0000..0x401A3000` | 12.0 KiB | `core/display` | Minimal OpenVG/GUI display & memory lib |
-| `0x401A3000..0x401B0000` | 52.0 KiB | `modules/face-priority` (`ai_core`) | VIP Face Priority worker, A0/A1 hooks, LAND5 + A1A Re-ID, Plane 3 blue box |
-| `0x401B0000..0x401E1000` | 196.0 KiB | `core` + `sq-video` + `c64/slotcard` (+ optional `usb-diag`) | Native Setup Page `0x5D5`, Native S&Q Page `0x551`/`g2`/`g1`, XM6 bridge, optional RO USB PTP (`--enable usb-diag`) |
-| `0x401E1000..0x401E2000` | 4.0 KiB | `modules/ai-af` (`auto_hd_aux`) | Relocated Auto HD 480 auxiliary helpers (moved out of `0x40B0F000..0x40B10000` to keep NFP Log workspace zero) |
-| `0x401E2000..0x401FCD00` | 107.2 KiB | `modules/live-photo` | Primary Live Photo Wave5/HEVC/HEIF/audio/PAIRQ runtime & HDA1 hooks |
-| `0x401FCD00..0x401FD000` | 768 B | `modules/portrait-video` | Stage 2 Portrait playback overlay |
-| `0x401FD000..0x401FD218` | 536 B | `modules/live-photo` | `liveplan` / `livefbh` / metadata hooks |
-| `0x401FD218..0x401FE000` | 3.5 KiB | `modules/live-photo` | Extra Live Photo cave |
-| `0x401FE264..0x401FE2A8` | 68 B | `modules/portrait-video` | `tkhd` rotation & policy gate |
-| `0x401FE300..0x401FEB00` | 2.0 KiB | `core` (`cardslot`) | Dual-card A/B active slot router |
-| `0x401FEB00..0x401FEF00` | 1.0 KiB | `core` (`boot_zone`) | Start-up copy, version check and state clearing of the feature zone |
-| `0x401FEF00..0x401FFF80` | 4.1 KiB | `core/font-cjk` | Stage 3 CJK font dispatch overlay |
-| `0x408C6000..0x4093E000` | 480.0 KiB | `core/font-cjk` | `cjk_ext_1.hif` (100% GB2312 Level-1 `3,755/3,755` + zh-CN/TW UI + CJK punctuation) |
-| `0x4093E000..0x40948000` | 40.0 KiB | — | Free |
-| `0x40948000..0x4094B000` | 12.0 KiB | `compat/spaf` *(optional)* | Single-point AF core, arena and gates. |
-| `0x4094B000..0x40951000` | 24.0 KiB | `core` (`reserve_font_a`) | `Z8FaceVault` auto-migration, dual-gated gallery upsert, P0 enrollment planner |
-| `0x40952000..0x40953000` | 4.0 KiB | `compat/nfp` *(optional)* | Relocated NFP `v0.5.2` `Q3_STASH` (`+0x2000`, RW-alias `0xA0FF52000`) |
-| `0x40955000..0x40957000` | 8.0 KiB | `compat/nfp` *(optional)* | Relocated NFP `v0.5.2` `R1 heif_base` (`sdr-heif` + `photo_shared`) |
-| `0x40958000..0x40960000` | 32.0 KiB | `modules/face-priority` (`face_ux`) | Enrollment guidance HUD card, NV12 crop & backend selector (replaces retired `.enroll_ux`) |
-| `0x40965000..0x40966000` | 4.0 KiB | `modules/ai-af` (`core2_hd_aux`) | Core 2 HD stream/bootstrap & Face C2 zoom helpers |
-| `0x40968000..0x40969000` | 4.0 KiB | `compat/nfp` *(optional)* | NFP `v0.5.2` `framing-fixes` |
-| `0x40969000..0x4096F000` | 24.0 KiB | `compat/nfp` *(optional)* | Relocated NFP `v0.5.2` `R3/R4` `area_geom_pb` + `area_menu` + `area_sizes` |
-| `0x40971000..0x40974000` | 12.0 KiB | `compat/nfp` *(optional)* | Relocated NFP `v0.5.2` `R8 area_rawfx` (strictly `< ai_ext`) |
-| `0x40976000..0x4097F000` | 36.0 KiB | `modules/ai-af` (`ai_ext`) | SubjectPolicy v2, IPU snap, CVT1 resolvers, BODYNP NEON kernels (**hard ceiling `< 0x4097F000`** to avoid NFP `ap_state` alias `0x0A0FF7F000`) |
-| `0x40981000..0x40990000` | 60.0 KiB | `modules/lut-3d` *(optional)* | Bank 2: Photo Menu Row 47 (`Page 0x5D6`) — freed when `--disable lut-3d` |
-| `0x409B0000..0x409D8000` | 160.0 KiB | `modules/filmsim-hdf` | 3-Style HDF + Zf Film Grain + HDA1 Async + HIF10 10-bit XM6 + NEON scaler |
-| `0x409D9000..0x409DA000` | 4.0 KiB | `compat/nfp` *(optional)* | Relocated NFP `v0.5.2` `R11 area_marks` (chains with `sq-video` at `0x404CC4C8`/`0x404D3128`) |
-| `0x409DB000..0x409EC000` | 68.0 KiB | `core/layer0` + `modules/lut-3d` *(optional)* | Bank 1: Layer 0 WYSIWYG + FaceNP NEON stem + 3D LUT core (minimal stub when `--disable lut-3d`) |
-| `0x409FC000..0x409FE000` | 8.0 KiB | `compat/nfp` *(optional)* | Relocated NFP `v0.5.2` `R2 heif_retouch` (RW-alias `0xA0FFFDF00`; below NFP `precapture` `FAIL_PAGE` `0x409FE000`) |
-| `0x40A06000..0x40A10000` | 40.0 KiB | *(RETIRED & ZEROED)* | Legacy `.enroll_ux` permanently zeroed to eliminate NFP ProRes scratch alias |
-| `0x40A11000..0x40A12000` | 4.0 KiB | `compat/nfp` *(optional)* | Relocated NFP `v0.5.2` `R10 area_overlay` (RW-alias `0xA10011F80`) |
-| `0x40A14000..0x40A20000` | 48.0 KiB | `modules/face-priority` (`face_vault`) | Voice/chime prompts, Sample Vault, RG45 async loader helpers, Core 2 ARM64 harness |
-| `0x40A24000..0x40A2F000` | 44.0 KiB | `modules/ai-af` (`af_aux`) | Route B NeuPro-S hot-loader, All-in-One probe, geometry & auxiliary AF helpers (zero lab/HIL code) |
-| `0x40A2F000..0x40A30000` | 4.0 KiB | `core` (`cardslot_paths`) | Dual-card `FWEXT/` & legacy `FENESTRA/` path table |
-| `0x40A32000..0x40A40000` | 56.0 KiB | `modules/ai-af` (`af_r113`) | Hook B1 AF-ROI optimizer, `37×25` PDAF depth shrink, async loader, CVT1 runtime |
-| `0x40A42000..0x40A50000` | 56.0 KiB | `modules/ai-af` (`birdnp_v2`) | XM6 Core 2 probe & album auto-ROI high-res crop helpers |
-| `0x40A78000..0x40A80000` | 32.0 KiB | `modules/ai-af` (`menu_aux`) | Multi-line `?` help index (`Page 0x7`), zh-TW/JA help strings & menu renderers (capped `< 0x40A7F800` clear of playback icons) |
-| `0x40ACFB00..0x40AD2E00` | 12.75 KiB | `core` (`reserve_lang_a`) | P0 Re-ID FSM, body tier classifier & zh-CN `?` help strings (reclaimed via `share_tables.py`) |
-| `0x40AD9400..0x40ADD000` | 15.0 KiB | `core` (`reserve_lang_b`) | Auto HD 480 controller helpers (inside `0x40AD9400..0x40AE6000` shared table span) |
-| `0x40AEF900..0x40AF2C00` | 12.75 KiB | `core` (`reserve_lang_c`) | Body Re-ID FSM step & shared Core 2 / XM6 read-only tables (reclaimed via `share_tables.py`) |
-| `0x40AF3000..0x40AF4000` | 4.0 KiB | `modules/ai-af` (`core2_hd_ext`) | Extended Core 2 HD Sub-NPU helpers and `ext_cfg` apply helpers |
-| `0x40AF4000..0x40AFA000` | 24.0 KiB | `compat/nfp` *(optional)* | Relocated NFP `v0.5.2` `R7/R9` `area_p2_quick`, `area_p2_variants`, `area_hlg_develop` (RW-alias `0xA100F9F80`) |
-| `0x40AFA000..0x40B00000` | 24.0 KiB | `modules/face-priority` (`face_ux_grid`) | `600×380` Sample Inspector Wall & blue-box direct-confirm helpers |
-| `0x40B01000..0x40B08000` | 28.0 KiB | `modules/face-priority` (`face_reid_p0`) | P0 Re-ID state machine & face geometry v2 |
-| `0x40B0B000..0x40B0E000` | 12.0 KiB | `compat/nfp` *(optional)* | Relocated NFP `v0.5.2` `R12/R13` `area_retouch`, `area_c120`, trim state (RW-alias `0xA1010D000`) |
-| `0x40B0E000..0x40B10000` | 8.0 KiB | *(ZERO-GUARDED)* | Reserved 100% zero for NFP Log recording workspace (enforced pre- and post-link) |
-| `0x40B11000..0x40B19000` | 32.0 KiB | `compat/nfp` *(optional)* | Relocated NFP `v0.5.2` `R6 area_af_tables` |
-| `0x40B19000..0x40B1B000` | 8.0 KiB | `modules/ai-af` (`auto_hd_dec`) | Auto HD 480 (`M1U480.BIN`) output decoder |
-| `0x40B1B000..0x40B20000` | 20.0 KiB | `modules/face-priority` (`face_ux_font`) | 20 px enrollment & grid glyph tables |
-| `0x40B45000..0x40B48000` | 12.0 KiB | `compat/nfp` *(optional)* | Relocated NFP `v0.5.2` `R5 area_icons_wide` |
-| `0x40B49000..0x40B50000` | 28.0 KiB | `modules/face-priority` (`face_ux_p0`) | Full-screen 2×4 Avatar Grid, strict single-face gate, enrollment planner & UX bridge |
-| `0x40B50000..0x40B55000` | 20.0 KiB | `modules/c64-slots` (`c64_moved`) | Moved C64 slot tables & hooks (segment 1) |
-| `0x40B55000..0x40B58000` | 12.0 KiB | `core` (`reserve_slot_a`) | HD crop & NEON NV12→BGR conversion kernels |
-| `0x40B58000..0x40B5B000` | 12.0 KiB | `modules/c64-slots` (`c64_moved_a`) | Moved C64 slot tables & hooks (segment 2) |
-| `0x40B5B000..0x40B5C000` | 4.0 KiB | `core` (`reserve_slot_b`) | Video Core 2 People (`16:9` / Open Gate `3:2`) menu & dispatch helpers |
-| `0x40B5C000..0x40B5E000` | 8.0 KiB | `modules/c64-slots` (`c64_moved_b`) | Moved C64 slot tables & hooks (segment 3) |
-| `0x40B5E000..0x40B5F000` | 4.0 KiB | `core` (`reserve_slot_c`) | Core 2 People worker (`Slot 35` VIP + `Slot 36` `FACE_C2` + `BODYNP`) |
-| `0x40B5F000..0x40B62000` | 12.0 KiB | `modules/face-priority` (`r463_ext`) | Spatial blue-box, multi-person conflict rejection & C 4.63..4.71 extensions |
-| `0x40B62000..0x40B63000` | 4.0 KiB | `modules/c64-slots` (`c64_moved_hi`) | Moved C64 slot tables & hooks (upper segment 1) |
-| `0x40B63000..0x40B64000` | 4.0 KiB | `core` (`reserve_slot_d`) | Reserved zero-collision expansion slot |
-| `0x40B64000..0x40B6B000` | 28.0 KiB | `modules/c64-slots` (`c64_moved_hi_d`) | Moved C64 slot tables & hooks (upper segment 2) |
-| `0x40B6B000..0x40B70000` | 20.0 KiB | `modules/face-priority` (`fp_f2_menu`) | Native Photo `f2` Custom Controls (Page `0x1D1` Grid + Page `0x221` Picker Row 119; relocated out of NFP `precapture` cave) |
-| `0x40B8A000..0x40BFB000` | 452.0 KiB | `core/font-cjk` | `cjk_ext_2.hif` (trimmed 20.0 KiB tail padding) |
-| `0x40BFB000..0x40C00000` | 20.0 KiB | `core` (`reserve_font_b`) | English `?` help strings (91 items) & HD crop helpers |
-| `0x412C2000..0x412D0000` | 56.0 KiB | `core` (`feature_zone_trial`) | Second place for the feature zone, for tests (`--zone-start 0x412C2000`). `bird-af` does not fit in there: such a build needs `--disable bird-af` |
-| `0x412D0000..0x41360000` | 576.0 KiB | `core` (`feature_tail_reserved`) | Kept free |
-| `0x41360000..0x41600000` | 2.625 MiB | `core` (`feature_zone`) | Modules with a `module.json`, and the code of `bird-af`; the linker places them in every build |
+Every optional module depends only on core. `--profile core` starts empty. Adding or removing a module changes only that module and the core services it needs. The plan records the union of the selected modules' `services` as `core_services`. Core services have no feature bit or settings page of their own. The NFP adapter for `hs-rate` and XM6 Core 2 for `pose18` are external prerequisites.
+
+| Service | Consumers | Responsibility |
+| --- | --- | --- |
+| `photo-pipeline` | FilmSim, LUT browser, LUT dial | Still image hooks, pool transitions and DSP interface |
+| `lut-engine` | LUT browser, LUT dial | Parser, grading, catalog, journal and worker |
+| `af-runtime` | AI AF, Face Priority, Bird AF, Pose18 | Frame capture, model loading and worker scheduling |
+| `af-people` | AI AF, Face Priority, Pose18 | Person crops, geometry and coordination |
+
+The core chains shared input hooks in selection order. Without the last feature handler it replays the displaced stock instruction or continues into the installed adapter. A shared hook is attributed to its first active handler.
+
+| Placement | Inputs | How the address is chosen |
+| --- | --- | --- |
+| `manifest` | Modules with a [module.json](modules.md) | The linker groups each module's objects and allocates its private state. |
+| `linked` | AI AF, Face Priority, Bird AF, FilmSim, LUT, S&Q, USB diagnostics | The build keeps each compilation recipe, groups the read-only sections by owner and resolves entry points from the linked ELF. |
+| `early` | Portrait video | The builder measures the handlers and places them in the first copy of the firmware. |
+| `early+linked` | C64 and Live Photo | Startup tables and early handlers use the first copy. The other units use the shared feature zone. |
+
+The first-copy allocator subdivides the nine `early_rx_*` ranges in [the registry](../modules/registry.json). It respects alignment, gaps and the relative offset between the two C64 menu segments. The early mapping and zeroing of shared RAM also run without C64. The core routes key presses, icons, menu text and file notifications to their selected consumers.
+
+The main link uses `[0x41360000, 0x41600000)`. Use `--zone-start 0x41380000` to test a different page within it. The small `feature_zone_trial` window is for synthetic linker tests. The build stops if a pool fills, two writes conflict or code would overwrite writable state. It never expands into a retired bank. The original 36 KiB `.ai_ext` range at `[0x40976000, 0x4097F000)` must be empty in the final MAIN. The following page belongs to NFP.
+
+For a given output directory, consult these files.
+
+- `manifest.json` lists selected and disabled modules, placement methods and protected banks.
+- `zone.json` gives the actual code and private state ranges, early fragments and remaining bytes in the shared feature zone. Range ends are exclusive. The free space excludes the early pool and retired banks.
+- `ownership.json` records hook handlers and changed words. The build checks these against [the resource registry](../modules/resources.json). Original firmware hook sites, shared DRAM interfaces and XM6 entry slots keep their ABI addresses.
 
 ## Feature Zone: Modules Without Fixed Addresses
 
-A module with a `modules/<name>/module.json` has no ROM bank and no DRAM block of its own. The linker places all enabled modules one after the other in the feature zone, code first and writable state on the pages behind it, so adding, removing or resizing one moves the others. Nothing has to be reserved in advance. `<output-dir>/zone.json` lists the addresses of a build. `hs-rate`, `burst-precapture`, `c-burst`, `video-dual-card` and `dx-fx` work this way.
+A module with a `modules/<name>/module.json` has no ROM bank and no DRAM block of its own. The linker places the linked units of selected modules in the feature zone, code first and writable state on the pages behind it, so adding, removing or resizing one moves the others. Nothing has to be reserved in advance. `<output-dir>/zone.json` lists the addresses of a build. `hs-rate`, `burst-precapture`, `c-burst`, `video-dual-card` and `dx-fx` work this way.
 
 [docs/modules.md](modules.md) explains the manifest, the rules for the code, settings, menu rows and events. Shared code does not name a module with a manifest: the build generates its tables from the manifests of the selected modules (`core/pipeline/features.py`), and `core/runtime/features/` works from them.
 
 **Start-up.** The stock firmware copies its code from flash to DRAM only up to `0x412A31F4`, and it skips the copy when it believes that DRAM kept the last one. Two hooks in the `boot_zone` bank extend this. The copy hook also copies the zone. The check hook compares a marker in DRAM with the build ID: after an update, a failed copy or an interrupted one the marker does not match, and everything is copied again. The marker is written last. The stock code maps the copies even if the DMA engine reported an error, so in that case the CPU completes the copy, also of the stock code, and the marker stays empty. Every build has both hooks, because one without a module in the zone also must not run the kept code of another build.
 
-The pages behind `Setup → Z8 Extensions` are tables described in [ui-framework.md](ui-framework.md); their row tables and two of their help text blocks are linked into `reserve_font_a`.
+The [extension menu](ui-framework.md) uses the selected features and keeps the stored identifiers stable. The builder obtains the RAM initialization targets for the extension, S&Q, f2 and LUT menus from this link.
 
-## Dual-Mode ROM Physical-Alias Collision Gate (`ALIAS_DELTA = 0x9CF600000`)
+## Physical alias checks
 
-On Nikon Z8 `C 3.11`, ROM addresses above `0x40200000` have a writable physical alias at `VA + 0x9CF600000` (and mirrored `0x0E...` alias). Before packaging, `core/pipeline/builder.py` runs `scan_physical_aliases_dual()` to scan both 64-bit literals and ARM64 `MOVZ+MOVK` register materializations across the entire image against all 4 KiB pages of every active custom bank above `0x40200000` (including all 9 `reserve_*` banks) and aborts on any hit. In particular:
+Nikon Z8 C 3.11 maps code pages to writable memory through the uncached and cached address views. The builder scans the Stage 1 MAIN for 64-bit literals and ARM64 `MOVZ` and `MOVK` pairs that refer to protected pages. A module may reference its own state, and the boot hooks may reference the boundaries of that state. The final checks compare the boot and feature code against Stage 1 and verify that space behind writable memory, retired code ranges and the NFP Log workspace remain empty.
 
-- `.ai_ext` is hard-capped strictly **`< 0x4097F000`** (protecting NFP's writable `ap_state` page at `0x4097F000` / `0x0A0FF7F000`).
-- `0x40B0E000..0x40B10000` is **100% zero-guarded** before and after linking for NFP's Log recording workspace (`.auto_hd_aux` sits cleanly at `0x401E1000..0x401E2000`).
-- Legacy `.enroll_ux` (`0x40A06000..0x40A10000`) is permanently retired and asserted zero.
-- `.fp_f2_menu` sits cleanly at `0x40B6B000..0x40B70000` away from NFP `v0.5.2`'s `precapture` + `FAIL_PAGE` + `heif-retouch` range (`0x409FA000..0x409FF200`).
+## LUT controls and the shared engine
 
-## Why `lut-3d` Is Cleanly Toggleable Without Breaking HDF/Grain
+`lut-3d` owns the browser on Photo Shooting Menu row 47 and the LUT settings. `lut-dial` owns the Picture Control shortcut and photo i-menu selection. When both are present, turning the master switch off restores stock controls. Dial-only builds use the default preview and JPEG stages after normal boot and ignore saved browser settings. Safe bypass still takes precedence.
 
-`core/layer0/` owns the shared Display Layer 0 WYSIWYG hook engine, flight recorder, SMP worker pool, and NEON sentinel, while `modules/lut-3d/` owns `.cube` parsing, 3D LUT baking/grading, and Photo Shooting Menu Row 47.
+`core/runtime/lut/` is linked for either control. Omit both with `--disable lut-3d --disable lut-dial` to link the scalar stub. The Layer 0 hook, recorder, SMP pool and NEON sentinel stay available for HDF and grain.
 
-When built with `--profile core-no-lut` or `--disable lut-3d`:
-1. `modules/lut-3d/stub/lut_stub.c` replaces `lut_core` + `lut_menu` with scalar no-op stubs.
-2. The 2 Photo Shooting Menu Row 47 RAM-init patches are omitted.
-3. `core/layer0/` continues driving 3-Style Optical HDF and Dynamic Zf Grain WYSIWYG preview at full speed.
-4. Verified continuously under Host C11 ASan+UBSan via `tests/test_lut_stub_host.c`.
+## How `ai-af` Keeps the Chosen Person
+
+The camera's own tracker can hand a number to somebody else when people come close to each other. While AF is held, `z8_people_keep.c` follows everybody in the detector result by position and size, before the tracker at `0x40FEEDF4` sees the boxes. Afterwards it looks up the number that carries the boxes of the chosen person, and the subject policy asks for that number the way it asks for a registered person. A person who is hidden is waited for during 24 results; the frame does not go to a neighbour in that time.
+
+- A registered person has priority over this rule.
+- Manual subject selection, single-point AF, enrollment and a running Bird AF switch it off.
+- The hits come in through the hook at `0x40FE9E8C`, so without `bird-af` in the build the rule stays inactive.
+- It knows positions and sizes only. When two heads cover each other completely, it can come out on the wrong person.
 
 ## How `bird-af` Runs and How It Is Left Out
 
@@ -129,7 +89,9 @@ When built with `--profile core-no-lut` or `--disable lut-3d`:
 
 The subject is the one in effect, not only the setting: `z8_subject_in_effect` (`modules/face-priority/include/z8_faceprio_abi.h`) follows the order of the camera at `0x40F18554`, first what auto capture waits for, then what `Recall shooting functions` calls up while its button is held, then the setting of photo or video. The AF area is the one in effect as well, with `AF-area mode` of a button counted in. `bird-af`, `face-priority`, `ai-af` and the scene that follows the subject all ask for the same subject, so they change over together and never want the second accelerator for two subjects at once.
 
-The code lies in the feature zone. It carries no comments; [bird-af-reference.md](bird-af-reference.md) says what every constant and every part is and where its value comes from.
+The linker places the code in the feature zone. The camera build uses the AAPCS64 soft-float calling convention, integer lane operations and strict alignment. On AArch64 hosts the same test cases also run against NEON for comparison. [Bird AF reference](bird-af-reference.md) documents the tracking and focus rules.
+
+The shared AF runtime supplies live frames to the selected AF modules. Its live-picture hook is installed when at least one consumer is linked. Six additional call sites belong exclusively to Bird AF.
 
 | Where | File | What it does |
 | :--- | :--- | :--- |

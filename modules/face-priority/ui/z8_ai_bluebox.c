@@ -13,7 +13,6 @@
 #include "z8_faceprio_abi.h"
 #include "z8_subject_policy_v2_abi.h"
 #include "z8_af_b1_abi.h"
-#include "sq_engine.h"
 #include "fp_f2_ui.h"
 #include "z8_enroll_hud_card.h"
 #include "z8_voice_prompt.h"
@@ -23,6 +22,9 @@
 #include "z8_face_vault.h"
 #include "z8_p0_ux_bridge.h"
 #include "z8_p0_dcf_cap.h"
+#ifdef Z8_WITH_POSE18
+#include "z8_pose18_abi.h"
+#endif
 #include <string.h>
 
 #if defined(__aarch64__) && !defined(V71R7_HOST_TEST)
@@ -214,64 +216,7 @@ static inline int bb_is_open_gate_3x2(void) {
  * 1. Shared AI UI State Initialization, Sensitivity & AF Preset Tables
  * ============================================================================ */
 
-void z8_ai_ui_ensure_init(void) {
-    volatile Z8AiUiState *u = z8_ai_ui_state();
-    if (__atomic_load_n(&u->magic, __ATOMIC_ACQUIRE) == Z8_AI_UI_STATE_MAGIC &&
-        u->version == Z8_AI_UI_STATE_VERSION) {
-        return;
-    }
-    uint32_t prev_clut_hits = u->fp_blue_clut_hits;
-    for (uint32_t i = 0u; i < sizeof(Z8AiUiState) / 4u; ++i) {
-        ((volatile uint32_t *)u)[i] = 0u;
-    }
-    u->fp_blue_clut_hits   = prev_clut_hits;
-    u->version             = Z8_AI_UI_STATE_VERSION;
-    u->fp_blue_box_on      = 1u;                  /* Sky-Blue VIP focus box ON by default */
-    u->fp_sensitivity      = Z8_FP_SENS_STANDARD; /* Standard (0.40 / margin 0.06)        */
-    u->fp_multi_vip_policy = Z8_FP_VIP_POLICY_ORDER; /* List order = priority             */
-    u->fp_hotkey_btn       = Z8_FP_HOTKEY_OFF;    /* DEFAULT OFF (user picks Fn2/Fn3!)    */
-    u->fp_active_vip_person = -1;
-    u->fp_active_vip_gid    = -1;
-    u->fp_active_vip_rank   = 255u;
-    u->af_master_on         = 0u;
-    u->af_preset            = Z8_AF_PRESET_BIRD;
-    u->af_pol_feat_mask     = Z8_POL_V2_FEAT_ALL;
-    u->af_b1_feat_mask      = Z8_B1_FEAT_ALL;
-    u->af_wave2_on          = 1u;
-    u->enroll_target_person = -1;
-    u->enroll_dup_person    = -1;
-    u->enroll_reserved[Z8_AI_UI_RES_AUTO_LEARN_ON] = 0u; /* Background learning requires an explicit opt-in. */
-    __atomic_store_n(&u->magic, Z8_AI_UI_STATE_MAGIC, __ATOMIC_RELEASE);
-}
-
-void z8_ai_ui_reset_dormant(void) {
-    volatile Z8AiUiState *u = z8_ai_ui_state();
-    for (uint32_t i = 0u; i < sizeof(Z8AiUiState) / 4u; ++i) {
-        ((volatile uint32_t *)u)[i] = 0u;
-    }
-    u->fp_active_vip_person = -1;
-    u->fp_active_vip_gid    = -1;
-    u->fp_active_vip_rank   = 255u;
-    u->enroll_target_person = -1;
-    u->enroll_dup_person    = -1;
-#ifdef V71R7_HOST_TEST
-    bb_host_ss_gid_ov    = -1;
-    bb_host_ss_gid_valid = 0u;
-    bb_host_af_area_ov   = Z8_SETDB_AF_AREA_AUTO;
-    bb_host_subj_det_ov  = 2u;
-    bb_host_subject_db   = NULL;
-    bb_host_dv_mbox      = NULL;
-    bb_host_cv_w         = 384;
-    bb_host_cv_h         = 256;
-    bb_host_cur_view     = 0u;
-    bb_host_rot_mode     = 0u;
-    bb_host_open_gate    = 0u;
-#endif
-    z8_enroll_shared_reset_dormant();
-    z8_face_insp_close();
-    z8_p0_grid_close();
-    z8_p0_direct_reset_dormant();
-}
+#include "z8_af_settings.inc"
 
 void z8_fp_sensitivity_params(uint32_t sens, int32_t *out_thresh_q15, int32_t *out_margin_q15) {
     int32_t th = 15073; /* 0.46 Standard (r105 calibrated against lookalike false-blues!) */
@@ -285,37 +230,6 @@ void z8_fp_sensitivity_params(uint32_t sens, int32_t *out_thresh_q15, int32_t *o
     }
     if (out_thresh_q15) *out_thresh_q15 = th;
     if (out_margin_q15) *out_margin_q15 = mg;
-}
-
-void z8_af_preset_params(uint32_t preset, uint32_t *out_pol_profile,
-                         uint32_t *out_pol_feat, uint32_t *out_b1_feat,
-                         uint8_t *out_wave2) {
-    uint32_t prof = Z8_POL_PROFILE_BIRD_ANIMAL;
-    uint32_t pfm  = Z8_POL_V2_FEAT_ALL;
-    uint32_t bfm  = Z8_B1_FEAT_ALL;
-    uint8_t  w2   = 1u;
-    if (preset == Z8_AF_PRESET_PORTRAIT) {
-        prof = Z8_POL_PROFILE_PEOPLE;
-        pfm  = Z8_POL_V2_FEAT_ALL;
-        bfm  = Z8_B1_FEAT_BIAS_CANCEL | Z8_B1_FEAT_COAST_REFRESH | Z8_B1_FEAT_WAVE2_MBOX;
-        w2   = 1u;
-    } else if (preset == Z8_AF_PRESET_SPORTS) {
-        prof = Z8_POL_PROFILE_FOREGROUND;
-        pfm  = Z8_POL_V2_FEAT_ALL;
-        bfm  = Z8_B1_FEAT_PART_TIGHTEN | Z8_B1_FEAT_DEPTH_SHRINK |
-               Z8_B1_FEAT_BIAS_CANCEL | Z8_B1_FEAT_COAST_REFRESH;
-        w2   = 0u;
-    } else if (preset == Z8_AF_PRESET_VEHICLE) {
-        prof = Z8_POL_PROFILE_VEHICLE;
-        pfm  = Z8_POL_V2_FEAT_ALL;
-        bfm  = Z8_B1_FEAT_PART_TIGHTEN | Z8_B1_FEAT_DEPTH_SHRINK |
-               Z8_B1_FEAT_BIAS_CANCEL | Z8_B1_FEAT_COAST_REFRESH;
-        w2   = 0u;
-    }
-    if (out_pol_profile) *out_pol_profile = prof;
-    if (out_pol_feat)    *out_pol_feat    = pfm;
-    if (out_b1_feat)     *out_b1_feat     = bfm;
-    if (out_wave2)       *out_wave2       = w2;
 }
 
 /* ============================================================================
@@ -384,74 +298,6 @@ int ext_fp_cfg_valid(const ExtFacePrioCfg *c) {
     for (uint32_t i = 12u; i < sizeof(c->reserved); ++i)
         if (c->reserved[i] != 0u) return 0;
     return c->crc32 == fp_cfg_crc(c);
-}
-
-static uint32_t af_cfg_crc(const ExtAfOptCfg *c) {
-    uint8_t raw[EXT_AFOPT_CFG_BYTES];
-    memcpy(raw, c, sizeof(raw));
-    raw[12] = raw[13] = raw[14] = raw[15] = 0u;
-    return ext_crc32_ieee(raw, EXT_AFOPT_CFG_BYTES);
-}
-
-static uint32_t af_cfg_more_crc(const ExtAfOptCfg *c) {
-    uint8_t raw[sizeof(c->crc32) + EXT_AFOPT_FILE_BYTES - EXT_AFOPT_CFG_BYTES - sizeof(c->more_crc)];
-    memcpy(raw, &c->crc32, sizeof(c->crc32));
-    memcpy(raw + sizeof(c->crc32), (const uint8_t *)c + EXT_AFOPT_CFG_BYTES, sizeof(raw) - sizeof(c->crc32));
-    return ext_crc32_ieee(raw, (uint32_t)sizeof(raw));
-}
-
-void ext_af_cfg_default(ExtAfOptCfg *c) {
-    memset(c, 0, sizeof(*c));
-    c->master_on     = 0u; /* Opt-in OFF by default until user enables in menu or SUBJPOL.CFG */
-    c->preset        = Z8_AF_PRESET_BIRD;
-    c->wave2_on      = 1u;
-    c->b1_enabled    = 1u;
-    c->c2_hd_mode    = Z8_AF_C2_AUTO;
-    c->pol_feat_mask = Z8_POL_V2_FEAT_ALL;
-    c->b1_feat_mask  = Z8_B1_FEAT_ALL;
-    ext_af_cfg_finalize(c, 0u);
-}
-
-void ext_af_cfg_finalize(ExtAfOptCfg *c, uint32_t seq) {
-    c->magic      = EXT_AFOPT_CFG_MAGIC;
-    c->version    = EXT_AFOPT_CFG_VERSION;
-    c->bytes      = EXT_AFOPT_CFG_BYTES;
-    c->seq        = seq;
-    c->master_on  = c->master_on ? 1u : 0u;
-    if (c->preset >= Z8_AF_PRESET_COUNT) c->preset = Z8_AF_PRESET_BIRD;
-    c->wave2_on   = c->wave2_on ? 1u : 0u;
-    c->b1_enabled = c->b1_enabled ? 1u : 0u;
-    c->follow_subject = !!c->follow_subject;
-    c->c2_hd_mode = (uint8_t)z8_af_c2_mode(c->c2_hd_mode);
-    if (c->bird_af != EXT_AFOPT_BIRD_OFF) c->bird_af = 0u;
-    c->pol_feat_mask &= Z8_POL_V2_FEAT_ALL;
-    c->b1_feat_mask  &= Z8_AF_UI_MASK;
-    memset(c->bird.zero, 0, sizeof(c->bird.zero));
-    memset(c->reserved, 0, sizeof(c->reserved));
-    c->crc32 = 0u;
-    c->crc32 = af_cfg_crc(c);
-    c->more_crc = af_cfg_more_crc(c);
-}
-
-int ext_af_cfg_read(ExtAfOptCfg *c, uint32_t got) {
-    if (!c || got < EXT_AFOPT_CFG_BYTES) return 0;
-    if (got < EXT_AFOPT_FILE_BYTES || c->more_crc != af_cfg_more_crc(c)) {
-        memset((uint8_t *)c + EXT_AFOPT_CFG_BYTES, 0, EXT_AFOPT_FILE_BYTES - EXT_AFOPT_CFG_BYTES);
-        c->more_crc = af_cfg_more_crc(c);
-    }
-    return ext_af_cfg_valid(c);
-}
-
-int ext_af_cfg_valid(const ExtAfOptCfg *c) {
-    if (!c) return 0;
-    if (c->magic != EXT_AFOPT_CFG_MAGIC || c->version != EXT_AFOPT_CFG_VERSION ||
-        c->bytes != EXT_AFOPT_CFG_BYTES) return 0;
-    if (c->master_on > 1u || c->preset >= Z8_AF_PRESET_COUNT ||
-        c->wave2_on > 1u || c->follow_subject > 1u || c->b1_enabled > 1u ||
-        c->c2_hd_mode >= Z8_AF_C2_COUNT || c->bird_af > EXT_AFOPT_BIRD_OFF || c->bird.zero[0] || c->bird.zero[1]) return 0;
-    for (uint32_t i = 0u; i < sizeof(c->reserved); ++i)
-        if (c->reserved[i] != 0u) return 0;
-    return c->crc32 == af_cfg_crc(c);
 }
 
 /* ============================================================================
@@ -1193,6 +1039,232 @@ BB_R126_RC_SECTION void z8_fp_plane3_fpdv_overlay_restore(
     for (uint32_t k = 0u; k < 4u; ++k) s0[k] = save->slot0_words[k];
 }
 
+#ifdef Z8_WITH_POSE18
+typedef struct z8_fp_p3_pose_save {
+    uintptr_t orig_arr_va;
+    uint16_t  orig_cnt;
+    uint8_t   ptr_swapped;
+    uint8_t   color_changed;
+    uint8_t   is_inline;
+    uint8_t   box_idx;
+    uint8_t   orig_color;
+    uint8_t   _pad;
+} z8_fp_p3_pose_save_t;
+
+static void bb_pose18_write_box(
+    uint8_t *dst, int16_t stroke, int16_t pad2,
+    int32_t bx, int32_t by, int32_t bw, int32_t bh,
+    uint32_t hi_word, uint32_t clut
+) {
+    *(int16_t  *)(void *)(dst + 0x00u) = stroke;
+    *(int16_t  *)(void *)(dst + 0x02u) = pad2;
+    *(int16_t  *)(void *)(dst + 0x04u) = (int16_t)bx;
+    *(int16_t  *)(void *)(dst + 0x06u) = (int16_t)by;
+    *(int16_t  *)(void *)(dst + 0x08u) = (int16_t)bw;
+    *(int16_t  *)(void *)(dst + 0x0Au) = (int16_t)bh;
+    *(uint32_t *)(void *)(dst + 0x0Cu) = (hi_word & 0xFFFF0000u) | (clut & 0xFFFFu);
+}
+
+BB_R126_RC_SECTION int z8_fp_plane3_pose18_overlay_apply(
+    void                 *af_frame,
+    z8_fp_p3_pose_save_t *save,
+    uint8_t               skel_boxes[32 * 16],
+    int                   vip_already_colored
+) {
+    if (!save) return 0;
+    memset(save, 0, sizeof(*save));
+    if (!af_frame || !ai_valid_ram_ptr((uintptr_t)af_frame, 0x40u)) return 0;
+    if (z8_nf_is_safe_bypass()) return 0;
+    if (z8_p0_guide_is_active() || z8_p0_direct_is_active()) return 0;
+
+    const volatile Z8AiUiState *u = z8_ai_ui_state();
+    if (__atomic_load_n(&u->magic, __ATOMIC_ACQUIRE) == Z8_AI_UI_STATE_MAGIC &&
+        __atomic_load_n(&u->enroll_state, __ATOMIC_ACQUIRE) != Z8_ENROLL_IDLE) {
+        return 0;
+    }
+
+    z8_pose18_overlay_snap_t snap;
+    if (!z8_pose18_get_overlay_snapshot(&snap) || snap.overlay_mode == Z8_POSE18_OVL_OFF) {
+        return 0;
+    }
+    const z8_subject_db_t *db = bb_read_subject_db();
+    if (db && db->frame_id != 0u && (uint32_t)(db->frame_id - snap.frame_id) > 6u) {
+        return 0;
+    }
+
+    uint8_t *f = (uint8_t *)af_frame;
+    uint32_t draw_mode = *(const uint32_t *)(f + 0x00u);
+    uint16_t cnt       = *(const uint16_t *)(f + 0x20u);
+    if (cnt == 0u || cnt > 32u) return 0;
+
+    uint8_t *base = (uint8_t *)0;
+    uint8_t is_inl = 0u;
+    if (draw_mode == 7u) {
+        base   = f + 0x38u;
+        is_inl = 1u;
+    } else {
+        uintptr_t arr_va = *(const uintptr_t *)(f + 0x18u);
+        if (!ai_valid_ram_ptr(arr_va, (uint32_t)cnt * 16u)) return 0;
+        base   = (uint8_t *)arr_va;
+        is_inl = 0u;
+    }
+
+    int wide = bb_photo_wide();
+    uint32_t first = wide ? bb_wide_first_outline(draw_mode, base, cnt) : 0u;
+    int32_t p_idx = -1;
+    int is_night = 0;
+    for (uint32_t i = first; i < (uint32_t)cnt; ++i) {
+        const uint8_t *rec = base + i * 16u;
+        uint32_t c = (*(const uint32_t *)(const void *)(rec + 0x0Cu)) & 0xFFFFu;
+        int32_t bw = (int32_t)*(const int16_t *)(const void *)(rec + 0x08u);
+        int32_t bh = (int32_t)*(const int16_t *)(const void *)(rec + 0x0Au);
+        if (bw <= 0 || bh <= 0) continue;
+        if (wide) {
+            int32_t stroke = *(const int16_t *)(const void *)rec;
+            if (c == 1u || c == 7u || c == 20u || c == 26u || stroke <= 0 ||
+                2 * (stroke + (stroke & 1)) >= (bw < bh ? bw : bh)) continue;
+        }
+        /* Skip AF-S green (2/21), secondary gray (4/23), black (5/24), and already-Sky-Blue (11/30) */
+        if (c == 3u || c == 6u || c == 8u || c == 12u || c == 7u || c == 1u) {
+            p_idx = (int32_t)i;
+            is_night = 0;
+            break;
+        }
+        if (c == 22u || c == 25u || c == 27u || c == 26u || c == 20u) {
+            p_idx = (int32_t)i;
+            is_night = 1;
+            break;
+        }
+        if (c == 30u) is_night = 1;
+    }
+
+    uint32_t blue_clut = is_night ? 30u : 11u;
+    uint32_t gold_clut = is_night ? 27u :  8u;
+    uint32_t want_clut = 0u;
+    if (!vip_already_colored && p_idx >= 0 && snap.active_path >= Z8_POSE18_PATH_SUB_C2) {
+        want_clut = (snap.active_path == Z8_POSE18_PATH_SUB_C2) ? blue_clut : gold_clut;
+    }
+
+    /* Mode 2: Append live skeleton joint nodes + parent torso bracket into 16B-aligned stack array */
+    if (snap.overlay_mode == Z8_POSE18_OVL_SKEL_HUD && !is_inl && skel_boxes != NULL &&
+        cnt < 32u && (snap.n_vis_kpts > 0u || snap.torso_box_q6[2] > 0)) {
+        int32_t disp_w = (int32_t)*(const int16_t *)(f + 0x0Cu);
+        int32_t disp_h = (int32_t)*(const int16_t *)(f + 0x0Eu);
+        if (disp_w >= 160 && disp_w <= 4096 && disp_h >= 120 && disp_h <= 4096) {
+            int32_t lhs  = disp_w * 256;
+            int32_t rhs  = disp_h * 384;
+            int32_t diff = bb_i32_abs(lhs - rhs);
+            int32_t act_w = disp_w, act_h = disp_h, off_x = 0, off_y = 0;
+            if (!(bb_is_open_gate_3x2() && lhs < rhs) && diff * 50 > lhs) {
+                if (lhs < rhs) {
+                    act_h = (lhs + 192) / 384;
+                    if (act_h < 1) act_h = 1;
+                    off_y = (disp_h - act_h) >> 1;
+                } else {
+                    act_w = (rhs + 128) / 256;
+                    if (act_w < 1) act_w = 1;
+                    off_x = (disp_w - act_w) >> 1;
+                }
+            }
+
+            memcpy(skel_boxes, base, (size_t)cnt * 16u);
+            if (want_clut != 0u && p_idx >= 0) {
+                uint32_t *cp = (uint32_t *)(void *)(skel_boxes + (uint32_t)p_idx * 16u + 0x0Cu);
+                *cp = (*cp & 0xFFFF0000u) | want_clut;
+            }
+
+            int16_t  ref_pad2 = *(const int16_t  *)(const void *)(base + 0x02u);
+            uint32_t ref_hi   = *(const uint32_t *)(const void *)(base + 0x0Cu) & 0xFFFF0000u;
+            uint16_t new_cnt  = cnt;
+
+            /* Parent torso bracket in Warm Gold */
+            if (snap.torso_box_q6[2] > 0 && snap.torso_box_q6[3] > 0 && new_cnt < 32u) {
+                int32_t tw = ((int32_t)snap.torso_box_q6[2] * act_w + 12288) / (384 * 64);
+                int32_t th = ((int32_t)snap.torso_box_q6[3] * act_h +  8192) / (256 * 64);
+                int32_t tcx = off_x + ((int32_t)snap.torso_box_q6[0] * act_w + 12288) / (384 * 64);
+                int32_t tcy = off_y + ((int32_t)snap.torso_box_q6[1] * act_h +  8192) / (256 * 64);
+                if (tw >= 14 && th >= 14) {
+                    int32_t tx = tcx - (tw >> 1);
+                    int32_t ty = tcy - (th >> 1);
+                    if (tx < 0) tx = 0;
+                    if (ty < 0) ty = 0;
+                    if (tx + tw > disp_w) tw = disp_w - tx;
+                    if (ty + th > disp_h) th = disp_h - ty;
+                    if (tw >= 12 && th >= 12) {
+                        bb_pose18_write_box(skel_boxes + (uint32_t)new_cnt * 16u,
+                                            2, ref_pad2, tx, ty, tw, th, ref_hi, gold_clut);
+                        new_cnt++;
+                    }
+                }
+            }
+
+            /* 12x12 display-projected joint node boxes (Sky-Blue cranial/neck, Gold shoulder/limb) */
+            uint32_t nk = (snap.n_vis_kpts <= 10u) ? (uint32_t)snap.n_vis_kpts : 10u;
+            for (uint32_t k = 0u; k < nk && new_cnt < 32u; ++k) {
+                int32_t jcx = off_x + ((int32_t)snap.kpts_xy_q6[k][0] * act_w + 12288) / (384 * 64);
+                int32_t jcy = off_y + ((int32_t)snap.kpts_xy_q6[k][1] * act_h +  8192) / (256 * 64);
+                int32_t jx  = jcx - 6;
+                int32_t jy  = jcy - 6;
+                if (jx < 0) jx = 0;
+                if (jy < 0) jy = 0;
+                if (jx + 12 > disp_w) jx = disp_w - 12;
+                if (jy + 12 > disp_h) jy = disp_h - 12;
+                uint32_t jclut = ((snap.kpt_head_mask >> k) & 1u) ? blue_clut : gold_clut;
+                bb_pose18_write_box(skel_boxes + (uint32_t)new_cnt * 16u,
+                                    2, ref_pad2, jx, jy, 12, 12, ref_hi, jclut);
+                new_cnt++;
+            }
+
+            if (new_cnt > cnt || want_clut != 0u) {
+                save->orig_arr_va = *(const uintptr_t *)(f + 0x18u);
+                save->orig_cnt    = cnt;
+                save->ptr_swapped = 1u;
+                *(uintptr_t *)(f + 0x18u) = (uintptr_t)skel_boxes;
+                *(uint16_t  *)(f + 0x20u) = new_cnt;
+                return 1;
+            }
+        }
+    }
+
+    if (want_clut != 0u && p_idx >= 0) {
+        uint32_t *cp = (uint32_t *)(void *)(base + (uint32_t)p_idx * 16u + 0x0Cu);
+        uint32_t orig = *cp;
+        if ((orig & 0xFFFFu) != want_clut) {
+            save->color_changed = 1u;
+            save->is_inline     = is_inl;
+            save->box_idx       = (uint8_t)p_idx;
+            save->orig_color    = (uint8_t)(orig & 0xFFu);
+            *cp = (orig & 0xFFFF0000u) | want_clut;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+BB_R126_RC_SECTION void z8_fp_plane3_pose18_overlay_restore(
+    void *af_frame, const z8_fp_p3_pose_save_t *save
+) {
+    if (!af_frame || !save) return;
+    uint8_t *f = (uint8_t *)af_frame;
+    if (save->ptr_swapped) {
+        *(uintptr_t *)(f + 0x18u) = save->orig_arr_va;
+        *(uint16_t  *)(f + 0x20u) = save->orig_cnt;
+    }
+    if (save->color_changed) {
+        uint8_t *base = (uint8_t *)0;
+        if (save->is_inline) {
+            base = f + 0x38u;
+        } else {
+            uintptr_t arr_va = *(const uintptr_t *)(f + 0x18u);
+            if (!ai_valid_ram_ptr(arr_va, ((uint32_t)save->box_idx + 1u) * 16u)) return;
+            base = (uint8_t *)arr_va;
+        }
+        uint32_t *cp = (uint32_t *)(void *)(base + (uint32_t)save->box_idx * 16u + 0x0Cu);
+        *cp = (*cp & 0xFFFFFF00u) | (uint32_t)save->orig_color;
+    }
+}
+#endif /* Z8_WITH_POSE18 */
+
 #ifdef V71R7_HOST_TEST
 int z8_test_dv_overlay(void *frame) {
     z8_fp_p3_c2_save_t save;
@@ -1209,17 +1281,31 @@ void z8_fp_plane3_box_wrap_c(uint32_t dev_mask, void *af_frame) {
     uint8_t  arrow_mask = 0u;
     uint32_t cnt = 0u, is_inl = 0u, changed = 0u;
     z8_fp_p3_c2_save_t c2_save;
+#ifdef Z8_WITH_POSE18
+    z8_fp_p3_pose_save_t p18_save;
+    int p18_applied = 0;
+#endif
     int c2_applied = z8_fp_plane3_fpdv_overlay_apply(af_frame, &c2_save);
     if (!c2_applied) {
         z8_fp_plane3_box_recolor_apply(af_frame, saved, &cnt, &is_inl, &changed);
         if (changed != 0u) {
             z8_fp_plane3_arrow_recolor_apply(af_frame, saved_arrows, &arrow_mask);
         }
+#ifdef Z8_WITH_POSE18
+        /* Pass NULL for skel_boxes on hardware: Sony white stick-figure renders via OpenVG overlay.inc,
+         * while Plane 3 recolors the primary focus box (Sky-Blue C2 / Warm Gold Pose18). */
+        p18_applied = z8_fp_plane3_pose18_overlay_apply(af_frame, &p18_save, NULL, changed != 0u);
+#endif
     }
     ((void (*)(uint32_t, void *))(uintptr_t)UINT64_C(0x4038171C))(dev_mask, af_frame);
     if (c2_applied) {
         z8_fp_plane3_fpdv_overlay_restore(af_frame, &c2_save);
     } else {
+#ifdef Z8_WITH_POSE18
+        if (p18_applied) {
+            z8_fp_plane3_pose18_overlay_restore(af_frame, &p18_save);
+        }
+#endif
         if (arrow_mask) {
             z8_fp_plane3_arrow_recolor_restore(af_frame, saved_arrows, arrow_mask);
         }
@@ -1584,7 +1670,7 @@ ENROLL_WIRE_SECTION static void z8_fp_track_lv_af_and_lr_lease(
 }
 
 /* Lock-free Photo LiveView Hotkey (DEFAULT OFF!) & On-Camera Enrollment Key Hook.
- * Called inside sq_on_key_decode (0x41020F80): ZERO mutexes, ZERO ROM setting reads! */
+ * Called inside z8_input_key_decode (0x41020F80): ZERO mutexes, ZERO ROM setting reads! */
 #include "z8_pbface.h"
 /* Only the album menu opens playback enrollment. Publish a permanent
  * playback task allocation, never for a frame or an inspector allocation. */
@@ -3123,6 +3209,22 @@ void z8_fp_on_key_decode(const uint8_t *raw_body, uint32_t *decoded_words) {
  * otherwise selects the compact 60x60 Face Priority ON/OFF badge! */
 ENROLL_WIRE_SECTION uint32_t z8_ai_hud_status(void) {
     if (z8_nf_is_safe_bypass() || !z8_nf_mod_enabled(Z8_NF_MOD_FACEPRIO)) return 0u;
+#ifndef V71R7_HOST_TEST
+    /* The UI worker polls the active f2 bank even without S&Q. Keep setting
+     * reads off the key hook and out of recording and standby transitions. */
+    volatile Z8FpF2State *f2 = z8_fp_f2_state();
+    if (__atomic_load_n(&f2->magic, __ATOMIC_ACQUIRE) == Z8_FP_F2_STATE_MAGIC) {
+        uint32_t ms = (uint32_t)(ai_now_us() / 1000u);
+        uint32_t last = __atomic_load_n(&f2->last_sync_ms, __ATOMIC_ACQUIRE);
+        if (!last || ms - last >= 150u) {
+            __atomic_store_n(&f2->last_sync_ms, ms, __ATOMIC_RELEASE);
+            if (!__atomic_load_n((const volatile uint32_t *)(uintptr_t)Z8_NF_STANDBY_QUIESCE_VA, __ATOMIC_ACQUIRE) &&
+                !*(const volatile uint32_t *)(uintptr_t)UINT64_C(0xA031B6038) &&
+                !*(const volatile uint32_t *)(uintptr_t)UINT64_C(0xA031C1818))
+                z8_fp_f2_sync_native_state();
+        }
+    }
+#endif
     z8_fp_hotkey_poll_long_press();
     if (z8_p0_direct_is_active()) {
         return z8_p0_direct_hud_status();
@@ -3183,6 +3285,19 @@ ENROLL_WIRE_SECTION uint32_t z8_ai_hud_status(void) {
         ai_in_any_lv()) {
         return UINT32_C(0x40000000) | Z8_AI_HUD_FP_ON;
     }
+#ifdef Z8_WITH_POSE18
+    if (ai_in_any_lv()) {
+        z8_pose18_overlay_snap_t ps;
+        if (z8_pose18_get_overlay_snapshot(&ps) &&
+            ps.overlay_mode == Z8_POSE18_OVL_SKEL_HUD &&
+            ps.active_path >= Z8_POSE18_PATH_SUB_C2) {
+            const z8_subject_db_t *db = bb_read_subject_db();
+            if (!db || db->frame_id == 0u || (uint32_t)(db->frame_id - ps.frame_id) <= 12u) {
+                return UINT32_C(0x40000000) | Z8_AI_HUD_POSE_DUAL | ((uint32_t)ps.active_path << 8u);
+            }
+        }
+    }
+#endif
     return 0u;
 }
 
@@ -3199,54 +3314,37 @@ ENROLL_WIRE_SECTION uint32_t z8_ai_hud_status(void) {
 
 static inline int32_t hud_abs32(int32_t v) { return (v < 0) ? -v : v; }
 
-/* Subpixel (4x4 supersampled, 240x240 -> scaled to mark space) Nikon vector mark evaluator:
- * returns 0=transparent, 1=white/grey bracket or slashed silhouette, 2=amber star/silhouette */
-static HUD_UX_TEXT uint32_t hud_eval_subpx(int32_t qx, int32_t qy, int is_off) {
-    /* Map 240x240 subpixel canvas (center 120) symmetrically onto mark box
-     * [44..172] x [20..156] (center 110, 88; span ~136 -> ~196 subpx = 49 px ink + halo). */
-    int32_t dx_c = qx - 120;
-    int32_t dy_c = qy - 120;
-    int32_t mx = 110 + ((dx_c >= 0) ? ((dx_c * 34 + 24) / 49) : -((-dx_c * 34 + 24) / 49));
-    int32_t my =  88 + ((dy_c >= 0) ? ((dy_c * 34 + 24) / 49) : -((-dy_c * 34 + 24) / 49));
+/* The person of the stock menu icons inside the stock AF brackets. */
+HUD_UX_TEXT uint32_t z8_face_mark_at(int32_t x, int32_t y) {
+    if (x >= 12 && x < 228 && y >= 24 && y < 216) {
+        int32_t side = x < 120 ? x - 12 : 227 - x, edge = y < 120 ? y - 24 : 215 - y;
+        if (side < 16 || (edge < 16 && side < 40)) return 1u;
+    }
+    int32_t dx = hud_abs32(x - 120), dy = y - 84, d2 = dx * dx + dy * dy;
+    if (d2 <= 36 * 36) return 2u;
+    if (d2 <= 47 * 47 || y < 112 || y >= 192 || dx > 56) return 0u;
+    /* Rounded shoulders with a straight lower edge. */
+    int32_t cx = dx - 32, cy = 136 - y;
+    return (cx > 0 && cy > 0 && cx * cx + cy * cy > 24 * 24) ? 0u : 2u;
+}
 
-    if (mx < 44 || mx > 172 || my < 20 || my > 156) return 0u;
-
+/* Returns 0 = transparent, 1 = frame colour, 2 = accent colour. */
+static HUD_UX_TEXT uint32_t hud_eval_subpx(int32_t qx, int32_t qy, int is_off, int is_pose) {
     if (is_off) {
-        /* Crisp diagonal slash with clean knockout halo separating slash from icon */
-        if (mx >= 48 && mx <= 162 && my >= 30 && my <= 146) {
-            int32_t d = hud_abs32((mx - 48) - (my - 32));
-            if (d <= 6) return 1u;
-            if (d <= 12) return 0u;
-        }
-    } else {
-        /* Top-right priority star with knockout around adjacent corner rail */
-        int32_t sx = hud_abs32(mx - 151), sy = my - 20;
-        if (sy <= 42 && ((sy < 16 && sx <= (sy + 1) / 2) ||
-            (sy >= 16 && sy < 27 && sx <= 21 - (sy - 16)) ||
-            (sy >= 27 && sx <= 10 + (sy - 27) / 4 && sx >= sy - 33))) return 2u;
+        /* Stock "off" bar: the clear gap keeps both halves of the person readable. */
+        int32_t d = hud_abs32(qx - qy), s = qx + qy;
+        if (s >= 36 && s <= 444 && d <= 28) return d <= 13 ? 1u : 0u;
     }
+    uint32_t t = z8_face_mark_at(qx, qy);
+    if (is_off) return t != 0u;
+    if (!is_pose || t == 1u) return t;
 
-    /* AF corner brackets: outer box [48..168) x [24..152) */
-    if (mx >= 48 && mx < 168 && my >= 24 && my < 152) {
-        int32_t bx = mx - 48, by = my - 24;
-        int in_br_gap = (!is_off && bx >= 84 && by < 42);
-        if (!in_br_gap) {
-            int near_h = (by < 9 || by >= 119) && (bx < 34 || bx >= 86);
-            int near_v = (bx < 9 || bx >= 111) && (by < 34 || by >= 94);
-            if (near_h || near_v) return 1u;
-        }
-    }
-
-    /* Minimalist head circle: center (106, 64), r = 19q */
-    int32_t hdx = mx - 106, hdy = my - 64;
-    if (hdx * hdx + hdy * hdy <= 19 * 19) return is_off ? 1u : 2u;
-
-    /* Shoulders dome: center (106, 138), r = 42q, y in [92..134] */
-    if (my >= 92 && my <= 134 && mx >= 66 && mx <= 146) {
-        int32_t bdx = mx - 106, bdy = my - 138;
-        if (bdx * bdx + bdy * bdy <= 42 * 42) return is_off ? 1u : 2u;
-    }
-    return 0u;
+    /* Skeleton: head ring, shoulder bar, spine and joints. */
+    int32_t dx = hud_abs32(qx - 120), hy = qy - 72, h2 = dx * dx + hy * hy;
+    if (h2 >= 15 * 15 && h2 <= 26 * 26) return 2u;
+    int32_t jx = dx - 42, jy = qy - 124, ky = qy - 180;
+    if (jx * jx + jy * jy <= 12 * 12 || dx * dx + ky * ky <= 12 * 12) return 2u;
+    return ((dx <= 6 && qy >= 98 && qy <= 180) || (hud_abs32(jy) <= 6 && dx <= 42)) ? 1u : 0u;
 }
 
 HUD_UX_TEXT void z8_ai_hud_compose_rgba(uint32_t hud_status, uint32_t rot_mode, uint8_t *rgba_out) {
@@ -3257,13 +3355,18 @@ HUD_UX_TEXT void z8_ai_hud_compose_rgba(uint32_t hud_status, uint32_t rot_mode, 
     memset(rgba_out, 0, W * H * 4u);
 
     uint32_t code = hud_status & 0xFFu;
-    int is_off = (code == Z8_AI_HUD_FP_OFF) ? 1 : 0;
+    int is_off  = (code == Z8_AI_HUD_FP_OFF) ? 1 : 0;
+    int is_pose = (code == Z8_AI_HUD_POSE_DUAL) ? 1 : 0;
+    uint32_t p_path = (hud_status >> 8u) & 0xFu;
 
-    /* Exact Nikon Z8 native OSD palette: white brackets + amber portrait/star when ON,
+    /* Exact Nikon Z8 native OSD palette: white brackets + amber/sky-blue accent when ON,
      * monochrome cool grey with diagonal slash when OFF. */
     uint8_t mr = is_off ? 184u : 255u;
     uint8_t mg = is_off ? 188u : 255u;
     uint8_t mb = is_off ? 196u : 255u;
+    uint8_t ar = (is_pose && p_path == 1u) ?   0u : 247u;
+    uint8_t ag = (is_pose && p_path == 1u) ? 180u : 215u;
+    uint8_t ab = (is_pose && p_path == 1u) ? 255u :  35u;
 
     /* Pass 1: 4x4 supersampled AA foreground + 450 B ink bitmask for outer halo */
     uint8_t ink_mask[(Z8_AI_HUD_FP_ICON_SIZE * Z8_AI_HUD_FP_ICON_SIZE + 7u) / 8u];
@@ -3276,11 +3379,11 @@ HUD_UX_TEXT void z8_ai_hud_compose_rgba(uint32_t hud_status, uint32_t rot_mode, 
                 int32_t qy = (int32_t)(y * 4u + sy);
                 for (uint32_t sx = 0u; sx < 4u; ++sx) {
                     int32_t qx = (int32_t)(x * 4u + sx);
-                    uint32_t t = hud_eval_subpx(qx, qy, is_off);
+                    uint32_t t = hud_eval_subpx(qx, qy, is_off, is_pose);
                     if (t == 0u) continue;
                     hits++;
                     if (t == 1u) { sr += mr; sg += mg; sb += mb; sa += 255u; }
-                    else         { sr += 247u; sg += 215u; sb += 35u; sa += 255u; }
+                    else         { sr += ar; sg += ag; sb += ab; sa += 255u; }
                 }
             }
             if (hits > 0u) {

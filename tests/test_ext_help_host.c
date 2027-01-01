@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /*
  * Rows, help and row texts of the menu, with the tables that core/pipeline/features.py generates.
- * The runner builds this twice: without modules, and with MODULES for the four that it names.
+ * The runner exercises empty, full and two-page menus.
  *
  * It includes the camera's part of ext_menu_ui.c, for format_row(). The linker drops what is not called,
  * and nothing here may call a ROM function.
@@ -11,16 +11,8 @@
 #define Z8_BIRD_AF
 #include "ext_menu_ui.c"
 #include "features_card.h"
-#include "../modules/bird-af/bird_menu.c"
 
 const ExtMenuDescriptor v71nf_ext_child_desc;
-/* root_page.c is linked directly to test VIEW_ROOT + z8_features; other table pages are checked by tests/ui/test_z8_ui.c. */
-const Z8UiPage z8ui_page_live = { 0 };
-const Z8UiPage z8ui_page_filmsim = { 0 };
-const Z8UiPage z8ui_page_lut = { 0 };
-const Z8UiPage z8ui_page_live_format = { 0 };
-void ext_cfg_apply_portrait(uint32_t on) { (void)on; }
-void ext_cfg_request_action(uint32_t act) { (void)act; }
 int sq_native_lookup_text(int32_t lang, uint32_t id, const uint16_t **text, uint32_t *bytes) {
     return 0;
 }
@@ -41,9 +33,6 @@ static const uint16_t *shown(unsigned view, unsigned feature, unsigned row, unsi
     ExtSnapshot snap = {0};
     u.view = view;
     u.feature = feature;
-    const Z8UiPage *table = z8ui_page(view);
-    if (table && table->count) ext_layout_table(&u, table, &snap, 0u);
-    else u.shown_count = 0u;
     memset(&b, 0xA5, sizeof b);
     format_row(&u, &snap, row, lang, &b);
     assert(b.len && b.len <= 62u && !b.buf[b.len]);
@@ -56,55 +45,44 @@ static int same(const uint16_t *a, const uint16_t *b) {
 }
 
 static void test_help(void) {
-    ExtSnapshot snap = {0};
+    ExtSnapshot snap = {.af_master_on = 1};
     unsigned char used[H_COUNT] = {0};
+    used[H_extensions] = !EXT_HAS_MORE;
     for (unsigned safe = 0; safe <= 2; ++safe) {
         snap.safe_bypass = !!safe;
-        for (unsigned view = 0; view < Z8UI_VIEW_COUNT; ++view) {
-            const Z8UiPage *table = z8ui_page(view);
-            if (table && view != VIEW_ROOT) continue;
+        for (unsigned view = 0; view <= VIEW_MORE; ++view) {
+            if (view == VIEW_LIVE_FORMAT || view == VIEW_OPTIONS || (view == VIEW_MORE && (safe || !EXT_HAS_MORE))) continue;
             unsigned pages = view == VIEW_FEATURE ? z8_feature_menus : 1u;
             for (unsigned feature = 0; feature < pages; ++feature) {
                 for (unsigned n = 0; n <= Z8_ENROLL_MAX_UI_PERSONS; ++n) {
                     snap.fp_person_count = n;
                     snap.c64_used_slots = n;
-                    snap.bypass_reason = safe;
-                    ExtUiCtx u = {0};
-                    u.view = view;
-                    u.feature = feature;
-                    u.help_safe = safe;
-                    u.help_empty = !n;
-                    unsigned count = table ? ext_layout_table(&u, table, &snap, 0u)
-                                           : view_row_count(view, feature, &snap);
+                    unsigned count = view_row_count(view, feature, &snap);
+                    if (view == VIEW_FEATURE && !z8_features[feature].row_count) continue;
                     assert(count && count <= EXT_CHILD_ROWS);
                     for (unsigned i = 0; i < count; ++i) {
-                        const ExtLabel4 *tip = row_help(&u, view, i);
-                        int module_row = view == VIEW_FEATURE || view == VIEW_BIRD ? i > 0 :
-                                         view == VIEW_AF_OPT ? af_row(view, i) == 14u :
-                                         view == VIEW_ROOT && !safe && i >= 8u && i < 8u + z8_feature_menus;
+                        uint32_t key = menu_key(view, i, &snap);
+                        const ExtLabel4 *tip = help_for_row(view, feature, key, safe, !n);
+                        int module_row = view == VIEW_BIRD || (view == VIEW_AF_OPT && key == 14u) ||
+                                         view == VIEW_FEATURE || view == VIEW_MORE ||
+                                         (view == VIEW_ROOT && !safe && key >= 8u && key < 8u + z8_feature_menus);
                         assert(tip != &k_help);
-                        assert((tip == &help_labels[H_back]) == (view == VIEW_ROOT ? i == count-1 : i == 0));
-                        if (view != VIEW_ROOT || i == count - 1) {
-                            assert(is_core_help(tip) == !module_row);
-                            if (!module_row) used[tip - help_labels] = 1;
-                        } else if (module_row) {
-                            assert(!is_core_help(tip));
-                        }
+                        assert(tip != &help_labels[H_back]);
+                        assert(is_core_help(tip) == !module_row);
+                        if (!module_row) used[tip - help_labels] = 1;
                         for (unsigned l = 0; l < 4; ++l) assert(*pick4(tip, langs[l]));
                     }
                 }
                 if (view == VIEW_FEATURE)
-                    assert(help_for_row(view, feature, view_row_count(view, feature, &snap), 0, 0) == &k_help);
+                    assert(help_for_row(view, feature, 1u + view_row_count(view, feature, &snap), 0, 0) == &k_help);
             }
         }
     }
-    assert(help_for_row(VIEW_AF_OPT, 0, 1, 0, 0) == &help_labels[H_bird]);
-    assert(help_for_row(VIEW_AF_OPT, 0, 2, 0, 0) == z8_bird_menu_help(0));
-    assert(help_for_row(VIEW_AF_OPT, 0, 4, 0, 0) == &help_labels[H_follow]);
-    assert(help_for_row(VIEW_AF_OPT, 0, 5, 0, 0) == &help_labels[H_scene]);
-    assert(help_for_row(VIEW_AF_OPT, 0, 6, 0, 0) == &help_labels[H_style]);
-    assert(help_for_row(VIEW_BIRD, 0, 1, 0, 0) == z8_bird_menu_help(1));
-    assert(help_for_row(VIEW_AF_MORE, 0, 1, 0, 0) == &help_labels[H_lock]);
+    assert(help_for_row(VIEW_AF_OPT, 0, 13, 0, 0) == &help_labels[H_bird]);
+    assert(help_for_row(VIEW_AF_OPT, 0, 11, 0, 0) == &help_labels[H_follow]);
+    assert(help_for_row(VIEW_AF_OPT, 0, 2, 0, 0) == &help_labels[H_scene]);
+    assert(help_for_row(VIEW_AF_OPT, 0, 8, 0, 0) == &help_labels[H_style]);
+    assert(help_for_row(VIEW_AF_MORE, 0, 3, 0, 0) == &help_labels[H_lock]);
     for (unsigned l = 0; l < 4; ++l) {
         for (unsigned id = 0x1f54; id <= 0x1f5a; ++id) {
             const uint16_t *text;
@@ -119,53 +97,170 @@ static void test_help(void) {
     }
 }
 
-/* Gray: the scene with linking on; scene, style, stability and the eye row for birds */
-static void test_af_gray(void) {
-    ExtSnapshot snap = {0};
-    for (unsigned birds = 0; birds < 2; ++birds) {
-        for (unsigned link = 0; link < 2; ++link) {
-            unsigned main_gray = 0, more_gray = 0;
-            snap.af_birds = snap.af_bird_on = birds;
-            snap.af_follow_subject = link;
-            for (unsigned i = 0; i < view_row_count(VIEW_AF_OPT, 0, &snap); ++i)
-                main_gray |= (unsigned)af_gray(&snap, af_row(VIEW_AF_OPT, i)) << i;
-            for (unsigned i = 0; i < view_row_count(VIEW_AF_MORE, 0, &snap); ++i)
-                more_gray |= (unsigned)af_gray(&snap, af_row(VIEW_AF_MORE, i)) << i;
-            assert(main_gray == (birds ? 0x1e0u : link ? 0x24u : 0x4u));    /* 0x4: the settings of bird AF, which is off */
-            assert(!row_gray(&snap, VIEW_BIRD, 0) && row_gray(&snap, VIEW_BIRD, 1) == !birds);
-            assert(more_gray == (birds ? 0xeu : 0u));
+static void test_setting_lists(void) {
+    ExtSnapshot s = {.af_bird_on = 1, .af_c2_hd_mode = Z8_AF_C2_PEOPLE};
+    WBuf b;
+    ExtOptions options;
+    ExtUiCtx u = {.view = VIEW_AF_OPT};
+    for (unsigned birds = 0; birds <= 1; ++birds)
+        for (unsigned master = 0; master <= 1; ++master)
+            for (unsigned link = 0; link <= 1; ++link) {
+                s.af_birds = birds;
+                s.af_master_on = master;
+                s.af_follow_subject = link;
+                unsigned count = view_row_count(u.view, 0, &s);
+                assert(count == (birds ? 2 : !master ? 4 : link ? 7 : 8));
+                unsigned mask = 0;
+                for (unsigned i = 0; i < count; ++i) {
+                    unsigned id = menu_key(u.view, i, &s);
+                    assert(!(mask & (1u << id)));
+                    mask |= 1u << id;
+                    format_row(&u, &s, id, EXT_LANG_ZH_CN, &b);
+                    assert(b.len && (!!b.arrow != !!b.toggle));
+                    if (!i) assert(id == 13 && b.toggle == 2);
+                }
+                assert(!!(mask & (1u << 2)) == (!birds && master && !link));
+                assert(!!(mask & (1u << 12)) == !birds);
+            }
+    assert(row_options(VIEW_AF_OPT, 0, 12, &s, &options));
+    assert(options.count == 4 && options.selected == 2 && c2_modes[2] == Z8_AF_C2_PEOPLE);
+    for (unsigned i = 0; i < options.count; i++) assert(c2_modes[i] != Z8_AF_C2_RETIRED);
+    assert(view_row_count(VIEW_FILMSIM, 0, &s) == 8);
+    assert(help_for_row(VIEW_FILMSIM, 0, 7, 0, 0) == &help_labels[H_flive]);
+    assert(help_for_row(VIEW_FILMSIM, 0, 8, 0, 0) == &help_labels[H_preview]);
+    assert(help_for_row(VIEW_DIAG, 0, 6, 0, 0) == &help_labels[H_test]);
+    assert(c64_del_layout(0, 0, NULL, NULL, NULL, NULL) == 1);
+    assert(c64_del_layout(110, 1, NULL, NULL, NULL, NULL) == 12);
+    s.af_birds = 0;
+    s.af_follow_subject = 0;
+    for (unsigned view = 0; view < VIEW_OPTIONS; ++view) {
+        for (unsigned i = 0; i < view_row_count(view, 0, &s); ++i) {
+            unsigned id = menu_key(view, i, &s);
+            if (!row_options(view, 0, id, &s, &options)) continue;
+            assert(options.selected < options.count && options.count >= 2);
+            u.view = VIEW_OPTIONS;
+            u.options = options;
+            for (unsigned j = 0; j < options.count; ++j)
+                for (unsigned l = 0; l < 4; ++l) {
+                    format_row(&u, &s, j, langs[l], &b);
+                    assert(b.len && !b.toggle && !b.arrow);
+                    assert(same(b.buf, pick4(option_label(&options, j), langs[l])));
+                }
         }
     }
 }
 
-/* The fixed rows of the main list stay where they are. Diagnostics and Back follow the modules. */
+static void test_row_summaries(void) {
+    ExtSnapshot snap = {.live_format = 1};
+    ExtUiCtx u = {.view = VIEW_LIVE};
+    WBuf b;
+    ExtOptions options;
+    assert(row_options(VIEW_LIVE, 0, 2, &snap, &options));
+    assert(same(pick4(option_label(&options, 1), EXT_LANG_EN), u"Android Motion Photo"));
+    for (unsigned l = 0; l < 4; ++l) {
+        u.view = VIEW_LIVE;
+        format_row(&u, &snap, 2, langs[l], &b);
+        fit_summary(&b);
+        assert(b.arrow && !b.toggle && b.split && same(b.buf + b.split + 2, u"Android"));
+        u.view = VIEW_FACEPRIO;
+        format_row(&u, &snap, 6, langs[l], &b);
+        fit_summary(&b);
+        assert(b.arrow && !b.toggle && b.split);
+        u.view = VIEW_ROOT;
+        format_row(&u, &snap, 7, langs[l], &b);
+        assert(b.arrow && !b.toggle && !b.split);
+    }
+    wb_kv_a(&b, &k_lt_cur, "A long file name filling the entire available text buffer beyond the limit", EXT_LANG_EN);
+    fit_summary(&b);
+    assert(b.split && b.len <= 31 && same(b.buf + b.len - 3, u"..."));
+    wb_kv_a(&b, &k_lt_cur, "A very long option which belongs on its own page", EXT_LANG_EN);
+    b.arrow = 1;
+    fit_summary(&b);
+    assert(b.arrow && !b.split && same(b.buf, k_lt_cur.en));
+
+    assert(view_row_count(VIEW_LIVE, 0, &snap) == 5);
+    assert(view_row_count(VIEW_SQ, 0, &snap) == 5);
+    assert(view_row_count(VIEW_AF_MORE, 0, &snap) == 5);
+    assert(view_row_count(VIEW_FACEPRIO, 0, &snap) == 8);
+    unsigned n = view_row_count(VIEW_DIAG, 0, &snap);
+    assert(n == 11 && menu_key(VIEW_DIAG, n-1, &snap) == 5);
+    assert(help_for_row(VIEW_DIAG, 0, menu_key(VIEW_DIAG, n-3, &snap), 0, 0) == &help_labels[H_log]);
+    snap.safe_bypass = 1;
+    assert(view_row_count(VIEW_DIAG, 0, &snap) == 4);
+    for (unsigned i = 0; i < 4; ++i) assert(menu_key(VIEW_DIAG, i, &snap) == i+1);
+}
+
 static void test_main_list(void) {
     ExtSnapshot snap = {0};
-    ExtUiCtx u = {0};
-    u.view = VIEW_ROOT;
     unsigned diag = 8u + z8_feature_menus;
-    assert(ext_layout_table(&u, z8ui_page(VIEW_ROOT), &snap, 0u) == diag + 2u);
-    assert(view_row_count(VIEW_ROOT, 0, &snap) == diag + 2u);
-    assert(EXT_ROOT_DIAG_ROW == diag && EXT_ROOT_BACK_ROW == diag + 1u);
-    assert(row_help(&u, VIEW_ROOT, 7) != &k_help);
-    assert(row_help(&u, VIEW_ROOT, diag) != &k_help);
-    assert(row_help(&u, VIEW_ROOT, diag + 1u) == &help_labels[H_back]);
+    unsigned count = view_row_count(VIEW_ROOT, 0, &snap);
+    assert(count == (EXT_HAS_MORE ? EXT_CHILD_ROWS : diag + 1u));
+    assert(menu_key(VIEW_ROOT, count - 1, &snap) == diag);
+    unsigned visited = 0;
+    for (unsigned i = 8u; i + 1u < count; ++i) {
+        unsigned key = menu_key(VIEW_ROOT, i, &snap);
+        if (key == EXT_MORE_KEY) {
+            assert(EXT_HAS_MORE && i == 13u);
+            assert(help_for_row(VIEW_ROOT, 0, key, 0, 0) == &help_labels[H_extensions]);
+            for (unsigned l = 0; l < 4; ++l)
+                assert(same(shown(VIEW_ROOT, 0, key, langs[l]), pick4(&k_more, langs[l])));
+            continue;
+        }
+        assert(key == 8u + visited && module_parent(visited) == VIEW_ROOT);
+        visited++;
+    }
+    unsigned more = view_row_count(VIEW_MORE, 0, &snap);
+    assert(more <= EXT_CHILD_ROWS && !!more == EXT_HAS_MORE);
+    for (unsigned i = 0; i < more; ++i) {
+        unsigned key = menu_key(VIEW_MORE, i, &snap);
+        assert(key == 8u + visited && module_parent(visited) == VIEW_MORE);
+        assert(help_for_row(VIEW_MORE, 0, key, 0, 0) == &z8_features[visited].root.help);
+        for (unsigned l = 0; l < 4; ++l) shown(VIEW_MORE, 0, key, langs[l]);
+        visited++;
+    }
+    assert(visited == z8_feature_menus);
+    assert(EXT_ROOT_DIAG_ROW == diag);
+    assert(help_for_row(VIEW_ROOT, 0, 7, 0, 0) == &help_labels[H_af]);
+    assert(help_for_row(VIEW_ROOT, 0, diag, 0, 0) == &help_labels[H_diag]);
     for (unsigned l = 0; l < 4; ++l) {
-        assert(same(shown(VIEW_ROOT, 0, diag, langs[l]), pick4(z8ui_page(VIEW_ROOT)->rows[11].label, langs[l])));
-        assert(same(shown(VIEW_ROOT, 0, diag + 1u, langs[l]), pick4(&z8ui_back, langs[l])));
+        assert(same(shown(VIEW_ROOT, 0, diag, langs[l]), pick4(&k_r_diag, langs[l])));
     }
     snap.safe_bypass = 1u;                       /* no module rows */
+    assert(view_row_count(VIEW_ROOT, 0, &snap) == 3u);
+    assert(!view_row_count(VIEW_MORE, 0, &snap));
     for (unsigned safe = 1; safe <= 2; ++safe) {
-        snap.bypass_reason = safe;
-        u.help_safe = safe;
-        assert(ext_layout_table(&u, z8ui_page(VIEW_ROOT), &snap, 0u) == 4u);
-        assert(view_row_count(VIEW_ROOT, 0, &snap) == 4u);
-        assert(row_help(&u, VIEW_ROOT, 2) != &k_help);
-        assert(row_help(&u, VIEW_ROOT, 3) == &help_labels[H_back]);
+        assert(help_for_row(VIEW_ROOT, 0, 2, safe, 0) == &help_labels[H_diag]);
     }
 }
 
-#ifndef MODULES
+#ifdef OVERFLOW
+void demo_apply(const uint8_t *values) { (void)values; }
+static void test_modules(void) {
+    ExtSnapshot snap = {0};
+    ExtUiCtx u = {.view = VIEW_MORE};
+    assert(view_title(&u) == &k_more);
+    assert(z8_feature_menus == OVERFLOW);
+    for (unsigned i = 5; i < z8_feature_menus; ++i) {
+        unsigned key = menu_key(VIEW_MORE, i - 5, &snap);
+        ExtOptions o;
+        unsigned page = i % 3 == 0;
+        assert(!!z8_features[i].row_count == page);
+        if (page) {
+            u.view = VIEW_FEATURE;
+            u.feature = i;
+            assert(view_title(&u) == &z8_features[i].root.title);
+            assert(row_options(u.view, u.feature, 1, &snap, &o));
+            assert(o.module == &z8_features[i].rows[0]);
+        } else if (i % 3 == 2) {
+            assert(row_options(VIEW_MORE, 0, key, &snap, &o));
+            assert(o.module == &z8_features[i].root);
+        } else {
+            assert(!row_options(VIEW_MORE, 0, key, &snap, &o));
+            assert(z8_features[i].root.toggle);
+        }
+    }
+}
+#elif !defined(MODULES)
 
 static void test_modules(void) {
     assert(!z8_feature_count && !z8_feature_menus && !z8_feature_event_count);
@@ -180,13 +275,25 @@ static void test_modules(void) {
 
 #else
 
-enum { HS_RATE, VIDEO_DUAL, DX_FX, DX_FX_SIM };  /* the order in the runner, burst-precapture has no menu */
+/* The order in the runner. Burst pre-capture has no menu. */
+enum { HS_RATE, VIDEO_DUAL, DX_FX, DX_FX_SIM, GYROFLOW, AIRDROP, MENU_MODULES };
 
-static uint8_t applied[4][2];
+static uint8_t applied[MENU_MODULES][2];
 void z8_hs_rate_apply(const uint8_t *values) { memcpy(applied[HS_RATE], values, 2); }
 void z8_vdc_apply(const uint8_t *values) { memcpy(applied[VIDEO_DUAL], values, 2); }
 void dx_fx_apply(const uint8_t *values) { memcpy(applied[DX_FX], values, 2); }
 void dx_fx_sim_apply(const uint8_t *values) { memcpy(applied[DX_FX_SIM], values, 2); }
+void z8_gf_apply(const uint8_t *values) { applied[GYROFLOW][0] = values[0]; }
+void z8_airdrop_apply(const uint8_t *values) { applied[AIRDROP][0] = values[0]; }
+
+static unsigned gyro_event, airdrop_event;
+void z8_gf_tick(void) { gyro_event = Z8_EVENT_TICK; }
+void z8_gf_shutdown(void) { gyro_event = Z8_EVENT_SHUTDOWN; }
+void z8_gf_resume(void) { gyro_event = Z8_EVENT_RESUME; }
+void z8_gf_card(void) { gyro_event = Z8_EVENT_CARD; }
+void z8_airdrop_on_shutdown(void) { airdrop_event = Z8_EVENT_SHUTDOWN; }
+void z8_airdrop_on_resume(void) { airdrop_event = Z8_EVENT_RESUME; }
+void z8_airdrop_on_card(void) { airdrop_event = Z8_EVENT_CARD; }
 
 void z8_hs_rate_show_speeds(const uint8_t *values, char out[Z8_FEATURE_TEXT]) {
     memcpy(out, "speeds 00", 10);
@@ -196,22 +303,83 @@ void z8_hs_rate_show_speeds(const uint8_t *values, char out[Z8_FEATURE_TEXT]) {
 /* As long as it may be, and without its end. */
 void z8_hs_rate_show_status(const uint8_t *values, char out[Z8_FEATURE_TEXT]) { memset(out, 'x', Z8_FEATURE_TEXT); }
 
+static void test_last_settings(void) {
+    ExtSnapshot snap = {0};
+    ExtUiCtx u = {.view = VIEW_ROOT};
+    WBuf b;
+    ExtOptions options;
+    const Z8FeatureRow *airdrop = &z8_features[AIRDROP].root;
+    const unsigned gyro_row = EXT_ROOT_FEATURES + GYROFLOW;
+    const unsigned ad_row = EXT_ROOT_FEATURES + AIRDROP;
+    assert(ad_row + 1 == EXT_ROOT_DIAG_ROW && EXT_ROOT_DIAG_ROW == EXT_CHILD_ROWS - 1);
+    assert(z8_feature_event_count == 7);
+    for (unsigned ev = Z8_EVENT_SHUTDOWN; ev <= Z8_EVENT_TICK; ++ev) {
+        gyro_event = airdrop_event = 0;
+        z8_features_event(ev);
+        assert(gyro_event == ev && airdrop_event == (ev == Z8_EVENT_TICK ? 0 : ev));
+    }
+
+    /* A valid legacy On file and an out-of-range ZAD2 file both stay off. */
+    card_format();
+    uint8_t cfg[64] = {'Z','A','D','1', 1,0,64,0, 8,0,0,0, 0,0,0,0, 1};
+    for (unsigned i = 0; i < 2; ++i) {
+        cfg[3] = (uint8_t)('1' + i);
+        cfg[16] = (uint8_t)(1 + i);
+        memset(cfg + 12, 0, 4);
+        uint32_t crc = ext_crc32_ieee(cfg, sizeof cfg);
+        memcpy(cfg + 12, &crc, sizeof crc);
+        card_put(i ? "AIRDROP1.CFG" : "AIRDROP0.CFG", cfg, sizeof cfg);
+    }
+    z8_features_load();
+    assert(card_reads == 2 * MENU_MODULES && !card_writes);
+    assert(!applied[AIRDROP][0] && !applied[GYROFLOW][0]);
+    assert(airdrop->toggle && airdrop->count == 2);
+    assert(!row_options(VIEW_ROOT, 0, ad_row, &snap, &options));
+    format_row(&u, &snap, ad_row, EXT_LANG_EN, &b);
+    assert(b.toggle == 1 && !b.arrow && same(b.buf, u"AirDrop: Off"));
+    z8_features_select(AIRDROP, airdrop, 2);
+    assert(!applied[AIRDROP][0] && z8_features_save() == 0);
+
+    /* Gyroflow opens a three-choice list. AirDrop switches directly in the root. */
+    assert(row_options(VIEW_ROOT, 0, gyro_row, &snap, &options));
+    assert(options.module == &z8_features[GYROFLOW].root && options.count == 3 && !options.selected);
+    assert(same(pick4(option_label(&options, 2), EXT_LANG_EN), u"Raw gyro"));
+    z8_features_select(GYROFLOW, options.module, 2);
+    z8_features_press(AIRDROP, airdrop);
+    assert(applied[GYROFLOW][0] == 2 && applied[AIRDROP][0] == 1);
+    format_row(&u, &snap, gyro_row, EXT_LANG_EN, &b);
+    assert(!b.toggle && b.arrow && same(b.buf, u"Gyroflow data: Raw gyro"));
+    format_row(&u, &snap, ad_row, EXT_LANG_EN, &b);
+    assert(b.toggle == 2 && !b.arrow && same(b.buf, u"AirDrop: On"));
+    assert(z8_features_save() == 2 && card_writes == 2);
+    const CardFile *ad = card_file("AIRDROP1.CFG"), *gf = card_file("GYROFLO1.CFG");
+    assert(ad && ad->bytes == 64 && !memcmp(ad->data, "ZAD2", 4) && ad->data[16] == 1);
+    assert(gf && gf->bytes == 64 && !memcmp(gf->data, "ZGF1", 4) && gf->data[16] == 2);
+    z8_features_off();
+    assert(!applied[GYROFLOW][0] && !applied[AIRDROP][0]);
+    z8_features_load();
+    assert(row_options(VIEW_ROOT, 0, gyro_row, &snap, &options) && options.selected == 2);
+    assert(applied[GYROFLOW][0] == 2 && applied[AIRDROP][0] == 1);
+    z8_features_press(AIRDROP, airdrop);
+    assert(z8_features_save() == 1 && !strcmp(card_last, "AIRDROP0.CFG"));
+    z8_features_load();
+    assert(applied[GYROFLOW][0] == 2 && !applied[AIRDROP][0]);
+    z8_features_off();
+}
+
 static void test_modules(void) {
-    static const unsigned rows[] = {3, 2, 0, 0};
-    static const char *const files[] = {"HSRATE", "VIDEODU", "DXFX", "DXFXSIM"};
+    static const unsigned rows[] = {3, 2, 0, 0, 0, 0};
+    static const char *const files[] = {"HSRATE", "VIDEODU", "DXFX", "DXFXSIM", "GYROFLO", "AIRDROP"};
     ExtSnapshot snap = {0};
 
-    assert(z8_feature_count == 4u && z8_feature_menus == 4u);
-    assert(view_row_count(VIEW_ROOT, 0, &snap) == EXT_CHILD_ROWS);   /* a full list */
-    for (unsigned f = 0; f < 4; ++f) {
+    assert(z8_feature_count == MENU_MODULES && z8_feature_menus == MENU_MODULES);
+    assert(view_row_count(VIEW_ROOT, 0, &snap) == 15u);
+    for (unsigned f = 0; f < MENU_MODULES; ++f) {
         assert(!strcmp(z8_features[f].file, files[f]));
-        assert(z8_features[f].row_count == rows[f] && view_row_count(VIEW_FEATURE, f, &snap) == 1u + rows[f]);
+        assert(z8_features[f].row_count == rows[f] && view_row_count(VIEW_FEATURE, f, &snap) == rows[f]);
         assert(help_for_row(VIEW_ROOT, 0, 8u + f, 0, 0) == &z8_features[f].root.help);
-        assert(help_for_row(VIEW_FEATURE, f, 0, 0, 0) == &help_labels[H_back]);
         for (unsigned r = 0; r < rows[f]; ++r)
             assert(help_for_row(VIEW_FEATURE, f, 1u + r, 0, 0) == &z8_features[f].rows[r].help);
-        for (unsigned l = 0; l < 4; ++l)
-            assert(same(shown(VIEW_FEATURE, f, 0, langs[l]), pick4(&k_back_up, langs[l])));
     }
 
     /* The settings files that earlier builds left on the card. */
@@ -253,7 +421,7 @@ static void test_modules(void) {
     assert(card_file("VIDEODU1.CFG") && card_file("DXFX1.CFG") && !card_file("DXFXSIM1.CFG"));
 
     /* Every choice of every setting, in every language: its title, then its text. */
-    for (unsigned f = 0; f < 4; ++f) {
+    for (unsigned f = 0; f < MENU_MODULES; ++f) {
         for (unsigned r = 0; r <= rows[f]; ++r) {
             const Z8FeatureRow *row = r ? &z8_features[f].rows[r - 1u] : &z8_features[f].root;
             unsigned view = r ? VIEW_FEATURE : VIEW_ROOT, at = r ? r : 8u + f;
@@ -271,16 +439,28 @@ static void test_modules(void) {
         }
     }
 
+    const Z8FeatureRow *proxy = &z8_features[VIDEO_DUAL].rows[0];
+    ExtOptions options;
+    assert(row_options(VIEW_FEATURE, VIDEO_DUAL, 1, &snap, &options));
+    assert(options.module == proxy && options.count == 4);
+    assert(row_options(VIEW_FEATURE, VIDEO_DUAL, 2, &snap, &options));
+    assert(!row_options(VIEW_ROOT, 0, 8 + DX_FX, &snap, &options));
+    z8_features_select(VIDEO_DUAL, proxy, 3);
+    assert(applied[VIDEO_DUAL][0] == 3);
+    z8_features_select(VIDEO_DUAL, proxy, 4);
+    assert(applied[VIDEO_DUAL][0] == 3);
     z8_features_off();                           /* the rows show what the camera does */
     assert(same(shown(VIEW_ROOT, 0, 8, EXT_LANG_EN), u"Burst speed: speeds 00"));
     assert(same(shown(VIEW_ROOT, 0, 9, EXT_LANG_EN), u"Video Dual-Card: Stock"));
+    test_last_settings();
 }
 
 #endif
 
 int main(void) {
     test_help();
-    test_af_gray();
+    test_setting_lists();
+    test_row_summaries();
     test_main_list();
     test_modules();
     printf("PASS: menu rows, help and row texts with %u modules\n", (unsigned)z8_feature_menus);

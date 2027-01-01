@@ -9,10 +9,8 @@
  * unit tests (-DV71R7_HOST_TEST).
  */
 #include "sq_engine.h"
+#include "z8_imenu.h"
 #include "ext_menu.h"
-#include "fp_f2_ui.h"
-#include "z8_ai_ui_abi.h"
-#include "z8_bird_af.h"
 #include "sq_icon_assets.h"
 #include "sq_tiles.h"
 _Static_assert(SQ_ICON_W_RIGHT == 52 && SQ_ICON_H_PILL == 28 && SQ_ICON_PILLS == 11,
@@ -385,7 +383,11 @@ static inline uint32_t sq_read_native_orient(void) {
     return *(const volatile uint32_t *)(uintptr_t)UINT64_C(0xA03228244);
 }
 static inline uint32_t sq_read_portrait_gate(void) {
+#ifdef Z8_NO_PORTRAIT_VIDEO
+    return 0u;
+#else
     return *(const volatile uint32_t *)(uintptr_t)Z8_NF_PORTRAIT_GATE_VA;
+#endif
 }
 static inline uint32_t sq_read_rec_state(void) {
     uint32_t a = *(const volatile uint32_t *)(uintptr_t)UINT64_C(0xA031B6038);
@@ -712,6 +714,11 @@ static int sq_g1_slot_bound(uint32_t slot_idx) {
     if (!z8_sq_is_enabled()) return 0;
     uint32_t mask = __atomic_load_n(&z8_sq_state()->g1_slot_mask, __ATOMIC_ACQUIRE);
     return (mask & (1u << slot_idx)) != 0u;
+}
+
+static int sq_imenu_bound(uint32_t slot) {
+    int kind = z8_imenu_overlay(slot);
+    return kind ? kind == Z8_IMENU_MODULE && z8_sq_is_enabled() : sq_g1_slot_bound(slot);
 }
 
 static int sq_slow_ratio_valid(uint32_t cap_num, uint32_t cap_den,
@@ -1058,15 +1065,6 @@ uint32_t sq_on_w5_tail_pad(void) {
  */
 void sq_on_key_decode(const uint8_t *raw_body, uint32_t *decoded_words) {
     if (!raw_body || !decoded_words) return;
-    /* Photo LiveView quick hotkey (default OFF!) & on-camera face enrollment keys */
-    z8_fp_on_key_decode(raw_body, decoded_words);
-#ifndef V71R7_HOST_TEST
-    z8_bird_af_buttons(decoded_words);
-    if (decoded_words[1] & 2u) {
-        extern void filmsim_play_pressed(void);
-        filmsim_play_pressed();
-    }
-#endif
     if (!z8_sq_is_enabled()) return;
     volatile Z8SqRuntimeState *st = z8_sq_state();
 
@@ -1076,7 +1074,7 @@ void sq_on_key_decode(const uint8_t *raw_body, uint32_t *decoded_words) {
                        sq_is_imenu_page_top() &&
                        sq_read_rec_state() == 0u &&
                        sq_read_imenu_mode_id() == Z8_SQ_IMENU_MODE_VIDEO &&
-                       sq_g1_slot_bound(cur_slot));
+                       sq_imenu_bound(cur_slot));
     /* Accept BOTH Multi-Selector Center (0x2A -> w0 & 0x8000) AND physical OK/J (0x4A -> w1 & 0x0001) */
     uint32_t ok_down = ((raw_body[0x2Au] != 0u) ||
                         (raw_body[0x4Au] != 0u) ||
@@ -1242,7 +1240,7 @@ void sq_on_key_decode(const uint8_t *raw_body, uint32_t *decoded_words) {
 /* Hook 7 (0x404D8CD4): Never grey out any Video i-menu slot bound to S&Q via g1 while idle */
 uint32_t sq_imenu_override_disable(uint32_t orig_disable, uint32_t mode_id, uint32_t slot_idx) {
     if (mode_id == Z8_SQ_IMENU_MODE_VIDEO && sq_is_movie_mode() &&
-        sq_read_rec_state() == 0u && sq_g1_slot_bound(slot_idx))
+        sq_read_rec_state() == 0u && sq_imenu_bound(slot_idx))
         return 0u;
     return orig_disable;
 }
@@ -1250,7 +1248,7 @@ uint32_t sq_imenu_override_disable(uint32_t orig_disable, uint32_t mode_id, uint
 /* Hook 8 (0x404CC4C8): Override bound Video i-menu tile icon to live S&Q 88x36 grayscale PNG */
 uint32_t sq_imenu_override_tile_bmp(uint32_t slot_idx) {
     if (sq_read_imenu_mode_id() != Z8_SQ_IMENU_MODE_VIDEO || !sq_is_movie_mode()) return 0u;
-    if (!sq_g1_slot_bound(slot_idx)) return 0u;
+    if (!sq_imenu_bound(slot_idx)) return 0u;
     uint32_t mode = __atomic_load_n(&z8_sq_state()->mode, __ATOMIC_ACQUIRE);
     if (mode >= Z8_SQ_MODE_COUNT) mode = Z8_SQ_MODE_OFF;
     return Z8_SQ_IMENU_BMP_BASE + mode;
@@ -1266,7 +1264,7 @@ uint32_t sq_imenu_override_banner_text(uint32_t orig_text_id, void *banner_widge
         __atomic_store_n(&st->imenu_banner_lo, (uint32_t)bw, __ATOMIC_RELEASE);
         __atomic_store_n(&st->imenu_banner_hi, (uint32_t)(bw >> 32u), __ATOMIC_RELEASE);
     }
-    if (!sq_g1_slot_bound(sq_read_imenu_slot())) return orig_text_id;
+    if (!sq_imenu_bound(sq_read_imenu_slot())) return orig_text_id;
     uint32_t mode = __atomic_load_n(&st->mode, __ATOMIC_ACQUIRE);
     if (mode >= Z8_SQ_MODE_COUNT) mode = Z8_SQ_MODE_OFF;
     return Z8_SQ_IMENU_TEXT_BASE + mode;
@@ -1296,7 +1294,6 @@ static void sq_imenu_repaint_now(volatile Z8SqRuntimeState *st) {
         return;
 
     uint32_t g1_mask = __atomic_load_n(&st->g1_slot_mask, __ATOMIC_ACQUIRE) & 0x0FFFu;
-    if (g1_mask == 0u) return;
 
     uint32_t mode = __atomic_load_n(&st->mode, __ATOMIC_ACQUIRE);
     if (mode >= Z8_SQ_MODE_COUNT) mode = Z8_SQ_MODE_OFF;
@@ -1306,14 +1303,22 @@ static void sq_imenu_repaint_now(volatile Z8SqRuntimeState *st) {
     /* 1. Acquire Nikon GUI mutex (0xA032BBD68) ONLY around lock-free widget mutations (0x403F61EC). */
     ((void (*)(void *))(uintptr_t)UINT64_C(0x40D2BFB4))((void *)(uintptr_t)UINT64_C(0xA032BBD68));
 
-    if (sq_is_imenu_page_top() && sq_read_imenu_mode_id() == Z8_SQ_IMENU_MODE_VIDEO) {
-        /* 1a. Update every g1-bound S&Q tile icon on Landscape (0xA034126D8) and Portrait (0xA034132D8) */
-        const uintptr_t arrays[2] = { UINT64_C(0xA034126D8), UINT64_C(0xA034132D8) };
+    void *pg = sq_current_page_ptr();
+    if (sq_valid_ram_ptr((uintptr_t)pg, 0x60u) &&
+        z8_sq_is_imenu_page_id(*(const volatile uint32_t *)pg >> 16u) &&
+        sq_read_imenu_mode_id() == Z8_SQ_IMENU_MODE_VIDEO) {
+        /* Only repaint widgets owned by the current page. Between GUI
+         * calls, the stock cache holds the original twelve slots. */
+        int landscape = (*(const volatile uint32_t *)pg >> 16u) == Z8_SQ_IMENU_PAGE_LAND;
+        uintptr_t base = landscape ? UINT64_C(0xA034126D8) : UINT64_C(0xA034132D8);
         for (uint32_t slot = 0u; slot < Z8_SQ_G1_SLOT_COUNT; ++slot) {
-            if ((g1_mask & (1u << slot)) == 0u) continue;
+            uintptr_t entry = base + (uintptr_t)slot * 256u;
+            uintptr_t icons[2] = {
+                (g1_mask & (1u << slot)) ? *(const volatile uintptr_t *)(entry + 8u) : 0,
+                landscape ? z8_imenu_video_icon(slot) : 0
+            };
             for (uint32_t k = 0u; k < 2u; ++k) {
-                uintptr_t entry = arrays[k] + (uintptr_t)slot * 256u;
-                uintptr_t tile_w = *(const volatile uintptr_t *)(entry + 8u);
+                uintptr_t tile_w = icons[k];
                 if (sq_valid_ram_ptr(tile_w, 0x40u)) {
                     ((void (*)(void *, uint32_t, uint32_t))(uintptr_t)UINT64_C(0x403F61EC))(
                         (void *)tile_w, 1u, Z8_SQ_IMENU_BMP_BASE + mode);
@@ -1322,7 +1327,7 @@ static void sq_imenu_repaint_now(volatile Z8SqRuntimeState *st) {
         }
         /* 1b. Update centered banner text widget if focused slot is bound to S&Q */
         uint32_t cur_slot = sq_read_imenu_slot();
-        if (cur_slot < Z8_SQ_G1_SLOT_COUNT && (g1_mask & (1u << cur_slot)) != 0u) {
+        if (sq_imenu_bound(cur_slot)) {
             uint64_t blo = (uint64_t)__atomic_load_n(&st->imenu_banner_lo, __ATOMIC_ACQUIRE);
             uint64_t bhi = (uint64_t)__atomic_load_n(&st->imenu_banner_hi, __ATOMIC_ACQUIRE);
             uintptr_t bw = (uintptr_t)(blo | (bhi << 32u));
@@ -1334,10 +1339,7 @@ static void sq_imenu_repaint_now(volatile Z8SqRuntimeState *st) {
                 }
             }
         }
-        void *pg = sq_current_page_ptr();
-        if (sq_valid_ram_ptr((uintptr_t)pg, 0x60u)) {
-            pg_mark = (uint8_t *)pg + 0x18u;
-        }
+        pg_mark = (uint8_t *)pg + 0x18u;
     }
 
     /* 2. Release GUI mutex BEFORE calling ROM_MARK & ROM_REDRAW */
@@ -1358,7 +1360,7 @@ static uint32_t sq_imenu_step_tile(uint32_t slot) {
     if (!z8_sq_is_enabled() || !sq_is_movie_mode()) return 0u;
     if (!sq_is_imenu_page_top()) return 0u;
     if (sq_read_imenu_mode_id() != Z8_SQ_IMENU_MODE_VIDEO) return 0u;
-    if (!sq_g1_slot_bound(slot)) return 0u;
+    if (!sq_imenu_bound(slot)) return 0u;
 
     /* Recording guard: never mutate mode/active_stride or invoke
      * z8_sq_sync_native_state() during active recording. Return 1u (fail-closed
@@ -1373,7 +1375,7 @@ static uint32_t sq_imenu_step_tile(uint32_t slot) {
 
     /* Safe on GUI thread while idle: refresh valid_mode_mask & self-heal g1 mask. */
     z8_sq_sync_native_state();
-    if (!z8_sq_is_enabled() || !sq_g1_slot_bound(slot)) return 0u;
+    if (!z8_sq_is_enabled() || !sq_imenu_bound(slot)) return 0u;
 
     volatile Z8SqRuntimeState *st = z8_sq_state();
     sq_step_mode_delta(st, 1);
@@ -1401,7 +1403,7 @@ uint32_t sq_imenu_on_release(uint32_t type, uint32_t slot) {
     return type == 0u ? sq_imenu_step_tile(slot) : 0u;
 }
 
-/* Hooks 10 & 11 (0x4032DC80 / 0x4032DD60): Serve 14 grayscale PNGs (0x8100..0x810B + 0x810C/0x810D 72x36) */
+/* Hooks 10 & 11 (0x4032DC80 / 0x4032DD60): Serve 13 S&Q PNGs (0x8100..0x810C) */
 const uint8_t *sq_bmp_lookup(uint32_t bmp_id, uint32_t *size_out) {
     if (bmp_id < Z8_SQ_IMENU_BMP_BASE ||
         bmp_id >= Z8_SQ_IMENU_BMP_BASE + Z8_SQ_IMENU_BMP_COUNT)
@@ -1478,7 +1480,6 @@ void z8_sq_imenu_poll_redraw(void) {
             st->g_sync_last_us = now;
             if (!sq_quiesced() && sq_read_rec_state() == 0u) {
                 z8_sq_sync_native_state();
-                z8_fp_f2_sync_native_state();
             }
         }
     }

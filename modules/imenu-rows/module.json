@@ -1,0 +1,233 @@
+{
+  "schema": "z8-extended.module/v1",
+  "id": "imenu-rows",
+  "units": [
+    "grid.c",
+    "move.S"
+  ],
+  "include": [],
+  "exports": [],
+  "events": {
+    "tick": "imenu_tick",
+    "body_tick": "imenu_bind_storage"
+  },
+  "hooks": [
+    {
+      "va": "0x404C9154",
+      "stock": "7f020094",
+      "kind": "BL",
+      "handler": "imenu_refresh",
+      "why": "Update photo icons and focus after the initial draw"
+    },
+    {
+      "va": "0x404C9990",
+      "stock": "70000094",
+      "kind": "BL",
+      "handler": "imenu_refresh",
+      "why": "Update shooting icons and focus after navigation"
+    },
+    {
+      "va": "0x404C9134",
+      "stock": "1e260094",
+      "kind": "BL",
+      "handler": "imenu_draw",
+      "why": "Photo i-menu, calls the native tile builder"
+    },
+    {
+      "va": "0x404C8274",
+      "stock": "ce290094",
+      "kind": "BL",
+      "handler": "imenu_draw",
+      "why": "Movie i-menu, calls the native tile builder"
+    },
+    {
+      "va": "0x404C9138",
+      "stock": "79270094",
+      "kind": "BL",
+      "handler": "imenu_focus",
+      "why": "Photo i-menu focus"
+    },
+    {
+      "va": "0x404C8280",
+      "stock": "272b0094",
+      "kind": "BL",
+      "handler": "imenu_focus",
+      "why": "Video i-menu focus"
+    },
+    {
+      "va": "0x404DAB0C",
+      "stock": "b4f7ff97",
+      "kind": "BL",
+      "handler": "imenu_assign",
+      "why": "Resolve current i-menu functions"
+    },
+    {
+      "va": "0x404D891C",
+      "stock": "30000094",
+      "kind": "BL",
+      "handler": "imenu_assign",
+      "why": "Resolve video functions on refresh"
+    },
+    {
+      "va": "0x404C6C78",
+      "stock": "00013fd6",
+      "kind": "BL",
+      "handler": "imenu_direction",
+      "why": "Dispatch grid navigation with the stock handler in x8"
+    },
+    {
+      "va": "0x404C6B84",
+      "stock": "7b4c0094",
+      "kind": "BL",
+      "handler": "imenu_limit",
+      "why": "Keep the control window at twelve native slots"
+    },
+    {
+      "va": "0x4044FA24",
+      "stock": "dfef0194",
+      "kind": "BL",
+      "handler": "imenu_touch",
+      "why": "Photo touch target"
+    },
+    {
+      "va": "0x404D3C20",
+      "stock": "60dfff97",
+      "kind": "BL",
+      "handler": "imenu_hit",
+      "why": "Match a pending touch to its native index"
+    },
+    {
+      "va": "0x4048BB04",
+      "stock": "a7ff0094",
+      "kind": "BL",
+      "handler": "imenu_touch",
+      "why": "Decode i-menu touch target"
+    },
+    {
+      "va": "0x40524180",
+      "stock": "26ffff97",
+      "kind": "BL",
+      "handler": "imenu_editor_draw",
+      "why": "f1 lower icons and current title"
+    },
+    {
+      "va": "0x4052BEC0",
+      "stock": "0de0ff17",
+      "kind": "B",
+      "handler": "imenu_editor_move",
+      "why": "f1 grid navigation up"
+    },
+    {
+      "va": "0x4052BEDC",
+      "stock": "06e0ff17",
+      "kind": "B",
+      "handler": "imenu_editor_move",
+      "why": "f1 grid navigation down"
+    },
+    {
+      "va": "0x4052BEF8",
+      "stock": "ffdfff17",
+      "kind": "B",
+      "handler": "imenu_editor_move",
+      "why": "f1 grid navigation left"
+    },
+    {
+      "va": "0x4052BF14",
+      "stock": "f8dfff17",
+      "kind": "B",
+      "handler": "imenu_editor_move",
+      "why": "f1 grid navigation right"
+    },
+    {
+      "va": "0x4052445C",
+      "stock": "cf1ffb97",
+      "kind": "BL",
+      "handler": "imenu_pick_read",
+      "why": "f1 assignment and action list"
+    },
+    {
+      "va": "0x405244E4",
+      "stock": "c0035fd6",
+      "kind": "B",
+      "handler": "imenu_pick_close",
+      "why": "f1 restore the native picker"
+    },
+    {
+      "va": "0x40525E48",
+      "stock": "f4f7ff97",
+      "kind": "BL",
+      "handler": "imenu_editor_draw",
+      "why": "g1 lower icons and current title"
+    },
+    {
+      "va": "0x4052CF28",
+      "stock": "f3dbff17",
+      "kind": "B",
+      "handler": "imenu_editor_move",
+      "why": "g1 grid navigation up"
+    },
+    {
+      "va": "0x4052CF44",
+      "stock": "ecdbff17",
+      "kind": "B",
+      "handler": "imenu_editor_move",
+      "why": "g1 grid navigation down"
+    },
+    {
+      "va": "0x4052CF60",
+      "stock": "e5dbff17",
+      "kind": "B",
+      "handler": "imenu_editor_move",
+      "why": "g1 grid navigation left"
+    },
+    {
+      "va": "0x4052CF7C",
+      "stock": "dedbff17",
+      "kind": "B",
+      "handler": "imenu_editor_move",
+      "why": "g1 grid navigation right"
+    },
+    {
+      "va": "0x40525FC4",
+      "stock": "f518fb97",
+      "kind": "BL",
+      "handler": "imenu_pick_read",
+      "why": "g1 assignment and action list"
+    },
+    {
+      "va": "0x40526044",
+      "stock": "c0035fd6",
+      "kind": "B",
+      "handler": "imenu_pick_close",
+      "why": "g1 restore the native picker"
+    },
+    {
+      "va": "0x405241E8",
+      "stock": "96ffff97",
+      "kind": "BL",
+      "handler": "imenu_editor_touch",
+      "why": "f1 and g1 grid touch focus"
+    },
+    {
+      "va": "0x404CB580",
+      "stock": "a44cfb97",
+      "kind": "BL",
+      "handler": "imenu_pressed_widget",
+      "why": "Reset pressed tiles"
+    },
+    {
+      "va": "0x404CB7B0",
+      "stock": "184cfb97",
+      "kind": "BL",
+      "handler": "imenu_pressed_widget",
+      "why": "Show confirmation on the selected tile"
+    },
+    {
+      "va": "0x404CB93C",
+      "stock": "b54bfb97",
+      "kind": "BL",
+      "handler": "imenu_pressed_widget",
+      "why": "Clear confirmation on the selected tile"
+    }
+  ]
+}

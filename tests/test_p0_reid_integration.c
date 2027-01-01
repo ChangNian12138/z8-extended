@@ -16,6 +16,7 @@
  *         preserving a0_state.shadow_coast_age != 0xFF; post-cross separation -> 1-frame re-lock!
  *   P0-5. Runtime P0_REID_MBOX cfg_gen hot-tune & AF_RESET_EPOCH cross-core isolation.
  */
+#include "z8_people_link.h"
 #include "fp_worker_harness.h"
 #include "z8_af_b1_abi.h"
 #include "z8_p0_dcf_cap.h"
@@ -2009,7 +2010,91 @@ static void test_bird_strip_copy_luma_only(void)
     }
     puts("PASS: test_bird_strip_copy_luma_only");
 }
+/* The lock asks whether the turned-away person's own head is still found by the detector. */
+static void test_vip_head_tracked(void) {
+    memset(&g_hw.subject_db, 0, sizeof(g_hw.subject_db));
+    hw463_add_face(1u, 7, 0x10012u, 192, 128, 36, 40, 1, 1);
+    const z8_subject_db_t *db = &g_hw.subject_db;
+    z8_subject_part_t *head = &g_hw.subject_db.banks[Z8_CAT_HEAD_IND].parts[1];
+    head->detect_state = 2u;
+    assert(fp_db_head_tracked(db, 7, 1u, 0x0012u) == 1);
+    assert(fp_db_head_tracked(db, 7, 0u, 0u) == 1);
+    assert(fp_db_head_tracked(db, 7, 1u, 0x0013u) == 0);   /* number used again by somebody else */
+    assert(fp_db_head_tracked(db, 8, 0u, 0u) == 0);
+    assert(fp_db_head_tracked(db, -1, 0u, 0u) == 0);
+    assert(fp_db_head_tracked(NULL, 7, 0u, 0u) == 0);
+    head->detect_state = 3u;  assert(fp_db_head_tracked(db, 7, 0u, 0u) == 0); head->detect_state = 2u;
+    head->occluded_020 = 1u;  assert(fp_db_head_tracked(db, 7, 0u, 0u) == 0); head->occluded_020 = 0u;
+    head->expired_flag = 1u;  assert(fp_db_head_tracked(db, 7, 0u, 0u) == 0); head->expired_flag = 0u;
+    g_hw.subject_db.groups[1].part_slot[Z8_CAT_HEAD_IND] = -1;
+    assert(fp_db_head_tracked(db, 7, 0u, 0u) == 0);
+    memset(&g_hw.subject_db, 0, sizeof(g_hw.subject_db));
+    printf("[PASS] turned-away person: own head still followed\n");
+}
+
+/* The person held since AF was pressed is asked for by number, only while Nikon has another one. */
+static void test_held_person_by_number(uint32_t mode)
+{
+    static hook_rig_t rig;
+    struct z8_people_keep *k = &z8_people_host_keep;
+
+    hw463_reset(640u, 426u);
+    init_hook_rig(&rig);
+    g_hw.fp_state.mode = mode;
+    clear_db_groups();
+    for (int i = 0; i < 2; i++) {
+        z8_subject_group_t *g = &g_hw.subject_db.groups[i];
+        z8_subject_part_t *h = &g_hw.subject_db.banks[Z8_CAT_HEAD_IND].parts[i];
+
+        memset(g->part_slot, -1, sizeof g->part_slot);
+        g->part_slot[Z8_CAT_HEAD_IND] = (int8_t)i;
+        g->group_id = i + 1;
+        g->state = h->state = Z8_SUBJ_STATE_ACTIVE;
+        h->group_id = i + 1;
+        h->category_id = Z8_CAT_HEAD_IND;
+        h->pos_src_mode = h->size_src_mode = 1u;
+        h->det_cx = (int16_t)(200 + 200 * i);
+        h->det_cy = 120;
+        h->det_w = h->det_h = 56;
+    }
+    g_hw.subject_db.group_count = 2u;
+    memset(k, 0, sizeof *k);
+    k->magic = Z8_PEOPLE_KEEP_MAGIC;
+    k->width = 640;
+    k->s.running = 1u;
+    k->s.look = k->answered = 1u;
+    k->said = 2;
+
+    rig.sel_gid = 1;
+    run_hook_a0_frame(&rig, 1, 200, 2, 400);
+    assert(rig.cb_seen_cmd == Z8_SW_CMD_DIRECT_GID && rig.cb_seen_direct_gid == 2);
+    assert(rig.sel_gid == 2 && rig.committed_gid == 2);
+    assert(rig.sw_cmd == Z8_SW_CMD_AUTO_KEEP);           /* the argument is what the mail left, as with a registered person */
+    assert(rig.man_act == 0u && rig.man_reason == 0u && g_hw.fp_state.hyst_active_gid < 0);
+    run_hook_a0_frame(&rig, 1, 200, 2, 400);            /* Nikon has him: no command */
+    assert(rig.cb_seen_cmd == Z8_SW_CMD_AUTO_KEEP && rig.committed_gid == 2);
+
+    rig.sel_gid = 1;                                    /* nothing to ask for */
+    k->said = KEEP_NOBODY;
+    run_hook_a0_frame(&rig, 1, 200, 2, 400);
+    assert(rig.cb_seen_cmd == Z8_SW_CMD_AUTO_KEEP && rig.committed_gid == 1);
+    k->said = 2;                                        /* a number without a head is never asked for */
+    g_hw.subject_db.groups[1].part_slot[Z8_CAT_HEAD_IND] = -1;
+    run_hook_a0_frame(&rig, 1, 200, 2, 400);
+    assert(rig.cb_seen_cmd == Z8_SW_CMD_AUTO_KEEP && rig.committed_gid == 1);
+    g_hw.subject_db.groups[1].part_slot[Z8_CAT_HEAD_IND] = 1;
+
+    rig.manual_right = 1;                               /* the user turns in this very frame */
+    run_hook_a0_frame(&rig, 1, 200, 2, 400);
+    assert(rig.cb_seen_cmd == Z8_SW_CMD_SWITCH_RIGHT && !k->s.running);
+    memset(k, 0, sizeof *k);
+    printf("[PASS] held person asked for by number (mode %u)\n", mode);
+}
+
 int main(void) {
+    test_held_person_by_number(Z8_FP_MODE_OFF);
+    test_held_person_by_number(Z8_FP_MODE_REID);
+    test_vip_head_tracked();
     test_rescue_rotation();
     test_bird_strip_copy_luma_only();
     test_portrait_fallback_edges();

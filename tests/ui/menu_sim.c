@@ -14,9 +14,16 @@
 Z8NfControlState z8_nf_host_ctrl;
 static ExtSnapshot g_snap;
 static uint32_t g_lang;
-static uint16_t g_text[EXT_CHILD_ROWS + 1u][64];
+static uint16_t g_text[TITLE_SLOT + 1u][64];
 static uint8_t  g_gray[EXT_CHILD_ROWS], g_off[EXT_CHILD_ROWS];
-static uint8_t  g_widget[EXT_CHILD_ROWS + 2u][0x100];
+static uint8_t  g_widget[EXT_CHILD_ROWS + 2u][0x140];
+static uint8_t  g_value[EXT_CHILD_ROWS][0x140], g_arrow[EXT_CHILD_ROWS][0x140];
+static uint8_t  g_toggle[EXT_CHILD_ROWS];
+/* Optional example modules start with no settings. A preview cannot write
+ * a card, so leave writes trapped and keep edits in the settings cache. */
+void demo_apply(const uint8_t *values) { (void)values; }
+uint32_t z8_file_read(const char *name, void *to, uint32_t capacity) { return 0; }
+int z8_file_write(const char *name, const void *from, uint32_t bytes) { abort(); }
 static uint8_t  g_ram[0x30000], g_rom[0x400], g_lever[2][16];
 static FxNativePage g_page;
 static uint32_t g_slots, g_play = 1u, g_session = 1u;
@@ -29,9 +36,19 @@ static void    *r_page(void) { return &g_page; }
 static void    *r_widget(uint32_t item, void *at) {
     (void)at;
     if (item >= EXT_ROW_BASE_ITEM && item < EXT_ROW_BASE_ITEM + EXT_CHILD_ROWS) return g_widget[item - EXT_ROW_BASE_ITEM];
-    return g_widget[item == TITLE_STATUS ? EXT_CHILD_ROWS : EXT_CHILD_ROWS + 1u];
+    return g_widget[item == TITLE_WIDGET ? EXT_CHILD_ROWS : EXT_CHILD_ROWS + 1u];
 }
-static void    *r_child(void *p, uint32_t a, uint32_t b) { (void)p; (void)a; (void)b; return NULL; }
+static void *r_child(void *p, uint32_t item, uint32_t kind) {
+    unsigned i = item - EXT_ROW_BASE_ITEM;
+    if (i >= EXT_CHILD_ROWS) return NULL;
+    return kind == VALUE_CHILD ? g_value[i] : kind == ARROW_CHILD ? g_arrow[i] : NULL;
+}
+static void r_switch(void *child, uint32_t value) {
+    for (unsigned i = 0; i < EXT_CHILD_ROWS; ++i) {
+        if (child == g_value[i]) { g_toggle[i] = (uint8_t)(1u + !!value); return; }
+    }
+    abort();
+}
 static void     r_p(void *p) { (void)p; }
 static void     r_pu(void *p, uint32_t a) { (void)p; (void)a; }
 static void     r_puu(void *p, uint32_t a, uint32_t b) { (void)p; (void)a; (void)b; }
@@ -39,7 +56,8 @@ static void     r_rect(void *p, const int16_t *r) { (void)p; (void)r; }
 static void     r_wide(const uint16_t *s, uint32_t slot, uint32_t font) {
     uint32_t n = 0u;
     (void)font;
-    while (s[n] && n < 63u) { g_text[slot - TEXT_BASE][n] = s[n]; ++n; }
+    if (slot < TEXT_BASE || slot > TEXT_BASE + TITLE_SLOT) abort();
+    while (n < 63u && s[n]) { g_text[slot - TEXT_BASE][n] = s[n]; ++n; }
     g_text[slot - TEXT_BASE][n] = 0u;
 }
 static int      r_bind(void *p, uint32_t a, uint32_t b) { (void)p; (void)a; (void)b; return 1; }
@@ -66,6 +84,7 @@ static void     r_back(void *a) { (void)a; printf("    stock back\n"); }
 void *menu_sim_rom(uint64_t address) {
 #define ROM(a, f) case UINT64_C(a): return (void *)(uintptr_t)(f)
     switch (address) {
+    ROM(0x403f19c4, r_pu); ROM(0x405121e4, r_switch); ROM(0x403f6298, r_pu);
     ROM(0x403ac964, r_play);    ROM(0x403b1bb0, r_say_play); ROM(0x403b1c1c, r_say_lv);
     ROM(0x403dbdb4, r_page);    ROM(0x4039e810, r_widget);   ROM(0x4050a6f0, r_child);
     ROM(0x402e76d4, r_none);    ROM(0x403f62b4, r_pu);       ROM(0x403f621c, r_pu);
@@ -115,11 +134,8 @@ void ext_cfg_apply_faceprio(uint32_t m, uint32_t b, uint32_t s, uint32_t p, uint
 void ext_cfg_apply_face_auto_learn(uint32_t v) { printf("    face learn=%u\n", v); }
 void ext_cfg_apply_face_gal_op(uint32_t op, uint32_t slot) { printf("    face gallery op=%u slot=%u\n", op, slot); }
 void ext_cfg_follow_subject(uint32_t v) { printf("    af follow=%u\n", v); }
+void ext_cfg_bird_options(const struct z8_bird_options *o) { g_snap.af_bird = *o; }
 void ext_cfg_bird_af(uint32_t v) { printf("    af bird=%u\n", v); }
-void ext_cfg_bird_get(struct z8_bird_options *o) { *o = g_snap.af_bird; }
-void ext_cfg_bird_options(const struct z8_bird_options *o) {
-    printf("    af bird flight=%u vr=%#x switches=%#x\n", o->flight, o->vr, o->switches);
-}
 void ext_cfg_apply_af_opt(uint32_t m, uint32_t p, uint32_t f, uint32_t b, uint32_t w) {
     printf("    af master=%u preset=%u pol=%#x b1=%#x wave2=%u\n", m, p, f, b, w);
 }
@@ -163,7 +179,11 @@ uint32_t z8_nf_ptp_status_ui(uint32_t *n) { *n = 7u; return 1u; }
 
 /* ---- driver --------------------------------------------------------------- */
 static void put(const uint16_t *s, uint32_t n) {
-    for (uint32_t i = 0u; i < n && s[i]; ++i) {
+    /* The native right column reserves a trailing space for its icon. */
+    uint32_t end = 0;
+    while (end < n && s[end]) ++end;
+    while (end && s[end - 1u] == ' ') --end;
+    for (uint32_t i = 0u; i < end; ++i) {
         uint32_t c = s[i];
         if (c == '\n') printf(" / ");
         else if (c < 0x80u) putchar((int)c);
@@ -172,10 +192,28 @@ static void put(const uint16_t *s, uint32_t n) {
     }
 }
 
+static void select_row(uint32_t row) { g_page.selected = (uint16_t)row; g_page.scroll = 0u; }
+
+static void enter_key(ExtUiCtx *u, uint32_t key, uint32_t expected) {
+    for (uint32_t i = 0; i < u->row_count; ++i) {
+        if (u->keys[i] != key) continue;
+        ExtMenuAction a = {(uint8_t *)&g_page, 0x286u, UI_STAY};
+        select_row(i);
+        ext_menu_activate(&a);
+        if (u->active && u->view == expected && u->row_count && u->row_count <= EXT_CHILD_ROWS)
+            return;
+        break;
+    }
+    fprintf(stderr, "cannot enter view %u via key %u (now %u)\n", expected, key, u->view);
+    abort();
+}
+
 /* A fresh controller standing on one page, as if the user had just opened it. */
 static ExtUiCtx *open_page(uint32_t view, uint32_t lang) {
     free((void *)z8_nf_host_ctrl.ext_ui_ctx);
     memset(&z8_nf_host_ctrl, 0, sizeof(z8_nf_host_ctrl));
+    memset(g_text, 0, sizeof(g_text));
+    memset(g_toggle, 0, sizeof(g_toggle));
     memset(g_off, 0, sizeof(g_off));
     memset(g_gray, 0, sizeof(g_gray));
     memset(&g_page, 0, sizeof(g_page));
@@ -184,12 +222,21 @@ static ExtUiCtx *open_page(uint32_t view, uint32_t lang) {
     g_lang = lang;
     ext_menu_entry(&g_page);
     ExtUiCtx *u = ui_ctx_get(0);
-    u->view = view;
-    render_view(u, u->page, 1, 0);
+    /* Transient views carry state from the parent. Reproduce navigation
+     * instead of drawing them over an unrelated list of keys. */
+    if (view == VIEW_OPTIONS) {
+        enter_key(u, 0u, VIEW_LIVE);
+        enter_key(u, 2u, VIEW_OPTIONS);
+    } else if (view == VIEW_FEATURE) {
+        enter_key(u, EXT_ROOT_FEATURES, VIEW_FEATURE);
+    } else if (view == VIEW_MORE) {
+        enter_key(u, EXT_MORE_KEY, VIEW_MORE);
+    } else if (view != VIEW_ROOT) {
+        u->view = view;
+        render_view(u, u->page, 1, 0);
+    }
     return u;
 }
-
-static void select_row(uint32_t row) { g_page.selected = (uint16_t)row; g_page.scroll = 0u; }
 
 static const struct { uint32_t id; const char *name; } k_langs[] = {
     { EXT_LANG_EN, "en" }, { EXT_LANG_ZH_CN, "zh-CN" }, { EXT_LANG_ZH_TW, "zh-TW" }, { EXT_LANG_JA, "ja" }
@@ -204,12 +251,17 @@ static void show(uint32_t view, uint32_t lang, int help) {
         fprintf(stderr, "page %u shows %u rows, the screen page has %u: split it\n", view, visible, EXT_CHILD_ROWS);
         exit(1);
     }
-    printf("  status "); put(g_text[EXT_STATUS_SLT], 64u); printf("\n");
+    printf("  title "); put(g_text[TITLE_SLOT], 64u); printf("\n");
     for (uint32_t i = 0u; i < u->row_count; ++i) {
         const uint16_t *t = NULL;
         uint32_t bytes = 0u;
         printf("  %2u %c ", i, g_gray[i] ? '-' : '|');
         put(g_text[i], 64u);
+        if (g_toggle[i]) printf(" | switch %s", g_toggle[i] == 2u ? "on" : "off");
+        if (g_text[EXT_CHILD_ROWS + i][0]) {
+            printf(" | ");
+            put(g_text[EXT_CHILD_ROWS + i], 64u);
+        }
         printf("\n");
         if (!help) continue;
         select_row(i);
@@ -291,23 +343,10 @@ static void settings_random(void) {
     g_lever[0][0] = (uint8_t)rnd(2u); g_play = rnd(2u); g_session = rnd(2u);
 }
 
-const Z8Feature z8_features[1];
-const uint32_t z8_feature_count = 0u, z8_feature_menus = 0u;
-void z8_features_get(uint32_t feature, uint8_t out[Z8_FEATURE_VALUES]) {
-    (void)feature;
-    memset(out, 0, Z8_FEATURE_VALUES);
-}
-uint32_t z8_features_choice(const Z8FeatureRow *row, const uint8_t *values) {
-    (void)row; (void)values;
-    return 0u;
-}
-void z8_features_press(uint32_t feature, const Z8FeatureRow *row) {
-    (void)feature; (void)row;
-}
-
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "snapshot";
     settings_default();
+    z8_features_load();
     if (!strcmp(mode, "show") && argc > 2) {
         uint32_t view = Z8UI_VIEW_COUNT;
 #define Z8UI_PAGE(id, number, name, source) if (!strcmp(argv[2], #id)) view = number;
@@ -325,7 +364,7 @@ int main(int argc, char **argv) {
         for (uint32_t i = 0u; i < n; ++i) {
             settings_random();
             for (uint32_t v = 0u; v < Z8UI_VIEW_COUNT; ++v) {
-                if (v == VIEW_FEATURE && !z8_feature_menus) continue;
+                if (g_snap.safe_bypass && v != VIEW_ROOT && v != VIEW_DIAG) continue;
                 printf("round %u view %u\n", i, v);
                 show(v, k_langs[i & 3u].id, 1);
                 press(v, ui_ctx_get(0)->row_count);
@@ -338,7 +377,6 @@ int main(int argc, char **argv) {
             g_snap.safe_bypass = !!safe;
             g_snap.bypass_reason = safe;
             for (uint32_t v = 0u; v <= (safe ? 0u : Z8UI_VIEW_COUNT - 1u); ++v) {
-                if (v == VIEW_FEATURE && !z8_feature_menus) continue;
                 printf("== view %u%s\n", v, safe == 0u ? "" : safe == 1u ? " (no card)" : " (SAFE.FLAG)");
                 for (uint32_t l = 0u; l < 4u; ++l) { printf("[%s]\n", k_langs[l].name); show(v, k_langs[l].id, 1); }
                 press(v, ui_ctx_get(0)->row_count);

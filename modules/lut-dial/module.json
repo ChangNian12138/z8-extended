@@ -24,7 +24,14 @@
       "ja": "ボタンを押しながらメインでピクチャーコントロール、サブで LUT またはクリエイティブの効果レベルを選びます。"
     }
   },
-  "icons": {"lut_dial_icon_lut": "icons.py", "lut_dial_icon_both": "icons.py"},
+  "icons": {"lut_dial_icon_lut": "icons.py", "lut_dial_icon_both": "icons.py",
+    "af_tile_0_0": "icons.py", "af_tile_0_1": "icons.py", "af_tile_0_2": "icons.py", "af_tile_0_3": "icons.py", "af_tile_0_4": "icons.py", "af_tile_0_5": "icons.py", "af_tile_0_6": "icons.py",
+    "af_tile_1_0": "icons.py", "af_tile_1_1": "icons.py", "af_tile_1_2": "icons.py", "af_tile_1_3": "icons.py", "af_tile_1_4": "icons.py", "af_tile_1_5": "icons.py", "af_tile_1_6": "icons.py",
+    "af_tile_2_0": "icons.py", "af_tile_2_1": "icons.py", "af_tile_2_2": "icons.py", "af_tile_2_3": "icons.py", "af_tile_2_4": "icons.py", "af_tile_2_5": "icons.py", "af_tile_2_6": "icons.py",
+    "af_tile_3_0": "icons.py", "af_tile_3_1": "icons.py", "af_tile_3_2": "icons.py", "af_tile_3_3": "icons.py", "af_tile_3_4": "icons.py", "af_tile_3_5": "icons.py", "af_tile_3_6": "icons.py",
+    "af_tile_4_0": "icons.py", "af_tile_4_1": "icons.py", "af_tile_4_2": "icons.py", "af_tile_4_3": "icons.py", "af_tile_4_4": "icons.py", "af_tile_4_5": "icons.py", "af_tile_4_6": "icons.py",
+    "af_tile_5_0": "icons.py", "af_tile_5_1": "icons.py", "af_tile_5_2": "icons.py", "af_tile_5_3": "icons.py", "af_tile_5_4": "icons.py", "af_tile_5_5": "icons.py", "af_tile_5_6": "icons.py"
+  },
   "hooks": [
     {"va": "0x4043CDD8", "stock": "aca10194", "kind": "BL", "handler": "lut_dial_install", "why": "Picture Control dial opens: bl 0x404A5488, which the handler calls"},
     {"va": "0x4043FE50", "stock": "f2010094", "kind": "BL", "handler": "lut_dial_title", "why": "Name below the dial: bl 0x40440618, which the handler calls"},

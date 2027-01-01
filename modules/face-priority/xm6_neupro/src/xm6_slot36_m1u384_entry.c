@@ -255,12 +255,29 @@ uint32_t z8_xm6_slot36_m1u384_entry(void *in_param, void *out_param) {
                 ops.user                = &hw;
 
                 live_out->step_stage = 4u;
+#ifdef Z8_WITH_POSE18
+                if ((req_local.flags & Z8_M1_REQ_FLAG_POSE_PATH) != 0u) {
+                    st = z8_m1_u384_run_pose_inference(
+                        &pb->ctx,
+                        &ops,
+                        (const uint8_t *)(uintptr_t)req_local.in_img_dsp_va
+                    );
+                } else {
+                    st = z8_m1_u384_run_mode_b_frame(
+                        &pb->ctx,
+                        &ops,
+                        (const uint8_t *)(uintptr_t)req_local.in_img_dsp_va,
+                        &resp_local.dual
+                    );
+                }
+#else
                 st = z8_m1_u384_run_mode_b_frame(
                     &pb->ctx,
                     &ops,
                     (const uint8_t *)(uintptr_t)req_local.in_img_dsp_va,
                     &resp_local.dual
                 );
+#endif
                 resp_local.neupro_rc  = hw.last_rc;
                 resp_local.step_stage = (st == Z8_M1_OK) ? Z8_M1_STEP_DONE : (0xE000u | (live_out->step_stage & 0xFFu));
             }
@@ -268,9 +285,11 @@ uint32_t z8_xm6_slot36_m1u384_entry(void *in_param, void *out_param) {
     }
 
     resp_local.status = st;
-    m1_copy_u32_volatile(out_param, &resp_local, (uint32_t)(sizeof(resp_local) / 4u));
-    /* AXI read-back barrier guarantees all 448 B land in DRAM before IPCU_SendReply */
-    volatile uint32_t axi_flush_sink = ((const volatile uint32_t *)out_param)[0];
+    const uint32_t resp_words = (uint32_t)(sizeof(resp_local) / 4u);
+    m1_copy_u32_volatile(out_param, &resp_local, resp_words);
+    __asm__ volatile("" ::: "memory");
+    /* AXI read-back barrier on final word guarantees all 448 B land in DRAM before IPCU_SendReply */
+    volatile uint32_t axi_flush_sink = ((const volatile uint32_t *)out_param)[resp_words - 1u];
     (void)axi_flush_sink;
 
     return st;

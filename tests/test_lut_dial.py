@@ -41,9 +41,16 @@ def stock_main() -> bytes | None:
 
 
 def picture_stock(picture: bytes) -> bytes:
-    """A stand-in for the stock MAIN with one picture."""
+    """A stand-in for the stock MAIN with Picture Control and synthetic AF glyphs."""
     at = ICONS['ICON_TABLE'] - BASE + 24 * ICONS['PICTURE_CONTROL']
-    stock = bytearray(at + 24)
+    table = ICONS['ICON_TABLE'] - BASE
+    glyphs = ICONS['AREAS'] + ICONS['SUBJECTS']
+    stock = bytearray(table + (max(glyphs) + 1) * 24)
+    for i, number in enumerate(glyphs):
+        glyph = ICONS['encode']([[i + 1] * 40 for _ in range(32)])
+        offset = 0x3000 + i * 0x200
+        stock[offset:offset + len(glyph)] = glyph
+        struct.pack_into('<IIQQ', stock, table + 24 * number, 256, len(glyph), 0, BASE + offset)
     stock[0x1000:0x1000 + len(picture)] = picture
     struct.pack_into('<IIQQ', stock, at, 256, len(picture), 0, BASE + 0x1000)
     return bytes(stock)
@@ -55,11 +62,14 @@ class SelectionTests(unittest.TestCase):
         self.assertNotIn(MID, build_plan(profile='core-no-lut')['enabled_modules'])
         self.assertNotIn(MID, build_plan(disable=[MID])['enabled_modules'])
 
-    def test_it_goes_with_lut_3d(self):
-        self.assertFalse({MID, 'lut-3d'} & set(build_plan(disable=['lut-3d'])['enabled_modules']))
-        for selection in ({'disable': ['lut-3d']}, {'profile': 'core-no-lut'}):
-            with self.assertRaises(ValueError):
-                build_plan(**selection, enable=[MID])
+    def test_the_dial_uses_the_shared_engine_without_the_menu(self):
+        for selection in ({'disable': ['lut-3d']}, {'profile': 'core-no-lut', 'enable': [MID]},
+                          {'profile': 'core', 'enable': [MID]}):
+            plan = build_plan(**selection)
+            self.assertIn(MID, plan['enabled_modules'])
+            self.assertNotIn('lut-3d', plan['enabled_modules'])
+            self.assertIn('lut-engine', plan['core_services'])
+            self.assertIn('photo-pipeline', plan['core_services'])
 
 
 class ManifestTests(unittest.TestCase):
@@ -131,7 +141,16 @@ class PictureTests(unittest.TestCase):
 
     def check_both(self, stock: bytes):
         icons = features.make_icons(REPO_ROOT, [MID], MANIFESTS, stock)
-        self.assertEqual(set(icons), {'lut_dial_icon_lut', 'lut_dial_icon_both'})
+        tiles = [f'af_tile_{i}_{j}' for i in range(6) for j in range(7)]
+        self.assertEqual(list(icons), ['lut_dial_icon_lut', 'lut_dial_icon_both', *tiles])
+        self.assertEqual(len(set(icons.values())), 44)
+        for t in tiles:
+            i, j = map(int, t.split('_')[2:])
+            rows = ICONS['decode'](icons[t], 96, 32)
+            left = ICONS['glyph'](stock, ICONS['AREAS'][i])
+            right = ICONS['glyph'](stock, ICONS['SUBJECTS'][j])
+            for row, a, b in zip(rows, left, right):
+                self.assertIn(bytes(a + [0] * 4 + b), bytes(row))
         self.assertEqual(icons, features.make_icons(REPO_ROOT, [MID], MANIFESTS, stock))
         both = ICONS['decode'](icons['lut_dial_icon_both'])
         self.assertGreater(sum(both[2][10:37]), 0)       # the cube is upper left
@@ -290,7 +309,7 @@ class EntryTests(unittest.TestCase):
 
     def test_ours(self):
         where, before, cpu = self.go('lut_dial_icon_entry', 'lut_dial_tile_icon', 0x810E,
-                                     lambda c: self.assertEqual(c.reg('w0'), c.reg('w21')))
+                                     lambda c: self.assertEqual((c.reg('w0'), c.reg('x1')), (c.reg('w21'), c.reg('x10'))))
         self.assertEqual((where, cpu.x[21], cpu.x[22]), (0x404CC4CC, 1, 0x810E))
         self.same(before, cpu, 16, 21, 22)
         where, before, cpu = self.go('lut_dial_banner_entry', 'lut_dial_tile_title', 0x1F42)

@@ -86,10 +86,10 @@ policy: str x10, [sp, #-16]!
 2:      ldr x10, [sp], #16
         b POLICY_NEXT
 """
-def asm(src,base,defs):
+def asm(src,base,defs,clang='clang'):
     with tempfile.TemporaryDirectory() as t:
         t=Path(t);(t/'a.s').write_text(src)
-        subprocess.run(['clang','--target=aarch64-none-elf','-c',str(t/'a.s'),'-o',str(t/'a.o')],check=True)
+        subprocess.run([clang,'--target=aarch64-none-elf','-c',str(t/'a.s'),'-o',str(t/'a.o')],check=True)
         cmd=['ld.lld','-Ttext=%#x'%base,'-e','_start','-o',str(t/'a.elf'),str(t/'a.o')]
         for k,v in defs.items():cmd+=['--defsym','%s=%#x'%(k,v)]
         subprocess.run(cmd,check=True)

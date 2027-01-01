@@ -5,12 +5,12 @@
 Clones Nikon Z8 C3.11 Setup Menu (Page 0x297, count=44 -> count=45):
   - Row 0: "Z8 Extensions / Z8 扩展设置" (item_id 0x2DE8, text 0x1F50/0x1F51 -> Child Page 0x5D5)
   - Rows 1..44: All 44 stock Setup Menu rows preserved verbatim (exact item_ids & event programs!)
-  - Child Page 0x5D5 @ 0xA02917CA0 (14 rows, item_ids 0x4820..0x482D, back -> Page 0x297)
+  - Child Page 0x5D5 @ 0xA02917CA0 (15 rows, item_ids 0x4820..0x482E, back -> Page 0x297)
 
 Also audits 100% of zh-CN, zh-TW, and JA menu and ? help strings (`ext_menu_ui.c`,
 `ext_help.inc`, `core/ui/z8_ui.c` and every page in `core/ui/pages.def`) against
 our Stage 3 CJK font set (`Font[2]/Font[0]/Font[13] + Font[18] + cjk_ext_1 + cjk_ext_2`),
-requiring 0 missing glyphs beyond the known ones below.
+requiring full coverage in each language.
 """
 from __future__ import annotations
 
@@ -79,8 +79,8 @@ CHILD_EVENTS = (
 )
 CHILD_DESC_TEMPLATE_FILE = 0x4BD51D0          # Setup subpage Page 0x29c (sidebar-preserving!)
 CHILD_LAYOUT_BASE = 0x43D5A738                # Page 0x29c layout: header x=76..720 + back icon
-CHILD_ROW_TEMPLATE_VA = 0x43F1F704
-EXT_CHILD_COUNT = 14
+CHILD_ROW_TEMPLATE_VA = SETUP_ORIG_ROWS + 14 * ROW_BYTES
+EXT_CHILD_COUNT = 15
 EXT_VIEWPORT = (76, 58, 708, 480)             # Leaves x=0..75 Nikon left category sidebar intact!
 EXT_ROW_BASE_ITEM = 0x4820
 
@@ -171,9 +171,9 @@ def audit_stage3_cjk_glyphs(main_bytes: bytes, ui_source: str,
     tc_used = {ch for _, _, tc, _ in quads for ch in json.loads(tc)} - {"\n"}
     ja_used = {ch for _, _, _, ja in quads for ch in json.loads(ja)} - {"\n"}
 
-    sc_miss = sorted(ch for ch in sc_used if ch != "\n" and ord(ch) not in sc_set)
-    tc_miss = sorted(ch for ch in tc_used if ch != "\n" and ord(ch) not in tc_set and ch not in KNOWN_MISSING_TC)
-    ja_miss = sorted(ch for ch in ja_used if ch != "\n" and ord(ch) not in ja_set and ch not in KNOWN_MISSING_JA)
+    sc_miss = sorted(ch for ch in sc_used if ord(ch) not in sc_set)
+    tc_miss = sorted(ch for ch in tc_used if ord(ch) not in tc_set)
+    ja_miss = sorted(ch for ch in ja_used if ord(ch) not in ja_set)
 
     require(not sc_miss, "zh-CN missing: " + ", ".join(f"{c} U+{ord(c):04X}" for c in sc_miss))
     require(not tc_miss, "zh-TW missing: " + ", ".join(f"{c} U+{ord(c):04X}" for c in tc_miss))
@@ -183,7 +183,7 @@ def audit_stage3_cjk_glyphs(main_bytes: bytes, ui_source: str,
         "label4_entries": len(quads),
         "zh_cn_used": len(sc_used), "zh_cn_missing": 0,
         "zh_tw_used": len(tc_used), "zh_tw_missing": 0,
-        "ja_used": len(ja_used),    "ja_missing": 0,
+        "ja_used": len(ja_used),    "ja_stock_missing": 0,
     }
 
 
@@ -232,40 +232,30 @@ def build_child_layout(main_bytes: bytes) -> List[List[int]]:
         return list(unpack("17I", read_main(main_bytes, CHILD_LAYOUT_BASE + i * 68, 68)))
     # Native Setup subpage (Page 0x29c) chrome:
     #   r0: header bar (76, 0, 720, 56) -> preserves Nikon left category sidebar x=0..75!
-    #   title: (82, 8, 324, 48)
-    #   back_icon: stock Nikon touch back arrow (653, 4, 717, 52), id=0x6
-    #   status: (330, 8, 580, 48), id=0x1405, followed by the native help icon
-    #   No full-width bottom bar covering x=0..75 and no empty placeholder glyphs.
-    r0 = res(0)
-    title = res(1)
-    back_icon = res(2)
-    status = res(1)
+    #   A single title follows the current view, leaving space for help and back.
+    r0, title, back_icon = res(0), res(1), res(2)
     title[0] = EXT_TITLE_TEXT
-    title[6:10] = [82 | (8 << 16), 324 | (48 << 16)] * 2
+    title[6:10] = [82 | (8 << 16), 590 | (48 << 16)] * 2
     title[14] = 0x1400
-    status[0] = EXT_EMPTY_TEXT
-    status[6:10] = [330 | (8 << 16), 580 | (48 << 16)] * 2
-    status[14] = 0x1405
     help_icon = list(unpack("17I", read_main(main_bytes, SETUP_ORIG_LAYOUT + 2 * 68, 68)))
     require(help_icon[0] == 0x3D2 and help_icon[14] == 0x8E, "Setup help icon changed")
     help_icon[6:10] = [597 | (8 << 16), 637 | (48 << 16)] * 2
-    return [r0, title, back_icon, status, help_icon, [0] * 17, [0] * 17]
+    return [r0, title, back_icon, help_icon, [0] * 17, [0] * 17, [0] * 17]
 
 
 def build_child_rows(main_bytes: bytes) -> List[List[int]]:
     tpl = list(unpack("11I", read_main(main_bytes, CHILD_ROW_TEMPLATE_VA, ROW_BYTES)))
-    require(tpl[4] == 0x101E00 and tpl[6] == 0x4675)
+    require(tpl[4:8] == [0x20901001, 0x125A, 0x3965, 0x40004])
     rows = []
     for idx in range(EXT_CHILD_COUNT):
         r = tpl.copy()
         r[0] = EXT_EMPTY_TEXT
         r[1] = EXT_ROW_HELP
         r[2] = EXT_TITLE_TEXT
-        r[4] |= 65
+        # Keep the native switch backing (bit 23) and also allocate the
+        # submenu arrow. Runtime selects the active child for each setting.
+        r[4] |= 0x40
         r[6] = EXT_ROW_BASE_ITEM + idx
-        # Use stock Setup subpage (Page 0x29c) Style 0x02 (632x56, text pos=(6,8) size=602x40)
-        # instead of Style 0x5c (text pos=(124,8) which reserved a 124px left icon column!).
-        r[7] = 0x00020002
         rows.append(r)
     return rows
 
@@ -301,9 +291,9 @@ def build_child_state_template(main_bytes: bytes) -> bytes:
 
 
 def build_ram_init_patches(main_bytes: bytes, parent_desc_va: int,
-                           ext_vector_va: int, ext_desc_va: int) -> List[Dict]:
+                           ext_vector_va: int, ext_desc_va: int, *, bank=(EXT_BANK_LO, EXT_BANK_HI)) -> List[Dict]:
     for nm, va in [("parent_desc", parent_desc_va), ("ext_vector", ext_vector_va), ("ext_desc", ext_desc_va)]:
-        require(EXT_BANK_LO <= va < EXT_BANK_HI and (va & 7) == 0, f"{nm} VA {va:#x} out of ext bank")
+        require(bank[0] <= va < bank[1] and (va & 7) == 0, f"{nm} VA {va:#x} out of ext bank")
 
     p1_old = read_main(main_bytes, SETUP_DESC_PTR, 8)
     require(p1_old == struct.pack("<Q", SETUP_ORIG_DESC), "SETUP_DESC_PTR preimage mismatch")
@@ -475,7 +465,7 @@ def _parse_pages_def(text: str, defines: frozenset[str] = frozenset()) -> list[s
     return sources
 
 
-def menu_text_sources(ui_c: Path = DEFAULT_UI_C, defines: frozenset[str] = frozenset()) -> str:
+def menu_text_sources(ui_c: Path = DEFAULT_UI_C, defines: frozenset[str] = frozenset({"Z8_UI_PLUGIN_MANAGER"})) -> str:
     """All sources with menu text, with help entries rewritten as LABEL4(...)."""
     root = HERE.parents[2]
     pages = (root / "core/ui/pages.def").read_text(encoding="utf-8")
@@ -484,12 +474,18 @@ def menu_text_sources(ui_c: Path = DEFAULT_UI_C, defines: frozenset[str] = froze
     files = [ui_c, root / "core/ui/z8_ui.c", *(root / f for f in listed)]
     if bird_menu.is_file():
         files.append(bird_menu)
+    files.append(ui_c.with_name("ext_menu_lvgl.inc"))
     files.append(ui_c.with_name("ext_help.inc"))
     source = "\n".join(f.read_text(encoding="utf-8") for f in files)
     return re.sub(r"\b(?:Z8UI_)?HELP\(\w+,\s*", "LABEL4(", source)
 
 
-menu_texts = menu_text_sources
+def menu_texts(ui_c: Path) -> str:
+    """Native text inventory with one line per conditional help label."""
+    rows = ui_c.with_name("ext_help.inc").read_text(encoding="utf-8").splitlines()
+    return ui_c.read_text(encoding="utf-8") + "\n" + "\n".join(
+        re.sub(r"^HELP\(\w+, ", "LABEL4(", line) for line in rows if line.startswith("HELP("))
+
 
 
 def generate(stage0: Path, ui_c: Path, cjk1: Path, cjk2: Path, out_c: Path, out_json: Path) -> Dict:

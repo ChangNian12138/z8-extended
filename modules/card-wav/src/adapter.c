@@ -32,7 +32,7 @@ extern void card_wav_test_notice_forward(uint32_t code, const void *data);
 #define NATIVE_U8(a) (*(volatile uint8_t *)(uintptr_t)(a))
 #define NATIVE_U32(a) (*(volatile uint32_t *)(uintptr_t)(a))
 #endif
-extern int live_shutter_is_wanted(void);
+extern int z8_media_live_shutter_is_wanted(void);
 /* Custom PCM is published only after native card read, RIFF validation and close. */
 typedef void (*notice_fn)(uint32_t,const void *);
 extern const notice_fn callback_slots[SLOTS];
@@ -182,7 +182,7 @@ uint32_t m2_api(uint64_t *args) {
    * Other Cxx arrive with zero budget and use a prefix of at most 40ms. */
   if(args[2])args[2]=(uint32_t)args[2]+50u-p->cxx_loop_bytes/192u;
  }else{
-  live=!p->cxx_enabled&&!p->cxx_tail_pending&&!p->cxx_tail_active&&live_shutter_is_wanted();
+  live=!p->cxx_enabled&&!p->cxx_tail_pending&&!p->cxx_tail_active&&z8_media_live_shutter_is_wanted();
   uint32_t bytes=p->pcm_bytes;
   if(p->cxx_tail_pending){p->cxx_tail_pending=0;p->cxx_tail_active=1;bytes=p->cxx_tail_bytes;p->cxx_tail_requests++;}
   if(live){

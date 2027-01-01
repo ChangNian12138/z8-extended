@@ -34,7 +34,7 @@
  * production runtime context, service calls, and Live Mode 2 worker step with zero edits
  * to production headers. */
 #define FILMSIM_HOST_TEST_MOCK_IPC 1
-#include "../src/runtime/filmsim_runtime.c"
+#include "../../../core/runtime/photo/filmsim_runtime.c"
 
 /* Include CEVA-XM6 FilmGrain reference header (no naming collisions with z8_xm6_bridge.h) */
 #include "zf_grain_xm6_ref.h"
@@ -7236,6 +7236,52 @@ static void test_group_t_hif10_sdr_pb_burst_fixes(uint8_t *zf_raw, const z8_zf_g
 
 int main(void)
 {
+#ifdef Z8_NO_FILMSIM_HDF
+    assert(posix_memalign((void **)&g_host_dram, 512U, HOST_DRAM_SIZE) == 0);
+    memset(g_host_dram, 0, HOST_DRAM_SIZE);
+    uint32_t resp_bytes = 100;
+    assert(filmsim_runtime_service_call(Z8_FS_OP_SET, NULL, 0, NULL, &resp_bytes) == -3);
+    assert(!resp_bytes && !filmsim_ctx_get());
+    {
+        MockXm6Env benv;
+        mock_env_init(&benv);
+        benv.behavior = MOCK_DSP_RUN_REAL;
+
+        struct filmsim_runtime_context *rt =
+            (struct filmsim_runtime_context *)filmsim_host_alloc((uint32_t)sizeof(*rt));
+        assert(rt != NULL);
+        memset(rt, 0, sizeof(*rt));
+        rt->magic = FILMSIM_RUNTIME_MAGIC;
+        rt->size  = (uint32_t)sizeof(*rt);
+        reset_host_dram_bump(&rt->xm6, 0U);
+        Z8Xm6HwOps bhw = mock_hw_ops(&benv);
+        z8_xm6_bridge_init(&rt->xm6, &bhw);
+        mock_env_bind_host_win(&benv, 0x28U, rt, (uint32_t)sizeof(*rt), 0x41000000U);
+
+        /* Slot 12 remains dispatchable while FilmSim's DSP stages cannot submit. */
+        const uint32_t w = 128, h = 128, n = w * h;
+        const uint64_t sy = HOST_DRAM_DMA_BASE;
+        Z8Xm6RgblutCurves curves = {0};
+        for (unsigned c = 0; c < 3; ++c) {
+            curves.source[c] = c;
+            for (unsigned x = 0; x < 256; ++x)
+                curves.values[c][x] = (uint16_t)((x * 32768U) / 255U);
+        }
+        reset_host_dram_bump(&rt->xm6, 4U * n);
+        assert(z8_xm6_still_hdf(&rt->xm6, Z8_XM6_MODE_AUTO, sy, sy+n, sy+2*n, sy+3*n,
+                                 w, h, w, w, n, n, Z8_HDF_MEDIUM, Z8_XM6_FMT_NV16, NULL)
+               == Z8_XM6_STILL_FALLBACK_CLEAN && !benv.submit_calls);
+        assert(z8_xm6_rgblut_nv16(&rt->xm6, Z8_XM6_MODE_AUTO, &curves,
+                                   g_host_dram, g_host_dram+n, sy, sy+n,
+                                   g_host_dram+2*n, g_host_dram+3*n, sy+2*n, sy+3*n,
+                                   w, h, w, NULL) == Z8_XM6_STILL_OK);
+        assert(benv.sync_submit_calls == 1);
+        mock_env_destroy(&benv);
+        filmsim_host_free(rt);
+    }
+    puts("PASS standalone RGBLUT dispatch with FilmSim disabled");
+    free(g_host_dram);
+#else
     {
         struct filmsim_runtime_context t;
         memset(&t, 0, sizeof(t));
@@ -7345,6 +7391,7 @@ int main(void)
     free(g_host_dram);
 
     printf("\n=== ALL 19 XM6 BRIDGE + V71.7-r27 + CLEAN-ROOM GRAIN TEST GROUPS (a..s) PASSED (0-DIFF, ASan+UBSan CLEAN) ===\n");
+#endif
     return 0;
 }
 

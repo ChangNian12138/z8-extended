@@ -4,6 +4,7 @@
 #
 #   tests/ui/menu.sh show FILMSIM   print one page in all languages (IDs: core/ui/pages.def)
 #   tests/ui/menu.sh check          engine test, table check, compare with menu_snapshot.txt
+#   tests/ui/menu.sh fwext          check optional internal storage menus and status
 #   tests/ui/menu.sh update         accept the current menu as the new menu_snapshot.txt
 set -euo pipefail
 
@@ -31,7 +32,24 @@ for dir in tests/ui core/ui core/include core/display/include core/layer0 core/r
   modules/face-priority/integration modules/face-priority/reid_engine modules/face-priority/ui; do
   FLAGS+=("-I$ROOT/$dir")
 done
-SOURCES=("$ROOT/core/ui/z8_ui.c" "$ROOT/modules/bird-af/bird_menu.c")
+# Exercise both native lists, with zero, partially filled and full profiles.
+# The snapshot uses seven menus so it can reach the More page through OK.
+(cd "$ROOT" && python3 -B - "$OUT") <<'PYTHON'
+import sys
+from pathlib import Path
+from core.pipeline import features
+for n in (0, 5, 6, 7, 20):
+    modules = {}
+    for i in range(n):
+        label = {"title": f"Example {i}", "help": f"Help for example {i}."}
+        row = {**label, "key": "mode", "choices": ["Low", "Medium", "High"]}
+        modules[f"m{i}"] = {
+            "config": {"apply": "demo_apply", "magic": f"M{i:03}", "values": [{"key": "mode", "max": 2}]},
+            "menu": {**label, "rows": [row]} if i % 2 == 0 else row,
+        }
+    Path(sys.argv[1], f"features_{n}.c").write_text(features.generate_c(list(modules), modules), encoding="utf-8")
+PYTHON
+SOURCES=("$ROOT/core/ui/z8_ui.c" "$ROOT/core/runtime/features/z8_features.c" "$OUT/features_7.c" "$ROOT/modules/bird-af/bird_menu.c")
 while IFS= read -r file; do SOURCES+=("$ROOT/$file"); done \
   < <(sed -n 's/^Z8UI_PAGE(.*"\([^"]*\)")$/\1/p' "$ROOT/core/ui/pages.def" | sort -u)
 
@@ -39,6 +57,10 @@ build() { "${CC:-clang}" "${FLAGS[@]}" "$ROOT/tests/ui/menu_sim.c" "$@" "${SOURC
   "$ROOT/core/runtime/ext_menu/ext_menu_ro_tables.c" -o "$OUT/menu_sim"; }
 
 case "${1:-}" in
+  fwext)
+    "${CC:-clang}" "${FLAGS[@]}" -DZ8_INTERNAL_FWEXT "$ROOT/tests/ui/test_fwext_menu.c" \
+      "${SOURCES[@]}" "$ROOT/core/runtime/ext_menu/ext_menu_ro_tables.c" -o "$OUT/fwext_menu"
+    "$OUT/fwext_menu" ;;
   show)   build; "$OUT/menu_sim" show "${2:?page ID, see core/ui/pages.def}" ;;
   update) build; "$OUT/menu_sim" snapshot > "$OUT/now.txt"; cp "$OUT/now.txt" "$SNAPSHOT" ;;
   check)
@@ -66,10 +88,14 @@ case "${1:-}" in
     crosshair=("-I$UI_ROOT/plugins/crosshair" "$UI_ROOT/plugins/crosshair/z8_crosshair.c")
     # The opt-in build exercises the real native menu controller and its
     # simulator with a two-slot memory card. Keep the default snapshot intact.
-    "${CC:-clang}" "${FLAGS[@]}" -DZ8_UI_PLUGIN_MANAGER "$ROOT/tests/ui/test_plugin_menu.c" \
-      "${SOURCES[@]}" "$ROOT/core/runtime/ext_menu/ext_menu_ro_tables.c" \
-      "$UI_ROOT/runtime/z8_plugin_settings.c" "$UI_ROOT/runtime/z8_plugin_store.c" -o "$OUT/test_plugin_menu"
-    "$OUT/test_plugin_menu"
+    for n in 0 5 6 7 20; do
+      plugin_sources=("${SOURCES[@]}")
+      plugin_sources[2]="$OUT/features_$n.c"
+      "${CC:-clang}" "${FLAGS[@]}" -DZ8_UI_PLUGIN_MANAGER "$ROOT/tests/ui/test_plugin_menu.c" \
+        "${plugin_sources[@]}" "$ROOT/core/runtime/ext_menu/ext_menu_ro_tables.c" \
+        "$UI_ROOT/runtime/z8_plugin_settings.c" "$UI_ROOT/runtime/z8_plugin_store.c" -o "$OUT/test_plugin_menu"
+      "$OUT/test_plugin_menu"
+    done
     "${CC:-clang}" "${UI_FLAGS[@]}" "$ROOT/tests/ui/test_focus.c" \
       "${ui[@]}" "${overlay[@]}" "${crosshair[@]}" "$ROOT/core/overlays/z8_focus_scene.c" \
       "-I$ROOT/core/display/include" "$ROOT/core/display/scene.c" "$ROOT/core/display/memory.c" \

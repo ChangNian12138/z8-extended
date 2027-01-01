@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from unittest.mock import patch
 import struct
 import tempfile
 import unittest
@@ -101,9 +102,12 @@ class D9ComposeTests(unittest.TestCase):
             img = bytearray(stock)
             struct.pack_into('<I', img, spaf_mod.TEXT_HOOK_VA - spaf_mod.BASE,
                              spaf_mod._encode_b(spaf_mod.TEXT_HOOK_VA, 0x401ED66C))
-            report = spaf_mod.apply_spaf(
-                img, bytes(stock), Path(td),
-                bank_lo=profile.D9_SPAF_BANK_LO, bank_hi=profile.D9_SPAF_BANK_HI)
+            # Isolate placement from the modular adapter's pinned input hashes.
+            fixture = ([], [], bytes(1552), bytes(7600), {})
+            with patch.object(spaf_mod, '_load_data', return_value=fixture):
+                report = compose.apply_d9_spaf(
+                    img, bytes(stock), Path(td),
+                    bank_lo=profile.D9_SPAF_BANK_LO, bank_hi=profile.D9_SPAF_BANK_HI)
             self.assertEqual(report['core_va'], hex(profile.D9_SPAF_CORE_VA))
             self.assertEqual(report['arena_va'], hex(profile.D9_SPAF_ARENA_VA))
             self.assertEqual(report['gate_text'], hex(profile.D9_SPAF_GATE_TEXT))

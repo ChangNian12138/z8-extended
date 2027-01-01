@@ -35,6 +35,7 @@ TYPE_HEADERS = (
     'z8_subject_policy_abi.h', 'z8_c2_hd.h', 'z8_async_af_telem.h', 'z8_m1_u384_arm64.h', 'z8_face_c2_zoom.h',
     'z8_people_async_coord.h', 'z8_bodynp_abi.h', 'z8_face_vault.h', 'z8_enroll_hud_card.h', 'z8_p0_ux_bridge.h',
     'z8_hdf_async.h', 'z8_photo_perf_telem.h', 'sq_engine.h', 'bird_link.h',
+    'z8_people_link.h',
 )
 
 
@@ -325,6 +326,90 @@ class LedgerTests(unittest.TestCase):
                 ledger.finish(image)
             else:
                 self.assertRaisesRegex(ValueError, 'does not reach a_entry', ledger.finish, image)
+
+    def test_extensions_check_padding_owner_size_and_old_prefix(self):
+        start = BASE + len(self.stock) + 16
+        area = Area(start, start + 20, 'compat:a', bank=True)
+        good = self.stock + bytes(16) + b'new payload'
+        ledger = WriteLedger(self.stock, [area])
+        ledger.step('core', self.stock)
+        ledger.extend('compat:a', good, start)
+        ledger.finish(good)
+        self.assertEqual(ledger.report()['extensions'], [
+            {'owner': 'compat:a', 'padding': 16, 'lo': hex(start), 'hi': hex(start + 11)}])
+        for owner, image, where in (
+            ('compat:b', good, start),
+            ('compat:a', good + bytes(10), start),
+            ('compat:a', good, start + 4),
+            ('compat:a', self.stock + b'X' + good[len(self.stock) + 1:], start),
+            ('compat:a', self.stock, start),
+        ):
+            with self.subTest(owner=owner, length=len(image), start=where), self.assertRaises(ValueError):
+                WriteLedger(self.stock, [area]).extend(owner, image, where)
+        ledger = WriteLedger(self.stock, [area])
+        corrupt = b'X' + good[1:]
+        ledger.extend('compat:a', corrupt, start)
+        ledger.step('compat:a', corrupt)
+        self.assertRaisesRegex(ValueError, 'unregistered bytes', ledger.finish, corrupt)
+        ledger = WriteLedger(self.stock, [area])
+        ledger.extend('compat:a', good, start)
+        self.assertRaisesRegex(ValueError, 'after the last recorded step', ledger.finish, good[:-1] + b'X')
+
+    def test_wrapped_hook_requires_every_continuation(self):
+        site, handler, inner, outer = (BASE + off for off in (0x400, 0x210, 0x100, 0x140))
+        def finish(a: int, b: int):
+            ledger = WriteLedger(self.stock, [Area(BASE + 0x100, BASE + 0x200, 'core', bank=True),
+                                              Area(site, site + 4, 'module:a', ('core',), symbol='start')])
+            self.put(0x100, bytes(4))
+            self.put(0x140, bytes(4))
+            self.put(0x400, branch(site, handler))
+            ledger.hook_step(self.image, [Hook(site, 'start', handler, 'B')], {'start': 'module:a'})
+            for at, to in ((inner, a), (outer, b)):
+                self.put(at - BASE, branch(at, to))
+                self.put(0x400, branch(site, at))
+                ledger.step('core', self.image)
+                ledger.gate(site, at, at + 4)
+            ledger.finish(self.image)
+        finish(handler, inner)
+        self.assertRaisesRegex(ValueError, 'does not continue', finish, handler, handler)
+        self.assertRaisesRegex(ValueError, 'does not continue', finish, handler + 4, inner)
+
+    def test_indirect_tail_requires_one_register_and_exact_handler(self):
+        site, target, wrapper = BASE + 0x400, BASE + 0x210, BASE + 0x100
+        def finish(value: int, register: int):
+            ledger = WriteLedger(self.stock, [Area(wrapper, wrapper + 12, 'core', bank=True),
+                                              Area(site, site + 4, 'module:a', ('core',), symbol='start')])
+            self.put(0x100, bytes(12))
+            self.put(0x400, branch(site, target, link=True))
+            ledger.hook_step(self.image, [Hook(site, 'start', target, 'BL')], {'start': 'module:a'})
+            words = (0x52800001 | (value & 0xFFFF) << 5, 0x72A00001 | (value >> 16) << 5,
+                     0xD61F0000 | register << 5)
+            self.put(0x100, b''.join(w.to_bytes(4, 'little') for w in words))
+            self.put(0x400, branch(site, wrapper, link=True))
+            ledger.step('core', self.image)
+            ledger.gate(site, wrapper, wrapper + 12, indirect_tail=True)
+            ledger.finish(self.image)
+        finish(target, 1)
+        self.assertRaisesRegex(ValueError, 'does not continue', finish, target, 2)
+        self.assertRaisesRegex(ValueError, 'does not continue', finish, target + 4, 1)
+
+    def test_exact_gate_continuation_ignores_a_decoy_branch(self):
+        site, handler, gate = BASE + 0x400, BASE + 0x210, BASE + 0x100
+        image = bytearray(self.stock)
+        ledger = WriteLedger(self.stock, [Area(gate, gate + 0x20, 'core', bank=True),
+                                          Area(site, site + 4, 'module:a', ('core',), symbol='entry')])
+        image[0x400:0x404] = branch(site, handler)
+        ledger.hook_step(image, [Hook(site, 'entry', handler, 'B')], {'entry': 'module:a'})
+        image[0x400:0x404] = branch(site, gate)
+        image[0x100:0x104] = branch(gate, handler)
+        image[0x104:0x108] = branch(gate + 4, handler + 4)
+        ledger.step('core', image)
+        for bad in (gate - 4, gate + 1, gate + 8):
+            with self.assertRaisesRegex(ValueError, 'continuation'):
+                ledger.gate(site, gate, gate + 8, resume=bad)
+        ledger.gate(site, gate, gate + 8, resume=gate + 4)
+        with self.assertRaisesRegex(ValueError, 'does not continue'):
+            ledger.finish(image)
 
     def test_gate_in_front_of_a_hook(self):
         site, handler, gate = BASE + 0x400, BASE + 0x210, BASE + 0x100

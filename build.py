@@ -33,6 +33,9 @@ def cmd_list_modules() -> int:
     print('\n=== External Compatibility Adapters (Non-Fork) ===')
     for cid, info in reg['compat_adapters'].items():
         print(f"  compat/{cid:10s} [optional] [{info['upstream_license']}]  {info['name']}")
+        if 'upstream_repo' not in info:
+            print(f"                   {info['summary']}")
+            continue
         print(f"                   upstream: {info['upstream_repo']} @ {info['upstream_tag']}")
     print('\n=== Profiles ===')
     for pid, info in reg['profiles'].items():
@@ -51,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--check-paths', action='store_true', help='Verify all repository-local files required for the selected plan exist')
     ap.add_argument('--check-stock', type=Path, help='Verify official Nikon Z8 C 3.11 Z_8_0311.bin size and SHA-256')
 
-    ap.add_argument('--profile', default='full', help='Module profile (default: full; try core-no-lut to disable 3D LUT)')
+    ap.add_argument('--profile', default='full', help='Module profile (default: full, core starts with no features)')
     ap.add_argument('--enable', action='append', default=[], help='Explicitly enable an optional module ID (e.g. --enable usb-diag)')
     ap.add_argument('--disable', action='append', default=[], help='Explicitly disable an optional module ID (e.g. --disable lut-3d)')
     ap.add_argument('--with-nfp', type=Path, default=None,
@@ -61,6 +64,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--with-spaf', type=Path, default=None,
                     help='Path to an unmodified local checkout of South-Bridge/z8-single-point-subject-detection (v36-lite)')
 
+    ap.add_argument('--with-wav', type=Path, default=None,
+                    help='Path to an unmodified local checkout of PIPA12344/z8-card-wav (CUSTOM_SOUND WAV shutter)')
     ap.add_argument('--stock', type=Path, help='Path to official Nikon Z8 C 3.11 Z_8_0311.bin')
     ap.add_argument('--output-dir', type=Path, help='Output directory for build artifacts')
     ap.add_argument('--version', default='04.71', help='Public firmware version NN.NN (default: 04.71)')
@@ -101,12 +106,15 @@ def main(argv: list[str] | None = None) -> int:
         ap.error('--with-z8ui requires --ui-backend lvgl')
 
     with_nfp = bool(args.with_nfp or args.with_nfp_bundle)
+    if 'hs-rate' in args.enable and not with_nfp:
+        ap.error('--enable hs-rate requires --with-nfp or --with-nfp-bundle')
     plan = build_plan(
         profile=args.profile,
         enable=args.enable,
         disable=args.disable,
         with_nfp=with_nfp,
         with_spaf=bool(args.with_spaf),
+        with_wav=bool(args.with_wav),
         bird_spaf_gates=args.bird_spaf_gates,
         no_xm6=args.no_xm6,
         skip_fontzh=args.skip_fontzh,
@@ -131,6 +139,7 @@ def main(argv: list[str] | None = None) -> int:
             'ui_backend': plan['ui_backend'],
             'ui_direct_paint': plan['ui_direct_paint'],
             'enabled_modules': plan['enabled_modules'],
+            'core_services': plan['core_services'],
             'disabled_modules': plan['disabled_modules'],
             'compat_nfp_enabled': plan['compat_nfp_enabled'],
             'bank_count': len(plan['banks']),
@@ -153,6 +162,7 @@ def main(argv: list[str] | None = None) -> int:
         with_nfp_repo=args.with_nfp,
         with_nfp_bundle=args.with_nfp_bundle,
         with_spaf_repo=args.with_spaf,
+        with_wav_repo=args.with_wav,
         with_z8ui_repo=args.with_z8ui,
         bird_spaf_gates=args.bird_spaf_gates,
         main_only=args.main_only,

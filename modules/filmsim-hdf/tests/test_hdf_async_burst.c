@@ -87,6 +87,7 @@ typedef struct {
     _Atomic uint32_t xm6_delay_ms;
     _Atomic uint32_t xm6_started_count;
     _Atomic uint32_t xm6_in_flight;
+    _Atomic int hold_grade_for_playback;
     _Atomic uint32_t xm6_force_hung_once;
     _Atomic uint32_t rename_fail_once;
     _Atomic uint32_t fail_preview_hw_jpeg;
@@ -662,6 +663,16 @@ static int host_grade_job(void *ctx, Z8HdfAsyncJob *job,
     atomic_fetch_add(&e->xm6_started_count, 1u);
     atomic_store(&e->xm6_in_flight, 1u);
 
+    /* Keep a real job in flight until the playback test has opened the viewer.
+     * Other scenarios run without this handshake. */
+    if (atomic_load(&e->hold_grade_for_playback)) {
+        uint64_t start = host_time_us(e);
+        while (atomic_load(&e->hold_grade_for_playback)) {
+            assert(host_time_us(e) - start < 3000000u && "Playback did not start");
+            host_sleep_ms(e, 1u);
+        }
+    }
+
     /* Fault injection: simulate hung XM6 DMA once -> must return -2 & quarantine slot! */
     uint32_t expect = 1u;
     if (atomic_compare_exchange_strong(&e->xm6_force_hung_once, &expect, 0u)) {
@@ -1036,6 +1047,7 @@ static void test_burst10_immediate_playback(void)
     Z8HdfAsyncEngine eng;
     init_env(&e, &eng);
     atomic_store(&e.xm6_delay_ms, 18u);
+    atomic_store(&e.hold_grade_for_playback, 1);
 
     pthread_t th;
     assert(pthread_create(&th, NULL, worker_thread_fn, &e) == 0);
@@ -1051,17 +1063,36 @@ static void test_burst10_immediate_playback(void)
         host_sleep_ms(&e, 4u); /* ~250 fps / ultra-fast burst pressure */
     }
 
-    /* Press Playback IMMEDIATELY after Shot 10 while XM6 is mid-flight! */
+    /* Wait only for worker scheduling, outside the measured handoff. */
+    uint64_t wait_start = host_time_us(&e);
+    while (!atomic_load(&e.xm6_in_flight)) {
+        assert(host_time_us(&e) - wait_start < 2000000u && "No in-flight XM6 job");
+        host_sleep_ms(&e, 1u);
+    }
+    /* Press Playback after Shot 10 while XM6 is mid-flight. */
     uint64_t pb_t0 = host_time_us(&e);
     z8_hdf_async_set_playback_priority(&eng, 1u);
     atomic_store(&e.playback_view, 1);
     uint64_t pb_handoff_us = host_time_us(&e) - pb_t0;
+    atomic_store(&e.hold_grade_for_playback, 0);
     assert(pb_handoff_us < 5000u && "Playback press MUST be 0 ms non-blocking!");
 
-    /* Stay in Playback long enough for active XM6 job(s) to finish safely & hit commit deferral! */
-    host_sleep_ms(&e, 160u);
+    /* The host grade runs the full image pipeline under sanitizers. Wait for
+     * an observed deferral, keeping at least the original 160 ms of playback.
+     * The first grade was held, so no commit is allowed anywhere in this window. */
     Z8HdfAsyncTelem t_pb;
-    z8_hdf_async_get_telem(&eng, &t_pb);
+    uint64_t elapsed;
+    do {
+        host_sleep_ms(&e, 2u);
+        z8_hdf_async_get_telem(&eng, &t_pb);
+        assert(t_pb.committed_total == 0u);
+        elapsed = host_time_us(&e) - pb_t0;
+    } while (elapsed < 160000u ||
+             (!t_pb.playback_defer_commits && elapsed < 3000000u));
+    if (!t_pb.playback_defer_commits)
+        fprintf(stderr, "Playback timeout: started=%u in_flight=%u queue=%u errors=%u last=%u\n",
+                atomic_load(&e.xm6_started_count), atomic_load(&e.xm6_in_flight),
+                t_pb.queue_depth, t_pb.commit_errors, (unsigned)t_pb.last_error);
     assert(t_pb.playback_priority == 1u);
     assert(t_pb.playback_yields >= 1u);
     assert(t_pb.playback_defer_commits >= 1u && "Graded job(s) MUST defer commit while Playback is open!");

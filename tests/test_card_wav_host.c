@@ -2,7 +2,7 @@
  * Host ASan+UBSan tests for modules/card-wav:
  *  - adapter.c: single-shot, Cxx continuous burst (types A-E kinds 6/13/17/21/25
  *    and C15 kind 0), deterministic sequence-end tail release (m2_seq_end), and
- *    Live Photo custom WAV integration (live_shutter_is_wanted,
+ *    Live Photo custom WAV integration (z8_media_live_shutter_is_wanted,
  *    card_wav_live_buffer_hook, m2_live_done_check).
  *  - picker.c: relocated string ID range 0x0FAE..0x0FC2 and chaining of
  *    out-of-range IDs (including NFP 0x0C54 and SPAF 0x0FAD) to card_wav_text_next.
@@ -53,7 +53,7 @@ void card_wav_test_notice_forward(uint32_t code, const void *data) {
     g_last_forward_code = code;
 }
 
-int live_shutter_is_wanted(void) {
+int z8_media_live_shutter_is_wanted(void) {
     return g_live_wanted;
 }
 

@@ -7,8 +7,8 @@
    table) with 0 < width <= 1920 and 0 < height <= 1088. Then a plan with FHD 30p resources and the file's own
    picture size is written instead of the stock 8K table entry. */
     .text
-    .globl _start
-_start:
+    .globl live_plan_entry
+live_plan_entry:
     ldp   w9, w11, [x0]
     cmp   w9, #1
     b.ne  back
@@ -50,7 +50,7 @@ _start:
     mov   x0, x1
     ret
 back:
-    b     fw_resume
+    b     live_plan_resume
     .balign 8
 plan:
     .word 1, 0x00000008, 0, 0x7530, 0x3e9, 0xf, 1, 0x2aea540, 1

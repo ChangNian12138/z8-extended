@@ -32,9 +32,10 @@ class CardWavModuleTests(unittest.TestCase):
         cls.manifests = load_manifests(ROOT)
         cls.gen = _load_gen_tables()
 
-    def test_module_files_present_and_legacy_adapter_removed(self):
-        self.assertFalse((ROOT / 'compat' / 'wav').exists())
-        self.assertNotIn('wav', self.reg['compat_adapters'])
+    def test_module_files_present_and_legacy_adapter_is_optional(self):
+        self.assertTrue((ROOT / 'compat' / 'wav').is_dir())
+        self.assertIn('wav', self.reg['compat_adapters'])
+        self.assertFalse(build_plan(enable=['card-wav'])['compat_wav_enabled'])
         for rel in (
             'module.json', 'gen_tables.py', 'NOTICE.md',
             'src/adapter.c', 'src/picker.c', 'src/hooks.S',
@@ -49,7 +50,11 @@ class CardWavModuleTests(unittest.TestCase):
         self.assertTrue(m['optional'])
         self.assertFalse(m['default_enabled'])
         self.assertEqual(m['banks'], [])
-        self.assertIn('live-photo', m['depends'])
+        self.assertEqual(['core'], m['depends'])
+        independent = build_plan(profile='core', enable=['card-wav'])
+        self.assertEqual(independent['enabled_modules'], ['card-wav'])
+        with self.assertRaisesRegex(ValueError, 'card-wav'):
+            build_plan(enable=['card-wav'], with_wav=True)
 
         manifest = json.loads((MOD / 'module.json').read_text(encoding='utf-8'))
         self.assertEqual(check_manifest(manifest, MOD), [])

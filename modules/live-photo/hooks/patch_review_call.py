@@ -18,11 +18,11 @@ GUARD=bytes.fromhex('e00b1e32e1230091495bff9760120036157a81d2')
 POP=0x403deca8
 POP_BYTES=bytes.fromhex('08868ed26865a0f24801c0f20800e0f209c96038490100340a7c4093e10000b40b2d8ed26b65a0f24b01c0f20b00e0f26b796af82b0000f91f692a383f010071e0079f1ac0035fd6')
 
-def patch(data,expected,target):
+def patch(data,expected,target,*,bank=(0x40160000,0x40200000)):
     assert hashlib.sha256(data).hexdigest()==expected,'input SHA mismatch'
     assert data[WINDOW-BASE:WINDOW-BASE+len(GUARD)]==GUARD,'native slot1c consumer window changed'
     assert data[POP-BASE:POP-BASE+len(POP_BYTES)]==POP_BYTES,'native pending pop changed'
-    assert 0x40160000<=target<0x40200000 and target%4==0,'wrapper outside expected executable extension area'
+    assert bank[0]<=target<bank[1] and target%4==0,'wrapper outside expected executable extension area'
     assert any(data[target-BASE:target-BASE+16]),'wrapper target is empty'
     delta=target-SITE
     assert delta%4==0 and -(1<<27)<=delta<(1<<27)

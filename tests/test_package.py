@@ -104,6 +104,28 @@ class PackageCodecTests(unittest.TestCase):
             self.assertEqual(checked.modules[2].name, 'eg2070_0416p0.bi')
             self.assertEqual(checked.main, bytes(new_main))
 
+    def test_grown_eg_roundtrip_and_tampering(self):
+        from compat.wav.relocate_wav import pack_grown, read_grown
+        raw, modules, emb = _make_synthetic_package()
+        pkg = Z8Package(raw, expected_modules=modules, zero_windows=(0x20000,), embedded_c=emb)
+        main = pkg.main + b'extended payload'
+        eg = main + binascii.crc_hqx(main, 0).to_bytes(2, 'big')
+        name = 'eg2070_0471w4.bi'
+        packet = pack_grown(pkg, eg, name)
+        self.assertEqual(len(packet) - len(raw), len(main) - len(pkg.main))
+        self.assertEqual(read_grown(pkg, packet, name), eg)
+        with self.assertRaisesRegex(ValueError, 'EG name'):
+            pack_grown(pkg, eg, 'eg2070_0471w4.bi-extra')
+        with self.assertRaisesRegex(SystemExit, 'length'):
+            pack_grown(pkg, pkg.eg, name)
+        with self.assertRaisesRegex(SystemExit, 'EG name'):
+            read_grown(pkg, packet, 'eg2070_0471w5.bi')
+        for offset in (0, 32 + 32, 32 + modules[2][1], 32 + modules[4][1] + len(main) - len(pkg.main)):
+            bad = bytearray(packet)
+            bad[offset] ^= 1
+            with self.subTest(offset=offset), self.assertRaises(SystemExit):
+                read_grown(pkg, bytes(bad), name)
+
     def test_tampered_package_rejected(self):
         packet, exp_mods, emb_c = _make_synthetic_package()
         bad = bytearray(packet)

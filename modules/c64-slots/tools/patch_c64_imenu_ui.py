@@ -693,7 +693,40 @@ POINTER_RELOCS: List[Tuple[str, int, int, int, List[Tuple[int, int, int]]]] = [
 ]
 
 
-def apply(image: bytearray) -> dict:
+EXEC_BYTES = 0x40B698CC - CODE_VA
+
+
+def relocated_site(layout, va):
+    """Translate references in the pinned UI object into the generated slot code."""
+    if layout is not None:
+        for base, size, addr in ((0x40B50000, 0x5000, layout.core_code),
+                                 (0x40B58000, 0x3000, layout.main_code),
+                                 (0x40B62000, 0x1000, layout.label_code)):
+            if base <= va < base + size:
+                return addr + va - base
+    return va
+
+
+def relocated_code(layout, delta):
+    # Every outward reference of this exact object is a B or BL instruction.
+    # Its ADRP references and local branches are invariant under page moves.
+    if delta % 4096 or _sha256(CODE_PAYLOAD) != '2c0d23a4af469477e38a911216f7ce819d46a4b89a822717faaec83f794d07a0':
+        raise ValueError('UI payload or page offset changed: review relocations')
+    code = bytearray(CODE_PAYLOAD)
+    for off in range(0, EXEC_BYTES, 4):
+        word = struct.unpack_from('<I', code, off)[0]
+        if word & 0x7C000000 != 0x14000000:
+            continue
+        pc = CODE_VA + off
+        target = pc + (((word & 0x3FFFFFF) ^ 0x2000000) - 0x2000000) * 4
+        if CODE_VA <= target < CODE_VA + EXEC_BYTES:
+            continue
+        branch = int.from_bytes(_encode_b(pc + delta, relocated_site(layout, target)), 'little')
+        struct.pack_into('<I', code, off, branch | (word & 0x80000000))
+    return code
+
+
+def apply(image: bytearray, layout=None, ui_base=EXT_TILE_TABLE_VA) -> dict:
     """Validate all pre-patch guards and apply all 8 C64 EL1 UI fixes in-place.
 
     All assertions run BEFORE any byte of `image` is mutated.
@@ -703,20 +736,26 @@ def apply(image: bytearray) -> dict:
     if not isinstance(image, bytearray):
         raise TypeError('image must be a mutable bytearray')
 
-    code_end = CODE_VA + len(CODE_PAYLOAD)
-    ext_table_end = EXT_TILE_TABLE_VA + EXT_TILE_BYTES
-    if not (CAVE_GUARD_START <= CAVE_START <= EXT_TILE_TABLE_VA and ext_table_end <= CODE_VA and code_end <= CAVE_LIMIT):
+    delta = ui_base - EXT_TILE_TABLE_VA
+    code_va = CODE_VA + delta
+    symbols = {k: v + delta for k, v in SYMBOLS.items()}
+    code = relocated_code(layout, delta)
+    guard = CAVE_GUARD_START if layout is None else ui_base
+    limit = CAVE_LIMIT if layout is None else code_va + len(code)
+    code_end = code_va + len(code)
+    ext_table_end = ui_base + EXT_TILE_BYTES
+    if not (guard <= ui_base and ext_table_end <= code_va and code_end <= limit):
         raise AssertionError('cave layout overflow')
 
-    # 1. Assert entire C64 RX tail cave 0x40B65F18..0x40B70000 is 100% zero
-    cave_off_start = CAVE_GUARD_START - BASE
-    cave_off_end = CAVE_LIMIT - BASE
+    # Verify the full assigned area, including alignment gaps.
+    cave_off_start = guard - BASE
+    cave_off_end = limit - BASE
     if cave_off_end > len(image):
         raise AssertionError('image too small for C64 RX tail cave')
     if any(image[cave_off_start:cave_off_end]):
         first_nz = next(i for i, b in enumerate(image[cave_off_start:cave_off_end]) if b)
         raise AssertionError(
-            f'C64 RX tail cave not zero at {CAVE_GUARD_START + first_nz:#x}'
+            f'C64 RX tail cave not zero at {guard + first_nz:#x}'
         )
 
     # 2. Validate & stage extended 383-entry 12-grid UI table (Bug 2B)
@@ -745,8 +784,9 @@ def apply(image: bytearray) -> dict:
 
     # 3a. Branch hooks
     for name, va, old_hex, sym in BRANCH_HOOKS:
+        va = relocated_site(layout, va)
         old_bytes = bytes.fromhex(old_hex)
-        new_bytes = _encode_b(va, SYMBOLS[sym])
+        new_bytes = _encode_b(va, symbols[sym])
         actual = bytes(image[va - BASE:va - BASE + len(old_bytes)])
         if actual != old_bytes:
             raise AssertionError(
@@ -756,6 +796,8 @@ def apply(image: bytearray) -> dict:
 
     # 3b. Direct edits (cmp bounds & descriptors)
     for name, va, old_bytes, new_bytes in DIRECT_EDITS:
+        if new_bytes == struct.pack('<QI', EXT_TILE_TABLE_VA, EXT_TILE_COUNT):
+            new_bytes = struct.pack('<QI', ui_base, EXT_TILE_COUNT)
         actual = bytes(image[va - BASE:va - BASE + len(old_bytes)])
         if actual != old_bytes:
             raise AssertionError(
@@ -801,8 +843,8 @@ def apply(image: bytearray) -> dict:
     in_sha256 = _sha256(image)
 
     # Write extended 383-entry table and machine code into owned RX tail cave
-    image[EXT_TILE_TABLE_VA - BASE:ext_table_end - BASE] = ext_table
-    image[CODE_VA - BASE:code_end - BASE] = CODE_PAYLOAD
+    image[ui_base - BASE:ext_table_end - BASE] = ext_table
+    image[code_va - BASE:code_end - BASE] = code
 
     # Write hook/direct/relocation edits
     site_meta = []
@@ -816,10 +858,10 @@ def apply(image: bytearray) -> dict:
             'after': new_bytes.hex(),
         })
 
-    # Post-check: verify zero bytes remain untouched before CAVE_START and after code_end
-    assert not any(image[CAVE_GUARD_START - BASE:CAVE_START - BASE]), 'cave guard prefix dirty'
-    assert not any(image[ext_table_end - BASE:CODE_VA - BASE]), 'inter-section alignment padding dirty'
-    assert not any(image[code_end - BASE:CAVE_LIMIT - BASE]), 'cave tail dirty'
+    # Post-check: verify zero bytes remain untouched before ui_base and after code_end
+    assert not any(image[guard - BASE:ui_base - BASE]), 'cave guard prefix dirty'
+    assert not any(image[ext_table_end - BASE:code_va - BASE]), 'inter-section alignment padding dirty'
+    assert not any(image[code_end - BASE:limit - BASE]), 'cave tail dirty'
 
     return {
         'module': 'patch_c64_imenu_ui',
@@ -827,26 +869,26 @@ def apply(image: bytearray) -> dict:
         'output_sha256': _sha256(image),
         'build_id_recalculated': False,
         'rx_cave': {
-            'owned_range': [hex(CAVE_GUARD_START), hex(CAVE_LIMIT)],
-            'owned_bytes': CAVE_LIMIT - CAVE_GUARD_START,
+            'owned_range': [hex(guard), hex(limit)],
+            'owned_bytes': limit - guard,
             'ext_tile_table': {
-                'va': hex(EXT_TILE_TABLE_VA),
+                'va': hex(ui_base),
                 'end': hex(ext_table_end),
                 'entries': EXT_TILE_COUNT,
                 'bytes': EXT_TILE_BYTES,
             },
             'code': {
-                'va': hex(CODE_VA),
+                'va': hex(code_va),
                 'end': hex(code_end),
-                'exec_end': hex(0x40B698CC),
-                'exec_bytes': 0x40B698CC - CODE_VA,
-                'rodata_bytes': code_end - 0x40B698CC,
-                'bytes': len(CODE_PAYLOAD),
-                'symbols': {k: hex(v) for k, v in SYMBOLS.items()},
+                'exec_end': hex(code_va + EXEC_BYTES),
+                'exec_bytes': EXEC_BYTES,
+                'rodata_bytes': code_end - (code_va + EXEC_BYTES),
+                'bytes': len(code),
+                'symbols': {k: hex(v) for k, v in symbols.items()},
             },
-            'used_span': [hex(CAVE_START), hex(code_end)],
-            'used_bytes': code_end - CAVE_START,
-            'free_remaining_bytes': CAVE_LIMIT - code_end,
+            'used_span': [hex(ui_base), hex(code_end)],
+            'used_bytes': code_end - ui_base,
+            'free_remaining_bytes': limit - code_end,
             'fp_simd_count': 0,
         },
         'dram_allocations': {

@@ -89,9 +89,13 @@ static void back(unsigned view) {
 static unsigned manager_row(void) {
     ExtUiCtx *u = ui_ctx_get(0);
     assert(u && u->view == VIEW_ROOT);
+    if (!g_snap.safe_bypass && EXT_ROOT_ROW_COUNT == EXT_CHILD_ROWS) {
+        assert(u->row_count == EXT_CHILD_ROWS && u->keys[EXT_CHILD_ROWS - 1u] == EXT_ROOT_DIAG_ROW);
+        ok(EXT_CHILD_ROWS - 1u, VIEW_DIAG);
+    }
     for (unsigned i = 0; i < u->row_count; ++i) {
-        const Z8UiRow *r = page_row(u, u->view, i);
-        if (r->kind == Z8UI_KIND_LINK && r->arg == VIEW_PLUGINS) return i;
+        const Z8UiRow *r = present_row(u->view, u->keys[i]);
+        if (r && r->kind == Z8UI_KIND_LINK && r->arg == VIEW_PLUGINS) return i;
     }
     return EXT_CHILD_ROWS;
 }
@@ -123,8 +127,12 @@ static void navigation(void) {
             if (screen) back(VIEW_PLUGINS);
             else ok(0, VIEW_PLUGINS);
         }
-        back(VIEW_ROOT);
+        back(plugin_parent());
         assert(abs_row(u->page) == entry);
+        if (plugin_parent() == VIEW_DIAG) {
+            back(VIEW_ROOT);
+            assert(abs_row(u->page) == EXT_CHILD_ROWS - 1u);
+        }
     }
 }
 
@@ -369,7 +377,7 @@ static void paging(void) {
         catalog[i] = (ZpRegistration){.id=i ? i + 3 : 1, .scope=ZP_PAGE, .name=u"Test"};
     }
     catalog[0].name = u"First";
-    catalog[11].name = u"Middle";
+    catalog[12].name = u"Middle";
     catalog[29].name = u"Last";
     registry.table = catalog;
     registry.count = 30;
@@ -386,9 +394,9 @@ static void paging(void) {
     assert(u->row_count == EXT_CHILD_ROWS);
     row_text(3, u"UI: Middle");
     ok(2, VIEW_PICK_LCD);
-    assert(u->row_count == 11);
-    ok(10, VIEW_PICK_LCD);
-    row_text(10, u"UI: Last *");
+    assert(u->row_count == 9);
+    ok(8, VIEW_PICK_LCD);
+    row_text(8, u"UI: Last *");
     assert(zp_store_id(zp_store_get(&store), 0) == 32 && !store.page_offset[1]);
     ok(2, VIEW_PICK_LCD);
     assert(u->row_count == EXT_CHILD_ROWS && !store.page_offset[0]);
@@ -400,10 +408,10 @@ static void paging(void) {
     ok(1, VIEW_PICK_EVF);
     ok(2, VIEW_PICK_EVF);
     ok(3, VIEW_PICK_EVF);
-    assert(!store.page_offset[0] && zp_store_id(zp_store_get(&store), 1) == 14);
+    assert(!store.page_offset[0] && zp_store_id(zp_store_get(&store), 1) == 15);
     back(VIEW_PLUGIN_EVF);
     save(5, &io, 1);
-    reboot(&io, 0x58e8);
+    reboot(&io, ((15u - 3u) << 11) | ((32u - 3u) << 3));
     row_text(1, u"Monitor: Last");
     row_text(2, u"Viewfinder: Middle");
     registry = original;

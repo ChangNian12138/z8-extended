@@ -328,7 +328,7 @@ static void test_fc2z_b1_bridge(void) {
     z8_af_subject_packet_t fpkt;
     memset(&fpkt, 0, sizeof(fpkt));
     int32_t fslot = -1;
-    uint32_t frc = z8_fc2z_b1_apply_with_state(&fc, &fpkt, &fslot, 384, 256, 502u, 0);
+    uint32_t frc = z8_fc2z_b1_apply_with_state(&fc, &fpkt, &fslot, 384, 256, 502u, 0, 0u);
     assert((frc & (Z8_FC2Z_B1_RET_MUTATED | Z8_FC2Z_B1_RET_RC1_RESCUED | Z8_FC2Z_B1_RET_EYE_REFINED)) ==
            (Z8_FC2Z_B1_RET_MUTATED | Z8_FC2Z_B1_RET_RC1_RESCUED | Z8_FC2Z_B1_RET_EYE_REFINED));
     assert(fslot == 2 && fpkt.entries[0].subject_type == 0u && fpkt.entries[0].aux_code == 0u && fpkt.entries[0].eye_left.w >= 14);
@@ -337,7 +337,7 @@ static void test_fc2z_b1_bridge(void) {
     fc.mbox.persons[0].leye_cv_cx = 300; fc.mbox.persons[0].leye_cv_cy = 200;
     memset(&fpkt, 0, sizeof(fpkt));
     fslot = -1;
-    frc = z8_fc2z_b1_apply_with_state(&fc, &fpkt, &fslot, 384, 256, 502u, 0);
+    frc = z8_fc2z_b1_apply_with_state(&fc, &fpkt, &fslot, 384, 256, 502u, 0, 0u);
     assert((frc & Z8_FC2Z_B1_RET_RC1_RESCUED) != 0u && (frc & Z8_FC2Z_B1_RET_EYE_REFINED) == 0u && fslot == 0);
 
     /* (c) Existing native person on Head (slot=1) + valid FACE_C2 right eye -> promotes to slot=3! */
@@ -350,15 +350,27 @@ static void test_fc2z_b1_bridge(void) {
     fpkt.entries[0].head.detect_status = 1u; fpkt.entries[0].head.cx = 192; fpkt.entries[0].head.cy = 118;
     fpkt.entries[0].head.w = 40; fpkt.entries[0].head.h = 46;
     fslot = 1;
-    frc = z8_fc2z_b1_apply_with_state(&fc, &fpkt, &fslot, 384, 256, 502u, 0);
+    frc = z8_fc2z_b1_apply_with_state(&fc, &fpkt, &fslot, 384, 256, 502u, 0, 0u);
     assert((frc & Z8_FC2Z_B1_RET_EYE_REFINED) != 0u && fslot == 3 && fpkt.entries[0].eye_right.w >= 14);
+
+    /* (c2) Both eyes found -> the kept side, left first when there is none */
+    fc.mbox.persons[0].flags |= Z8_FC2Z_PFL_HAS_LEYE;
+    fc.mbox.persons[0].leye_cv_cx = 184; fc.mbox.persons[0].leye_cv_cy = 114;
+    for (uint32_t side = 0u; side <= 2u; ++side) {
+        z8_af_subject_packet_t both = fpkt;
+        both.entries[0].eye_left.detect_status = both.entries[0].eye_right.detect_status = 8u;
+        fslot = 1;
+        frc = z8_fc2z_b1_apply_with_state(&fc, &both, &fslot, 384, 256, 502u, 0, side);
+        assert((frc & Z8_FC2Z_B1_RET_EYE_REFINED) != 0u && fslot == (side == 2u ? 3 : 2));
+    }
+    fc.mbox.persons[0].flags &= (uint16_t)~Z8_FC2Z_PFL_HAS_LEYE;
 
     /* (d) Stale mailbox (age > 6 static OR age > 2 under pan) -> fail-closed 0 mutation;
      *     j4 fix: fresh mailbox (age <= 2) under pan_now=1 (AF-ON focus drive) MUST refine! */
     fslot = 1;
-    assert(z8_fc2z_b1_apply_with_state(&fc, &fpkt, &fslot, 384, 256, 520u, 0) == 0u && fslot == 1);
-    assert(z8_fc2z_b1_apply_with_state(&fc, &fpkt, &fslot, 384, 256, 504u, 1) == 0u && fslot == 1);
-    frc = z8_fc2z_b1_apply_with_state(&fc, &fpkt, &fslot, 384, 256, 502u, 1);
+    assert(z8_fc2z_b1_apply_with_state(&fc, &fpkt, &fslot, 384, 256, 520u, 0, 0u) == 0u && fslot == 1);
+    assert(z8_fc2z_b1_apply_with_state(&fc, &fpkt, &fslot, 384, 256, 504u, 1, 0u) == 0u && fslot == 1);
+    frc = z8_fc2z_b1_apply_with_state(&fc, &fpkt, &fslot, 384, 256, 502u, 1, 0u);
     assert((frc & Z8_FC2Z_B1_RET_EYE_REFINED) != 0u && fslot == 3);
 
     /* (e) j5 fix: Native Nikon ROM Human (subject_type=0, aux_code=0, Face slot=0) MUST refine to Eye,
@@ -370,7 +382,7 @@ static void test_fc2z_b1_bridge(void) {
     fpkt.entries[0].face.detect_status = 1u; fpkt.entries[0].face.cx = 192; fpkt.entries[0].face.cy = 120;
     fpkt.entries[0].face.w = 24; fpkt.entries[0].face.h = 28;
     fslot = 0;
-    frc = z8_fc2z_b1_apply_with_state(&fc, &fpkt, &fslot, 384, 256, 502u, 1);
+    frc = z8_fc2z_b1_apply_with_state(&fc, &fpkt, &fslot, 384, 256, 502u, 1, 0u);
     assert((frc & Z8_FC2Z_B1_RET_EYE_REFINED) != 0u && fslot == 3 && fpkt.entries[0].eye_right.w >= 14);
     /* Native Animal (1,1) / Bird (1,2) / Vehicle (2,3) / B1 Animal (2,0) MUST NOT refine */
     {
@@ -379,7 +391,7 @@ static void test_fc2z_b1_bridge(void) {
             fpkt.entries[0].subject_type = non_h[ni][0];
             fpkt.entries[0].aux_code     = non_h[ni][1];
             fslot = 0;
-            assert(z8_fc2z_b1_apply_with_state(&fc, &fpkt, &fslot, 384, 256, 502u, 0) == 0u && fslot == 0);
+            assert(z8_fc2z_b1_apply_with_state(&fc, &fpkt, &fslot, 384, 256, 502u, 0, 0u) == 0u && fslot == 0);
         }
     }
 
@@ -419,7 +431,43 @@ static void test_fc2z_b1_bridge(void) {
         assert(np == 2u && pout[0].matched_gid == 7 && pout[0].face_cv_cx == 260 && pout[1].matched_gid == 2);
     }
 
-    printf("  [PASS] FC2Z->B1 + 64B NEON\n");
+    /* 4. LiveView Menu/Playback transient DSP abort (-15 / 0x20f) Slot 29 restore -> bounded LiveView re-arm */
+    {
+        z8_bhaf_state_t bst;
+        memset(&bst, 0, sizeof(bst));
+        bst.magic = Z8_BHAF_MAGIC;
+        bst.version = Z8_BHAF_VERSION;
+
+        /* While DISARM_REQ is still pending or qdata_clobbered != 0 or Menu/Playback blocks LV, never re-arm */
+        bst.ctrl_flags = Z8_BHAF_CTRL_DISARM_REQ;
+        bst.reserved6[1] = 1u;
+        assert(z8_bhaf_should_rearm_on_lv_return(&bst, Z8_AF_C2_PEOPLE, 0, 0, 2u, 0u) == 0);
+        bst.ctrl_flags = 0u;
+        assert(z8_bhaf_should_rearm_on_lv_return(&bst, Z8_AF_C2_PEOPLE, 0, 1, 2u, 0u) == 0);
+        assert(z8_bhaf_should_rearm_on_lv_return(&bst, Z8_AF_C2_PEOPLE, 0, 0, 1u, 0u) == 0);
+        assert(z8_bhaf_should_rearm_on_lv_return(&bst, Z8_AF_C2_PEOPLE, 0, 0, 2u, 1u) == 0);
+        assert(z8_bhaf_should_rearm_on_lv_return(&bst, Z8_AF_C2_PEOPLE, 1, 0, 2u, 0u) == 0);
+        assert(bst.reserved6[1] == 1u);
+
+        /* Once Slot 29 restore finishes (ctrl_flags==0, qdata_clobbered==0) and camera returns to LiveView, re-arm */
+        assert(z8_bhaf_should_rearm_on_lv_return(&bst, Z8_AF_C2_PEOPLE, 0, 0, 2u, 0u) == 1);
+        assert(bst.reserved6[0] == 1u && bst.reserved6[1] == 0u);
+        /* Idempotent: does not re-fire without a new -15 pending flag */
+        assert(z8_bhaf_should_rearm_on_lv_return(&bst, Z8_AF_C2_PEOPLE, 0, 0, 2u, 0u) == 0);
+
+        /* Non-People c2_mode clears pending flag without re-arming */
+        bst.reserved6[1] = 1u;
+        assert(z8_bhaf_should_rearm_on_lv_return(&bst, Z8_AF_C2_OFF, 0, 0, 2u, 0u) == 0);
+        assert(bst.reserved6[1] == 0u);
+
+        /* Bounded retry cap stops after Z8_BHAF_MAX_LV_REARM_RETRIES consecutive aborts without completion */
+        bst.reserved6[0] = Z8_BHAF_MAX_LV_REARM_RETRIES;
+        bst.reserved6[1] = 1u;
+        assert(z8_bhaf_should_rearm_on_lv_return(&bst, Z8_AF_C2_AUTO, 0, 0, 2u, 0u) == 0);
+        assert(bst.reserved6[1] == 0u);
+    }
+
+    printf("  [PASS] FC2Z->B1 + 64B NEON + LV Menu Re-arm\n");
 }
 
 int main(void) {

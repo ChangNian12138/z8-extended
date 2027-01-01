@@ -8,6 +8,15 @@
 #include "z8_p0_ux_bridge.h"
 #include "fp_f2_ui.h"
 
+#ifdef Z8_NO_FACE_PRIORITY
+/* The decoder also needs the button map when the Photo f2 UI is absent. */
+#define FP_F2_TEXT
+#define FP_F2_RODATA
+#include "fp_f2_buttons.inc"
+#undef FP_F2_RODATA
+#undef FP_F2_TEXT
+#endif
+
 enum { PHOTO_SUBJECT = 0x0600069A };
 enum { LIMITER = 0x0400231E, LIMITER_THERE = 0x04002D3A, LENS_IS = 0x04002D18, LIMITS_LENS = 0x7B00, LIMIT_NEAR = 0x7B01, LIMIT_FAR = 0x7B02, HAS_NEAR = 0x7B05, HAS_FAR = 0x7B06, FTZ = 3, F_LENS = 0xFFFF };
 enum { VR_MODE = 0x0700067B, VR_STAYS = 300 };
@@ -186,7 +195,10 @@ static int shooting(void)
 
     return word(PLAYS_BACK) != 1 && word(TAKES_PHOTOS) == 1 && (!page || page[1] == LIVE_VIEW_PAGE)
         && view && half(view + VIEW_KIND) == VIEW_OF_PHOTOS && word(view + VIEW_STATE) == VIEW_SHOWN
-        && !z8_p0_direct_is_active() && !z8_p0_grid_is_active() && !z8_face_insp_is_active();
+#ifndef Z8_NO_FACE_PRIORITY
+        && !z8_p0_direct_is_active() && !z8_p0_grid_is_active() && !z8_face_insp_is_active()
+#endif
+        ;
 }
 
 static void asks_for_c120(void)

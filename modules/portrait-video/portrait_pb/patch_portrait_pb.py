@@ -388,37 +388,49 @@ def patch(image, expected_sha256, build, recalculate_build_id=True, version='v63
     )
 
     payload = build.get('live_payload_bytes')
-    need(type(payload) is int and payload > 0, 'missing live_payload_bytes in build manifest')
-    live_end = PRIMARY_START + payload
-    need(live_end <= CAVE_START, f'live payload {live_end:#x} overlaps cave {CAVE_START:#x}')
+    live_base = build.get('live_payload_start', PRIMARY_START)
+    need(type(payload) is int and payload >= 0, 'missing live_payload_bytes in build manifest')
+    if 'live_payload_start' not in build:
+        need(payload > 0, 'empty legacy live payload')
+    live_end = live_base + payload
+    cave_start = build.get('portrait_pb_start', CAVE_START)
+    cave_limit = build.get('portrait_pb_limit', CAVE_LIMIT)
+    gate = build.get('portrait_gate_start', HOOKS['tkhd_latch'] - 28)
+    need(BASE <= cave_start < cave_limit <= BASE + len(image) and cave_start % 4 == 0,
+         'invalid playback placement')
+    need(not payload or live_end <= cave_start or cave_limit <= live_base, 'overlap with Live Photo')
+    hooks = dict(HOOKS, tkhd_latch=gate + 28)
+    guards = GUARDS.copy()
+    tkhd = guards.pop(HOOKS['tkhd_latch'] - 28)
+    guards[gate] = tkhd[:28] + struct.pack('<I', enc_b(gate + 28, TARGETS['tkhd_resume']))
 
-    for address, expected in GUARDS.items():
+    for address, expected in guards.items():
         actual = image[address - BASE:address - BASE + len(expected)]
         need(actual == expected, f'guard differs at {address:#x}')
 
     need(
-        image[CAVE_START - BASE:CAVE_LIMIT - BASE] == bytes(CAVE_LIMIT - CAVE_START),
-        f'cave {CAVE_START:#x}..{CAVE_LIMIT:#x} is not zero',
+        image[cave_start - BASE:cave_limit - BASE] == bytes(cave_limit - cave_start),
+        f'cave {cave_start:#x}..{cave_limit:#x} is not zero',
     )
 
-    cave_bytes, end_va, entries = build_cave(CAVE_START)
-    need(end_va <= CAVE_LIMIT, f'cave overflow: {end_va:#x} > {CAVE_LIMIT:#x}')
+    cave_bytes, end_va, entries = build_cave(cave_start)
+    need(end_va <= cave_limit, f'cave overflow: {end_va:#x} > {cave_limit:#x}')
 
     out = bytearray(image)
-    out[CAVE_START - BASE:CAVE_START - BASE + len(cave_bytes)] = cave_bytes
+    out[cave_start - BASE:cave_start - BASE + len(cave_bytes)] = cave_bytes
 
     hook_words = {
-        'tkhd_latch': enc_b(HOOKS['tkhd_latch'], entries['tkhd_latch'], link=False),
-        'nctg_0018': enc_b(HOOKS['nctg_0018'], entries['nctg_0018'], link=False),
-        'dcf_mov': enc_b(HOOKS['dcf_mov'], entries['dcf_mov'], link=True),
-        'item_orient': enc_b(HOOKS['item_orient'], entries['item_orient'], link=False),
-        'backend_rot': enc_b(HOOKS['backend_rot'], entries['backend_rot'], link=False),
-        'backend_rot_2': enc_b(HOOKS['backend_rot_2'], entries['backend_rot_2'], link=False),
-        'thumb_orient': enc_b(HOOKS['thumb_orient'], entries['thumb_orient'], link=False),
-        'ui_orient': enc_b(HOOKS['ui_orient'], entries['ui_orient'], link=False),
+        'tkhd_latch': enc_b(hooks['tkhd_latch'], entries['tkhd_latch'], link=False),
+        'nctg_0018': enc_b(hooks['nctg_0018'], entries['nctg_0018'], link=False),
+        'dcf_mov': enc_b(hooks['dcf_mov'], entries['dcf_mov'], link=True),
+        'item_orient': enc_b(hooks['item_orient'], entries['item_orient'], link=False),
+        'backend_rot': enc_b(hooks['backend_rot'], entries['backend_rot'], link=False),
+        'backend_rot_2': enc_b(hooks['backend_rot_2'], entries['backend_rot_2'], link=False),
+        'thumb_orient': enc_b(hooks['thumb_orient'], entries['thumb_orient'], link=False),
+        'ui_orient': enc_b(hooks['ui_orient'], entries['ui_orient'], link=False),
     }
     for name, word in hook_words.items():
-        addr = HOOKS[name]
+        addr = hooks[name]
         out[addr - BASE:addr - BASE + 4] = struct.pack('<I', word)
 
     pre_build_id_sha = sha(bytes(out))
@@ -429,8 +441,8 @@ def patch(image, expected_sha256, build, recalculate_build_id=True, version='v63
         new_bid = struct.unpack('<I', hashlib.sha256(out).digest()[:4])[0] | 0x01000000
         struct.pack_into('<I', out, BUILD_ID_ADDR - BASE, new_bid)
 
-    allowed = [(CAVE_START - BASE, len(cave_bytes))]
-    for addr in HOOKS.values():
+    allowed = [(cave_start - BASE, len(cave_bytes))]
+    for addr in hooks.values():
         allowed.append((addr - BASE, 4))
     if recalculate_build_id:
         allowed.append((BUILD_ID_ADDR - BASE, 4))
@@ -452,21 +464,21 @@ def patch(image, expected_sha256, build, recalculate_build_id=True, version='v63
         'latch_addr': hex(LATCH_ADDR),
         'live_payload_end': hex(live_end),
         'cave': {
-            'start': hex(CAVE_START),
+            'start': hex(cave_start),
             'end_exclusive': hex(end_va),
-            'limit': hex(CAVE_LIMIT),
+            'limit': hex(cave_limit),
             'bytes': len(cave_bytes),
-            'free_before_menu_helper': CAVE_LIMIT - end_va,
+            'free_before_menu_helper': cave_limit - end_va,
         },
         'entries': {k: hex(v) for k, v in entries.items()},
         'hooks': {
             k: {
-                'address': hex(HOOKS[k]),
+                'address': hex(hooks[k]),
                 'entry': hex(entries[k]),
-                'before': image[HOOKS[k] - BASE:HOOKS[k] - BASE + 4].hex(),
-                'after': out[HOOKS[k] - BASE:HOOKS[k] - BASE + 4].hex(),
+                'before': image[hooks[k] - BASE:hooks[k] - BASE + 4].hex(),
+                'after': out[hooks[k] - BASE:hooks[k] - BASE + 4].hex(),
             }
-            for k in HOOKS
+            for k in hooks
         },
         'changed_byte_count': len(diff),
     }

@@ -8,14 +8,15 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
-FLAGS = ('--target=aarch64-none-elf', '-mcpu=cortex-a53', '-std=gnu17', '-O2', '-g', '-ffreestanding', '-fno-builtin', '-fno-pic',
+FLAGS = ('--target=aarch64-none-elf', '-mcpu=cortex-a53', '-std=gnu17', '-Oz', '-mgeneral-regs-only', '-mabi=aapcs-soft', '-fomit-frame-pointer', '-g', '-ffreestanding', '-fno-builtin', '-fno-pic',
          '-mstrict-align', '-mno-outline-atomics', '-ffp-contract=off', '-fno-math-errno', '-fno-stack-protector', '-Wall', '-Wextra', '-Werror',
          '-Wno-unused-function', '-nostdlib', '-static', '-fuse-ld=lld', '-Wl,-Ttext=0x10000000,-e,starts_here')
 
 
 def build(clang, elf):
     includes = [f'-I{ROOT/i}' for i in ('core/include', 'modules/bird-af', 'modules/ai-af/include', 'modules/face-priority/include')]
-    subprocess.check_call([clang, *FLAGS, *includes, str(ROOT/'tests/test_bird_af_host.c'), '-o', str(elf)])
+    subprocess.check_call([clang, *FLAGS, *includes, str(ROOT/'tests/test_bird_af_host.c'),
+                           str(ROOT/'modules/bird-af/bird_soft.c'), '-o', str(elf)])
 
 
 def run(elf):
@@ -43,7 +44,7 @@ def run(elf):
                   if data[strings + name:].startswith(b'failed\0'))
     stack = 0x20000000
     cpu.mem_map(stack, 0x100000)
-    cpu.reg_write(UC_ARM64_REG_CPACR_EL1, 3 << 20)
+    cpu.reg_write(UC_ARM64_REG_CPACR_EL1, 0)
     cpu.reg_write(UC_ARM64_REG_SP, stack + 0x100000)
     try:
         cpu.emu_start(entry, 0)

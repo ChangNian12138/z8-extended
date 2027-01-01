@@ -4,6 +4,12 @@
 #include "bird_link.h"
 #include "rules/bird_inside.h"
 
+extern int z8_pose18_zservo_lens_hook(
+    uintptr_t in, uintptr_t out, uintptr_t c, uintptr_t d,
+    uintptr_t e, uintptr_t f, uintptr_t g, uintptr_t h, uint64_t *out_ret);
+extern int z8_pose18_zservo_lens_place(int32_t v, int32_t *out_placed);
+extern int z8_pose18_zservo_lens_leads(void);
+
 enum { FACTORS = 0x19C, PER_MM = FACTORS + 8, ONE_TO_ONE = 256000, PER_MM_LEAST = 1000 };
 enum { NUMBER = 0x4E, FOCAL = 0x58, DISTANCE = 0x60, LOWEST = 0x70, HIGHEST = 0x78, SWITCH = 0x48, SWITCHED = 0xC0, LIMIT_FAR = 0xC4, LIMIT_NEAR = 0xC8 };
 enum { SET = 0x1188, SET_LIMITED = 0x2C, SET_WAIT = 0x48, SET_ERRATIC = 0x4C, SET_LIMITER = 0x128, SET_NEAR = 0x12C, SET_FAR = 0x130, SET_HAS_NEAR = 0x134, SET_HAS_FAR = 0x135 };
@@ -765,10 +771,13 @@ static void place(uintptr_t state, int32_t speed, int32_t goal, int32_t ms)
 int32_t z8_bird_lens_place(int32_t v)
 {
     const struct bird_memory *m = bird_mem();
+    int32_t p18_placed = 0;
 
-    if (!m || !m->lens.leads)
-        return (int32_t)STOCK(LENS_PLACE, (uint32_t)v);
-    return (v - m->lens.goal * 256 + m->lens.exact + 128) >> 8;
+    if (m && m->lens.leads)
+        return (v - m->lens.goal * 256 + m->lens.exact + 128) >> 8;
+    if (z8_pose18_zservo_lens_place(v, &p18_placed))
+        return p18_placed;
+    return (int32_t)STOCK(LENS_PLACE, (uint32_t)v);
 }
 
 static int leads_focus(const struct bird_memory *m) { return bird_runs(m) && bird_of_now(m, &m->target); }
@@ -777,7 +786,7 @@ int z8_bird_lens_leads(void)
 {
     const struct bird_memory *m = bird_mem();
 
-    return m && m->lens.leads;
+    return (m && m->lens.leads) || z8_pose18_zservo_lens_leads();
 }
 
 static void goes_out(struct bird_lens *l, int32_t drive)
@@ -896,6 +905,11 @@ uint64_t z8_bird_lens(uintptr_t in, uintptr_t out, OTHERS)
 
     if (bird_runs(m))
         q = step(m, in);
+    else {
+        uint64_t p18_r = 0;
+        if (z8_pose18_zservo_lens_hook(in, out, c, d, e, f, g, h, &p18_r))
+            return p18_r;
+    }
     if (q.what == LEAVES)
         return STOCK(CAMERA_LEADS_LENS, in, out, c, d, e, f, g, h);
     r = q.what == DRIVES ? leads(&m->lens, &q, state, in, out, c, d, e, f, g, h) : holds(&m->lens, state, in, out, c, d, e, f, g, h);

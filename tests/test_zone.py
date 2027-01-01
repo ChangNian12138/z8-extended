@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -33,12 +34,13 @@ class ManifestTests(unittest.TestCase):
     def test_good(self):
         self.assertEqual(self.problems(), [])
         self.assertEqual(self.problems(units=['demo.c', 'demo.S']), [])
+        self.assertEqual(self.problems(neon=['demo.c']), [])
         for value in (0, 65535):
             self.assertEqual(self.problems(absent={'demo_get': value}), [])
 
     def test_bad(self):
         for change in ({'schema': 'x'}, {'id': 'other'}, {'units': []}, {'units': ['missing.c']}, {'units': ['../outside.c']},
-                       {'units': ['demo.c', 'demo.c']}, {'exports': None}, {'exports': ['a b']}, {'address': '0x41360000'},
+                       {'units': ['demo.c', 'demo.c']}, {'neon': ['missing.c']}, {'neon': 'demo.c'}, {'exports': None}, {'exports': ['a b']}, {'address': '0x41360000'},
                        {'hooks': [{**HOOK, 'va': '0x40400002'}]}, {'hooks': [{**HOOK, 'va': 0x40400000}]},
                        {'hooks': [{**HOOK, 'stock': '1f20'}]}, {'hooks': [{**HOOK, 'kind': 'PTR64'}]},
                        {'hooks': [{k: v for k, v in HOOK.items() if k != 'stock'}]}, {'hooks': [{**HOOK, 'size': 4}]},
@@ -75,6 +77,23 @@ class SourceTests(unittest.TestCase):
 
     def test_stock_addresses_are_fine(self):
         self.assertEqual(self.audit('int x = *(int *)0x40F96584; #define P 0xA03D74254\n/* 0x41360000 */'), [])
+
+
+class LoadSegmentTests(unittest.TestCase):
+    def test_high_noload_state_and_wrapped_file_range(self):
+        data = bytearray(512)
+        data[:6] = b'\x7fELF\x02\x01'
+        struct.pack_into('<Q', data, 32, 64)
+        struct.pack_into('<HH', data, 54, 56, 2)
+        struct.pack_into('<II6Q', data, 64, 1, 5, 256, 4096, 4096, 128, 128, 64)
+        struct.pack_into('<II6Q', data, 120, 1, 6, 384, 1 << 35, 1 << 35, 0, 256, 64)
+        zone.check_load_segments(data)
+        for start, size, memory in [(256, 64, 64), (511, 2, 2), (384, 64, 32),
+                                    (384, (1 << 64) - 128, (1 << 64) - 128)]:
+            with self.subTest(start=start, size=size, memory=memory):
+                struct.pack_into('<II6Q', data, 120, 1, 5, start, 1024, 1024, size, memory, 64)
+                with self.assertRaisesRegex(ValueError, 'PT_LOAD'):
+                    zone.check_load_segments(data)
 
 
 class ObjectTests(unittest.TestCase):

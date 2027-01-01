@@ -10,7 +10,7 @@
  *        - Checks A:\FENESTRA and B:\FENESTRA presence (bounded 3s mount wait).
  *        - Under SAFE.FLAG or No-Card/No-FENESTRA: safe_bypass=1, enabled_mask=0,
  *          0 B C64/Live/FilmSim/LUT pool allocated, C64 limit stays stock 9, Portrait=0.
- *   2. 100% Backward-Compatible Dual-Slot CRC32 Persistence (A/B card aware):
+ *   2. Z8SET0/1.CFG snapshots with legacy readers (A/B card aware):
  *        - live-z8.0 / live-z8.1       ('FLP1', 64 B)
  *        - FLMSIM0.CFG / FLMSIM1.CFG   ('ZFS1', 64 B)
  *        - FXLUT0.CFG / FXLUT1.CFG     ('ZLT1', 32 B)
@@ -19,7 +19,7 @@
  *        - PORT0.CFG / PORT1.CFG ('ZPT1', 32 B; 8.3 FAT32-safe, legacy PORTRAIT0/1.CFG read fallback)
  *   3. Pure-EL1 C64 Picture Control Store (SC*.REC via slotcard.c):
  *        - Loads extended C10..C64 slots into 0xA1166B080, sets SLOTS_LIMIT_WORD
- *          (0xA116D3400 = 32 or 64), invalidates cache (0x40B53400), publishes
+ *          (0xA116D3400 = 32 or 64), invalidates the slot cache, publishes
  *          SLOTS_PROXY_WORDS, restores saved selector, and auto-commits dirty slots.
  *   4. Zero writable statics (.data/.bss == 0 in ROM). All state on kernel heap.
  */
@@ -41,6 +41,9 @@
 #include "z8_allinone_probe.h"
 #include "af_follow.h"
 #include "z8_bird_af.h"
+#ifdef Z8_WITH_POSE18
+#include "z8_pose18_abi.h"
+#endif
 #include "z8_features.h"
 _Static_assert(Z8_POL_V2_FEAT_ALL == 255u && Z8_B1_FEAT_ALL == 31u, "update AF packing");
 #if defined(__aarch64__)
@@ -237,10 +240,13 @@ static void fs_cfg_finalize(Z8FilmSimConfig *c, uint32_t seq) {
     if (c->zf_blur_mode > Z8_ZF_BLUR_SHARP) c->zf_blur_mode = Z8_ZF_BLUR_DEFAULT;
     if (c->hdf_level > Z8_HDF_STRONG) c->hdf_level = Z8_HDF_OFF;
     if (c->hdf_style > Z8_HDF_STYLE_MAX) c->hdf_style = Z8_HDF_STYLE_STANDARD;
-    if (c->raw_apply > Z8_RAW_APPLY_MAX) c->raw_apply = Z8_RAW_APPLY_OFF;
+    /* These options no longer have menu controls. Validate the original on-card
+     * CRC and select the newest slot first. Use the defaults for both SET and
+     * the next normal save, without rewriting either slot on card insertion. */
+    c->raw_apply       = Z8_RAW_APPLY_OFF;
+    c->apply_mode      = Z8_FS_APPLY_GLOBAL;
+    c->xm6_mode        = Z8_XM6_MODE_AUTO;
     c->live_link       = c->live_link ? 1u : 0u;
-    c->apply_mode      = c->apply_mode ? 1u : 0u;
-    c->xm6_mode        = c->xm6_mode ? 1u : 0u;
     c->wysiwyg_preview = c->wysiwyg_preview ? 1u : 0u;
     c->fuji_chrome = 0u;
     c->fuji_fx_blue = 0u;
@@ -276,10 +282,7 @@ static void fs_cfg_default(Z8FilmSimConfig *c) {
     c->zf_blur_mode    = Z8_ZF_BLUR_DEFAULT;
     c->hdf_level       = Z8_HDF_OFF;
     c->hdf_style       = Z8_HDF_STYLE_STANDARD;
-    c->raw_apply       = Z8_RAW_APPLY_OFF;
     c->live_link       = Z8_LIVE_LINK_OFF;
-    c->apply_mode      = Z8_FS_APPLY_GLOBAL;
-    c->xm6_mode        = Z8_XM6_MODE_AUTO;
     c->wysiwyg_preview = Z8_WYSIWYG_OFF;
     fs_cfg_finalize(c, 0u);
 }
@@ -321,7 +324,7 @@ static void fs_cfg_resolve_snapshot(Z8FilmSimConfig *out,
     /* When filmsim_runtime_context is still NULL (0-byte cold-boot dormant invariant),
      * Z8_FS_OP_GET returns exact z8_filmsim_cfg_default (seq==0) and Z8_FS_OP_STATUS
      * reports Z8_FS_FLAG_DORMANT. Preserve the authoritative cached dormant config
-     * (raw_apply, zf_size, zf_blur_mode, hdf_style, live_link, wysiwyg_preview, or
+     * (zf_size, zf_blur_mode, hdf_style, live_link, wysiwyg_preview, or
      * saved inactive grain intensity) from ExtCfgCtx so menu edits and FLMSIM0/1.CFG
      * loads are never clobbered before FilmSim wakes up. */
     if (cached_ok &&
@@ -336,11 +339,13 @@ static void fs_cfg_resolve_snapshot(Z8FilmSimConfig *out,
     }
 }
 
+#if defined(V71R7_HOST_TEST) || !defined(Z8_NO_AI_AF) || defined(Z8_WITH_BIRD_AF)
 static void ext_af_cfg_reset_defaults(ExtAfOptCfg *c) {
     c->c2_hd_mode = Z8_AF_C2_AUTO;
     c->bird_af    = 0u;
     memset(&c->bird, 0, sizeof(c->bird));
 }
+#endif
 
 #ifdef V71R7_HOST_TEST
 void ext_af_cfg_reset_defaults_host(ExtAfOptCfg *c)             { ext_af_cfg_reset_defaults(c); }
@@ -362,11 +367,20 @@ void ext_fs_cfg_resolve_snapshot_host(Z8FilmSimConfig *out,
 #ifndef V71R7_HOST_TEST
 
 #define FN(a, t) ((t)(uintptr_t)UINT64_C(a))
+#ifdef Z8_INTERNAL_FWEXT
+#include "../../include/fwext_store.h"
+#define ROM_CARD_OPEN fx_open
+#define ROM_CARD_CLOSE fx_close
+#define ROM_CARD_READ fx_read
+#define ROM_CARD_WRITE fx_write
+#define ROM_CARD_REMOVE fx_remove
+#else
 #define ROM_CARD_OPEN   FN(0x402dd4f8, int32_t  (*)(const char *, uint32_t, uint32_t))
 #define ROM_CARD_CLOSE  FN(0x402dd558, uint32_t (*)(int32_t))
 #define ROM_CARD_READ   FN(0x402dd6c8, uint32_t (*)(int32_t, void *, uint32_t, uint32_t *))
 #define ROM_CARD_WRITE  FN(0x402dd78c, uint32_t (*)(int32_t, const void *, uint32_t, uint32_t *, void *))
 #define ROM_CARD_REMOVE FN(0x402dda4c, uint32_t (*)(const char *))
+#endif
 #define ROM_CARD_MKDIR  FN(0x402ddbdc, uint32_t (*)(const char *))
 #define ROM_DIR_OPEN    FN(0x402ddc6c, uint32_t (*)(const char *, int32_t *))
 #define ROM_DIR_NEXT    FN(0x402ddd1c, uint32_t (*)(int32_t, void *))
@@ -385,21 +399,36 @@ void ext_fs_cfg_resolve_snapshot_host(Z8FilmSimConfig *out,
 #define SLOTS_REPUBLISH_FN FN(0x410d951c, void (*)(void))
 #define SLOTS_NATIVE_GET   FN(0x410df224, uint32_t (*)(uint32_t))
 #define SLOTS_NATIVE_SET   FN(0x41015d6c, uint32_t (*)(uint32_t, uint32_t, void *))
-#define SLOTS_INVAL_FN     ((void (*)(void))(uintptr_t)Z8_NF_SLOTS_INVALIDATE)
+extern void z8_slots_cache_invalidate(void);
 #define SLOTS_INHERIT_KEY  0x0300122cu
 #define NATIVE_ENOENT      0x80000010u
 #define NATIVE_DIR_EOF     0x80000030u
 
 #define EXT_CFG_CTX_MAGIC  UINT32_C(0x3143464E) /* 'NFC1' */
 
+static void make_fen_path(char out[64], char drv, const char *name);
+static int legacy_read(const char *, void *, uint32_t, uint32_t *);
+static inline int nf_quiesced(void);
+static uint32_t cfg_epoch(void) {
+    return __atomic_load_n(&z8_nf_ctrl()->card_change_seen, __ATOMIC_ACQUIRE);
+}
+static int cfg_writable(void) {
+    return !nf_quiesced() && !z8_nf_is_safe_bypass() &&
+        !(__atomic_load_n(&z8_nf_ctrl()->save_dirty_mask, __ATOMIC_ACQUIRE) & Z8_NF_ACT_REPROBE);
+}
+static inline void nf_dcache_clean(const void *, uint32_t);
+#include "settings.inc"
+
 typedef struct {
     uint32_t magic;
     uint32_t probed;
     uint64_t probe_start_us;
     uint64_t last_probe_us;
+#ifndef Z8_NO_C64_SLOTS
     uint64_t last_c64_poll_us;
     uint64_t c64_dirty_since_us;
     uint32_t c64_dirty_pending;
+#endif
     uint32_t card_change_ack;
 
     /* Live Photo cached config + dual-slot state */
@@ -426,16 +455,18 @@ typedef struct {
     uint32_t sc_drv_seq;
     uint8_t  sc_drv_slot;
 
+#ifndef Z8_NO_C64_SLOTS
     /* SlotCard selection + dual-slot state */
     SlotCardSelCfg sc_sel_cfg;
     uint32_t sc_sel_seq;
     uint8_t  sc_sel_slot;
-
+#endif
+#ifndef Z8_NO_PORTRAIT_VIDEO
     /* Portrait Video cached config + dual-slot state */
     ExtPortraitCfg pt_cfg;
     uint32_t pt_seq;
     uint8_t  pt_slot;
-
+#endif
     /* Slow & Quick Motion (S&Q) cached config + dual-slot state */
     ExtSqCfg sq_cfg;
     uint32_t sq_seq;
@@ -454,6 +485,7 @@ typedef struct {
     uint32_t af_seq;
     uint8_t  af_slot;
 
+#ifndef Z8_NO_C64_SLOTS
     /* C64 store (heap-allocated lazily ONLY when active & FENESTRA/ present!) */
     Sc      *sc;
     uint32_t sc_loaded;
@@ -463,10 +495,12 @@ typedef struct {
     uint32_t sc_pending_sel[2];
     uint64_t sc_poll_after, sc_save_after;
     uint32_t sc_flush_ack;
-
+#endif
     /* 64B-aligned DMA scratch buffers */
     uint8_t  dma_buf[128] __attribute__((aligned(64)));
+#ifndef Z8_NO_C64_SLOTS
     uint8_t  dir_buf[0x280] __attribute__((aligned(64)));
+#endif
     void    *self_raw;
 
     /* Voice-guided enrollment engine (0 B static ROM; VOICE.BIN loaded lazily on CPU2) */
@@ -477,7 +511,9 @@ typedef struct {
     uint32_t   voice_last_req_seq;
     uint8_t    voice_inited;
     uint8_t    voice_was_active;
-    uint8_t    voice_pad[2];
+    uint8_t    body_allowed; /* latched only after the physical SAFE.FLAG check */
+    uint8_t    voice_pad[1];
+    CfgStore settings;
 } ExtCfgCtx;
 
 static inline uint64_t nf_now_us(void) {
@@ -499,6 +535,48 @@ static inline int nf_quiesced(void) {
     return __atomic_load_n((const volatile uint32_t *)(uintptr_t)Z8_NF_STANDBY_QUIESCE_VA,
                            __ATOMIC_ACQUIRE) != 0u;
 }
+
+#ifdef Z8_INTERNAL_FWEXT
+#define FX_LOAD(x) __atomic_load_n(&(x), __ATOMIC_ACQUIRE)
+int32_t fx_raw_open(const char *p, uint32_t mode, uint32_t attr) {
+    return FN(0x401fe300, int32_t (*)(const char *, uint32_t, uint32_t))(p, mode, attr);
+}
+uint32_t fx_raw_dir(const char *p, int32_t *fd) {
+    return FN(0x401fe318, uint32_t (*)(const char *, int32_t *))(p, fd);
+}
+uint32_t fx_epoch(void) { return FX_LOAD(z8_nf_ctrl()->card_change_seen); }
+char fx_drive(void) { return FX_LOAD(z8_nf_ctrl()->active_drive) == 2 ? 'B' : 'A'; }
+int fx_permitted(void) {
+    const volatile Z8NfControlState *c = z8_nf_ctrl();
+    return FX_LOAD(c->magic) == Z8_NF_CTRL_MAGIC && FX_LOAD(c->boot_phase) == Z8_NF_BOOT_ACTIVE &&
+           !FX_LOAD(c->safe_bypass) && !FX_LOAD(c->bypass_reason) &&
+           !(FX_LOAD(c->save_dirty_mask) & Z8_NF_ACT_REPROBE) && !nf_quiesced();
+}
+
+/* Direct physical probes. An I/O error must never be confused with ENOENT. */
+static int fx_veto(char slot) {
+    static const char *const paths[] = {
+        "A:\\SAFE.FLAG", "A:\\FWEXT\\SAFE.FLAG"
+    };
+    for (unsigned i = 0; i < 2; ++i) {
+        char path[32];
+        unsigned k = 0;
+        do { path[k] = paths[i][k]; } while (path[k++]);
+        path[0] = slot;
+        int32_t fd = fx_raw_open(path, 0, 0x20);
+        if (fd >= 0 && fd != 0x7fff0000) (void)ROM_CARD_CLOSE(fd);
+        if ((uint32_t)fd != 0x80000010u) return 1;
+        if (i) {
+            /* The router checks the legacy directory on this same slot. */
+            fd = ROM_CARD_OPEN(path, 0, 0x20);
+            if (fd >= 0 && fd != 0x7fff0000) (void)ROM_CARD_CLOSE(fd);
+            if ((uint32_t)fd != 0x80000010u) return 1;
+        }
+    }
+    return 0;
+}
+#undef FX_LOAD
+#endif
 
 static ExtCfgCtx *cfg_ctx_get(int create) {
     volatile Z8NfControlState *c = z8_nf_ctrl();
@@ -530,12 +608,20 @@ static ExtCfgCtx *cfg_ctx_get(int create) {
     ctx->lut_cfg.live_on = 1u;
     ext_lut_cfg_finalize(&ctx->lut_cfg, 0u);
     sc_cfg_finalize(&ctx->sc_drv_cfg, 0u, SC_DRIVE_AUTO);
+#ifndef Z8_NO_C64_SLOTS
     sc_sel_finalize(&ctx->sc_sel_cfg, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
+#endif
+#ifndef Z8_NO_PORTRAIT_VIDEO
     ctx->pt_cfg.portrait_on = 1u;
     ext_pt_cfg_finalize(&ctx->pt_cfg, 0u);
+#endif
     ext_sq_cfg_default(&ctx->sq_cfg);
+#ifndef Z8_NO_FACE_PRIORITY
     ext_fp_cfg_default(&ctx->fp_cfg);
+#endif
+#if !defined(Z8_NO_AI_AF) || defined(Z8_WITH_BIRD_AF)
     ext_af_cfg_default(&ctx->af_cfg);
+#endif
     __atomic_store_n(&ctx->magic, EXT_CFG_CTX_MAGIC, __ATOMIC_RELEASE);
     __atomic_store_n(&c->ext_cfg_ctx, (uintptr_t)ctx, __ATOMIC_RELEASE);
     return ctx;
@@ -572,7 +658,7 @@ static int dir_exists_raw(const char *path) {
     return 0;
 }
 
-static int read_small_file(const char *path, void *dst, uint32_t cap, uint32_t *got_out) {
+static int legacy_read(const char *path, void *dst, uint32_t cap, uint32_t *got_out) {
     if (got_out) *got_out = 0u;
     int32_t fd = ROM_CARD_OPEN(path, 0u, 0x20u);
     if (fd < 0 || (uint32_t)fd == 0x7fff0000u) return 0;
@@ -589,7 +675,7 @@ static int read_small_file(const char *path, void *dst, uint32_t cap, uint32_t *
     return (crc == 0u);
 }
 
-static int write_small_file(ExtCfgCtx *ctx, const char *path, const void *src, uint32_t bytes) {
+static int legacy_write(ExtCfgCtx *ctx, const char *path, const void *src, uint32_t bytes) {
     if (bytes > sizeof(ctx->dma_buf)) return 0;
     memcpy(ctx->dma_buf, src, bytes);
     nf_dcache_clean(ctx->dma_buf, bytes);
@@ -601,6 +687,50 @@ static int write_small_file(ExtCfgCtx *ctx, const char *path, const void *src, u
     return (wr == 0u && done == bytes && cl == 0u);
 }
 
+static int read_small_file(const char *path, void *dst, uint32_t cap, uint32_t *got) {
+    if (!cfg_key(path + 9)) return legacy_read(path, dst, cap, got);
+    ExtCfgCtx *ctx = cfg_ctx_get(0);
+    return ctx && cfg_store_get(&ctx->settings, path, dst, cap, got);
+}
+
+static int write_small_file(ExtCfgCtx *ctx, const char *path, const void *src, uint32_t bytes) {
+    if (!cfg_key(path + 9)) return legacy_write(ctx, path, src, bytes);
+    return cfg_store_save(&ctx->settings, path, src, bytes);
+}
+
+/* Route B can run before normal settings initialization. Do not touch the
+ * worker cache from this early consumer. Fail closed on invalid records. */
+int ext_cfg_early_af(char drive) {
+#ifndef Z8_NO_AI_AF
+    void *raw = ROM_HEAP_ALLOC(sizeof(CfgStore) + 63u, 0);
+    if (!raw) return 0;
+    CfgStore *store = (CfgStore *)(((uintptr_t)raw + 63u) & ~(uintptr_t)63u);
+    uint32_t seq = 0;
+    int enabled = 0, found = 0;
+    if (cfg_mount(store, drive)) {
+        for (unsigned i = 0; i < 2; i++) {
+            char path[64];
+            _Alignas(64) ExtAfOptCfg af;
+            uint32_t got;
+            make_fen_path(path, drive, i ? "AFOPT1.CFG" : "AFOPT0.CFG");
+            if (cfg_store_get(store, path, &af, sizeof af, &got) && ext_af_cfg_read(&af, got) &&
+                (!found || af.seq > seq)) {
+                found = 1;
+                enabled = af.master_on == 1;
+                seq = af.seq;
+            }
+        }
+    }
+    enabled = enabled && store->epoch == cfg_epoch();
+    ROM_HEAP_FREE(raw);
+    return enabled;
+#else
+    (void)drive;
+    return 0;
+#endif
+}
+
+#ifndef Z8_NO_FACE_PRIORITY
 /* Chunked 4 KiB 64B-aligned DMA file writer (used for 17,024 B FACEGAL2.BIN). */
 #if defined(__aarch64__) && !defined(V71R7_HOST_TEST)
 __attribute__((section(".face_vault.pair"),noinline))
@@ -741,6 +871,7 @@ static int pair_recover(char drv) {
     return pair_transaction(drv, NULL, 0u);
 }
 
+#endif
 static char active_drv_char(void) {
     uint32_t d = __atomic_load_n(&z8_nf_ctrl()->active_drive, __ATOMIC_ACQUIRE);
     return (d == 2u) ? 'B' : 'A';
@@ -765,6 +896,7 @@ int z8_file_write(const char *name, const void *from, uint32_t bytes) {
 /* ============================================================================
  * 2b. Voice-Guided Enrollment Engine Integration (.enroll_ux.wire bank!)
  * ============================================================================ */
+#ifndef Z8_NO_FACE_PRIORITY
 ENROLL_WIRE_SECTION static void ext_cfg_lp_suspend_cb(void *user, int suspend) {
     ExtCfgCtx *ctx = (ExtCfgCtx *)user;
     if (!ctx || ctx->lp_req == 0u) return;
@@ -1006,21 +1138,27 @@ ENROLL_WIRE_SECTION static void ext_cfg_export_bmp(char drv) {
 
 #endif
 
+#endif
 /* ============================================================================
  * 3. Direct EL1 Portrait & C64 Hardware Access Helpers
  * ============================================================================ */
+#ifndef Z8_NO_PORTRAIT_VIDEO
 static void hw_set_portrait(uint32_t on) {
     uint32_t v = on ? 1u : 0u;
     __atomic_store_n((volatile uint32_t *)(uintptr_t)Z8_NF_PORTRAIT_GATE_VA, v, __ATOMIC_RELEASE);
     __asm__ volatile("dmb ish" ::: "memory");
     __atomic_store_n(&z8_nf_ctrl()->portrait_on, v, __ATOMIC_RELEASE);
 }
+#else
+static void hw_set_portrait(uint32_t on) { (void)on; }
+#endif
 
+#ifndef Z8_NO_C64_SLOTS
 static void hw_set_c64_limit(uint32_t limit) {
     if (limit != 9u && limit != 32u && limit != 64u) limit = 64u;
     __atomic_store_n((volatile uint32_t *)(uintptr_t)Z8_NF_SLOTS_LIMIT_VA, limit, __ATOMIC_RELEASE);
     __asm__ volatile("dmb ish" ::: "memory");
-    SLOTS_INVAL_FN();
+    z8_slots_cache_invalidate();
     __atomic_store_n(&z8_nf_ctrl()->c64_limit, limit, __ATOMIC_RELEASE);
 }
 
@@ -1036,7 +1174,7 @@ static void hw_set_c64_hide_c20(uint32_t on, int republish) {
     }
     if (republish) {
         SLOTS_REPUBLISH_FN();
-        SLOTS_INVAL_FN();
+        z8_slots_cache_invalidate();
     }
 }
 
@@ -1120,17 +1258,30 @@ static uint32_t scan_highest_sc_gen(ExtCfgCtx *ctx, char drv) {
     char dirp[64];
     make_fen_path(dirp, drv, NULL);
     int32_t dfd = -1;
+#ifdef Z8_INTERNAL_FWEXT
+    if (fx_dir_open(dirp, &dfd) != 0u || dfd < 0) return UINT32_MAX;
+#else
     if (ROM_DIR_OPEN(dirp, &dfd) != 0u || dfd < 0) return 0u;
+#endif
     uint32_t best = 0u;
     for (uint32_t guard = 0u; guard < 2048u; ++guard) {
         if (nf_quiesced()) break;
         memset(ctx->dir_buf, 0, sizeof(ctx->dir_buf));
+#ifdef Z8_INTERNAL_FWEXT
+        uint32_t rc = fx_dir_next(dfd, ctx->dir_buf);
+        if (fx_internal() && rc && rc != 0x80000030u) best = UINT32_MAX;
+#else
         uint32_t rc = ROM_DIR_NEXT(dfd, ctx->dir_buf);
+#endif
         if (rc != 0u) break;
         uint32_t g = 0u;
         if (parse_sc_rec_gen(ctx->dir_buf, &g) && g > best) best = g;
     }
+#ifdef Z8_INTERNAL_FWEXT
+    if (fx_dir_close(dfd) || nf_quiesced()) return UINT32_MAX;
+#else
     (void)ROM_DIR_CLOSE(dfd);
+#endif
     return best;
 }
 
@@ -1157,7 +1308,7 @@ static void run_sc_machine(ExtCfgCtx *ctx, char drv) {
         switch (io.op) {
         case SC_IO_SCAN:
             rep.value = scan_highest_sc_gen(ctx, drv);
-            rep.result = SC_R_OK;
+            rep.result = rep.value == UINT32_MAX ? SC_R_FAILED : SC_R_OK;
             break;
         case SC_IO_OPEN_READ:
             sc_name(io.gen, fname);
@@ -1222,17 +1373,18 @@ static void run_sc_machine(ExtCfgCtx *ctx, char drv) {
     if (fd >= 0) (void)ROM_CARD_CLOSE(fd);
 }
 
-static int save_sc_sel_cfg(ExtCfgCtx *ctx, char drv) {
+static int save_sc_sel_cfg(ExtCfgCtx *ctx, char drv, uint32_t photo, uint32_t movie) {
     char p[64];
     uint32_t next_slot = ctx->sc_sel_slot ^ 1u;
-    ctx->sc_sel_seq++;
     uint32_t base_gen = ctx->sc ? ctx->sc->head : 0u;
     uint64_t store_id = ctx->sc ? ctx->sc->store_id : 0u;
-    sc_sel_finalize(&ctx->sc_sel_cfg, ctx->sc_sel_seq, base_gen, store_id,
-                    ctx->sc_sel_cfg.still_sel, ctx->sc_sel_cfg.video_sel,
-                    ctx->sc_sel_cfg.still_proxy, ctx->sc_sel_cfg.video_proxy);
+    SlotCardSelCfg next;
+    sc_sel_finalize(&next, ctx->sc_sel_seq + 1u, base_gen, store_id,
+                    photo, movie, ctx->sc_legal[0], ctx->sc_legal[1]);
     make_fen_path(p, drv, next_slot ? "SCSEL1.CFG" : "SCSEL0.CFG");
-    if (write_small_file(ctx, p, &ctx->sc_sel_cfg, sizeof(ctx->sc_sel_cfg))) {
+    if (write_small_file(ctx, p, &next, sizeof(next))) {
+        ctx->sc_sel_cfg = next;
+        ctx->sc_sel_seq++;
         ctx->sc_sel_slot = (uint8_t)next_slot;
         __atomic_fetch_add(&z8_nf_ctrl()->cfg_saves_ok, 1u, __ATOMIC_RELAXED);
         return 1;
@@ -1247,11 +1399,25 @@ static int c64_restore_ok(uint32_t current, uint32_t proxy, uint32_t want, uint3
 }
 
 static void c64_save_choice(ExtCfgCtx *ctx, char drv, uint32_t photo, uint32_t movie) {
-    ctx->sc_sel_cfg.still_sel = photo;
-    ctx->sc_sel_cfg.video_sel = movie;
-    ctx->sc_sel_cfg.still_proxy = ctx->sc_legal[0];
-    ctx->sc_sel_cfg.video_proxy = ctx->sc_legal[1];
-    if (save_sc_sel_cfg(ctx, drv)) {
+#ifdef Z8_INTERNAL_FWEXT
+    if (fx_internal()) {
+        /* Stock choices already persist in the camera. An extended choice
+         * must still be retired when the user returns to a stock slot. */
+        int same_head = ctx->sc_sel_cfg.store_id == ctx->sc->store_id &&
+                        ctx->sc_sel_cfg.base_gen == ctx->sc->head && ctx->sc_sel_seq;
+        uint32_t old_p = same_head ? ctx->sc_sel_cfg.still_sel : ctx->sc->selection[0];
+        uint32_t old_v = same_head ? ctx->sc_sel_cfg.video_sel : ctx->sc->selection[1];
+        if ((photo < 0x1000u && movie < 0x1000u && old_p < 0x1000u && old_v < 0x1000u) ||
+            (same_head && photo == old_p && movie == old_v &&
+             ctx->sc_sel_cfg.still_proxy == ctx->sc_legal[0] &&
+             ctx->sc_sel_cfg.video_proxy == ctx->sc_legal[1])) {
+            ctx->sc_last_sel[0] = photo;
+            ctx->sc_last_sel[1] = movie;
+            return;
+        }
+    }
+#endif
+    if (save_sc_sel_cfg(ctx, drv, photo, movie)) {
         ctx->sc_last_sel[0] = photo;
         ctx->sc_last_sel[1] = movie;
     }
@@ -1329,9 +1495,19 @@ static void c64_boot_load(ExtCfgCtx *ctx, char drv) {
 
     /* Run slotcard.c SC*.REC store loader */
     sc_init(ctx->sc, nf_now_us() ^ UINT64_C(0x5a38c640), 1u);
+    ctx->c64_dirty_pending = 0u;
     sc_begin_load(ctx->sc);
     run_sc_machine(ctx, drv);
 
+#ifdef Z8_INTERNAL_FWEXT
+    if (fx_internal() && (ctx->sc->bad_slots ||
+        (ctx->sc->status != SC_OK && ctx->sc->status != SC_EMPTY_STORE))) {
+        ctx->sc_loaded = 0u;
+        hw_set_c64_limit(9u);
+        __atomic_store_n(&c->c64_status, Z8_NF_C64_ERR, __ATOMIC_RELEASE);
+        return;
+    }
+#endif
     uint32_t desired_limit = 64u;
     if (ctx->sc->limit == 9u || ctx->sc->limit == 32u || ctx->sc->limit == 64u) {
         desired_limit = ctx->sc->limit;
@@ -1351,7 +1527,7 @@ static void c64_boot_load(ExtCfgCtx *ctx, char drv) {
             ctx->sc_base_crc[i] = sc_crc32(0u, hw_slot_rec(i), SC_RECORD);
         }
     }
-    SLOTS_INVAL_FN();
+    z8_slots_cache_invalidate();
 
     /* Establish stock-legal shutdown proxies & restore saved extended selector */
     const volatile uint32_t *sel = (const volatile uint32_t *)(uintptr_t)SLOTS_SELECTORS_VA;
@@ -1432,6 +1608,14 @@ static void c64_commit_dirty(ExtCfgCtx *ctx, char drv, int force_limit_commit) {
             __atomic_fetch_add(&c->c64_commits, 1u, __ATOMIC_RELAXED);
             __atomic_store_n(&c->c64_head_gen, ctx->sc->head, __ATOMIC_RELEASE);
             __atomic_store_n(&c->c64_status, Z8_NF_C64_READY, __ATOMIC_RELEASE);
+#ifdef Z8_INTERNAL_FWEXT
+        } else if (fx_internal()) {
+            /* Never advance the selector journal after a failed slot commit. */
+            __atomic_store_n(&c->c64_status, Z8_NF_C64_ERR, __ATOMIC_RELEASE);
+            __atomic_fetch_add(&c->cfg_saves_err, 1u, __ATOMIC_RELAXED);
+            ctx->c64_dirty_pending = 0u;
+            return;
+#endif
         }
     }
 
@@ -1441,16 +1625,21 @@ static void c64_commit_dirty(ExtCfgCtx *ctx, char drv, int force_limit_commit) {
     __atomic_store_n(&c->c64_used_slots, used, __ATOMIC_RELEASE);
     ctx->c64_dirty_pending = 0u;
 }
-
+#else
+static void hw_set_c64_limit(uint32_t limit) { (void)limit; }
+static void hw_set_c64_hide_c20(uint32_t on, int republish) { (void)on; (void)republish; }
+#endif
 /* ============================================================================
  * 5. Dual-Slot Config Load & Save Helpers
  * ============================================================================ */
+#if !defined(Z8_NO_AI_AF) || defined(Z8_WITH_POSE18)
 static uint32_t af_mode(void) {
-    uint32_t video = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_VIDEO_SW_VA;
-    uintptr_t address = video ? Z8_DRAM_VIDEO_SUBJ_DETECT_VA : Z8_DRAM_PHOTO_SUBJ_DETECT_VA;
-    return *(const volatile uint32_t *)address & 15u;
+    return z8_subject_in_effect();
 }
 
+#endif
+
+#if !defined(Z8_NO_AI_AF) || defined(Z8_WITH_BIRD_AF)
 static int af_bird_on(const ExtCfgCtx *ctx) {
     return !ctx || ctx->af_cfg.bird_af != EXT_AFOPT_BIRD_OFF;
 }
@@ -1460,8 +1649,9 @@ static int af_birds(const ExtCfgCtx *ctx) {
     return af_bird_on(ctx) && z8_bird_af_on();
 }
 
-/* Worker only. Preserve the card profile and both crop settings before a
- * linked scene can replace them. A mode transition never reloads the card. */
+#endif
+
+#if !defined(Z8_NO_AI_AF) || defined(Z8_WITH_POSE18)
 static void ext_cfg_publish_c2_word(uint32_t c2_mode) {
     volatile Z8NfControlState *c = z8_nf_ctrl();
     uint32_t old = __atomic_load_n(&c->reserved[Z8_NF_RES_C2_MENU_WORD], __ATOMIC_ACQUIRE);
@@ -1471,6 +1661,24 @@ static void ext_cfg_publish_c2_word(uint32_t c2_mode) {
     __atomic_store_n(&c->reserved[Z8_NF_RES_C2_MENU_WORD], nw, __ATOMIC_RELEASE);
 }
 
+#endif
+
+#ifdef Z8_WITH_POSE18
+/* Pose only borrows Core 2 in People mode. Never rewrite the saved HD mode. */
+static void pose_update_c2(const ExtCfgCtx *ctx) {
+    uint32_t mode = Z8_AF_C2_OFF;
+#ifndef Z8_NO_AI_AF
+    mode = ctx->af_cfg.c2_hd_mode;
+#else
+    (void)ctx;
+#endif
+    if (af_mode() == 2u && z8_pose18_serial()) mode = Z8_AF_C2_PEOPLE;
+    uint32_t word = __atomic_load_n(&z8_nf_ctrl()->reserved[Z8_NF_RES_C2_MENU_WORD], __ATOMIC_ACQUIRE);
+    if (z8_nf_c2_word_mode(word) != mode) ext_cfg_publish_c2_word(mode);
+}
+#endif
+
+#ifndef Z8_NO_AI_AF
 static void af_load_card(ExtCfgCtx *ctx, char drv) {
     z8_ai_ui_state()->af_cfg_override_active = 0;
     z8_allinone_cfg_load(drv, read_small_file);
@@ -1492,7 +1700,7 @@ static void af_update(ExtCfgCtx *ctx) {
                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
         req = (uint32_t)req;
     }
-    uint32_t v = af_resolve(req, z8_subject_in_effect()) | (af_birds(ctx) ? AF_REST : 0u);
+    uint32_t v = af_resolve(req, mode) | (af_birds(ctx) ? AF_REST : 0u);
     if (v == ctx->af_applied) return;
     if (af_scene(v) == Z8_AF_PRESET_CUSTOM && z8_ai_ui_state()->af_cfg_override_active) {
         volatile Z8AfB1State *b = (volatile Z8AfB1State *)(uintptr_t)Z8_AF_B1_STATE_VA;
@@ -1504,11 +1712,18 @@ static void af_update(ExtCfgCtx *ctx) {
     ctx->af_applied = v;
 }
 
-static void load_all_configs(ExtCfgCtx *ctx, char drv) {
+#endif
+static void load_all_configs(ExtCfgCtx *ctx, char drv, int card_store) {
+    (void)card_store;
+    if (!cfg_mount(&ctx->settings, drv))
+        __atomic_fetch_add(&z8_nf_ctrl()->cfg_saves_err, 1u, __ATOMIC_RELAXED);
     volatile Z8NfControlState *c = z8_nf_ctrl();
     uint32_t loaded_bits = 0u;
+#ifdef Z8_AF_RUNTIME
     z8_ai_ui_ensure_init();
 
+#endif
+#ifndef Z8_NO_LIVE_PHOTO
     /* 1. Live Photo: live-z8.0 / live-z8.1 */
     {
         uint64_t best_gen = 0u;
@@ -1550,7 +1765,9 @@ static void load_all_configs(ExtCfgCtx *ctx, char drv) {
         uint32_t rsz = 0u;
         (void)live_ipc_service_call(LP_OP_SET_CFG, &set, sizeof(set), NULL, &rsz);
     }
+#endif
 
+#ifndef Z8_NO_FILMSIM_HDF
     /* 2. FilmSim: FLMSIM0.CFG / FLMSIM1.CFG */
     {
         Z8FilmSimConfig best;
@@ -1576,7 +1793,9 @@ static void load_all_configs(ExtCfgCtx *ctx, char drv) {
         uint32_t rsz = 0u;
         (void)filmsim_runtime_service_call(Z8_FS_OP_SET, &ctx->fs_cfg, sizeof(ctx->fs_cfg), NULL, &rsz);
     }
+#endif
 
+#ifndef Z8_NO_LUT_3D
     /* 3. 3D LUT gates: FXLUT0.CFG / FXLUT1.CFG */
     {
         ExtLutCfg best;
@@ -1614,7 +1833,9 @@ static void load_all_configs(ExtCfgCtx *ctx, char drv) {
         uint32_t rsz = 0u;
         (void)v71r7_lut_ipc_service_call(V71R7_LUT_OP_SET_CFG, &set, sizeof(set), NULL, &rsz);
     }
+#endif
 
+#ifndef Z8_NO_PORTRAIT_VIDEO
     /* 4. Portrait Video: PORT0.CFG / PORT1.CFG (8.3 FAT32-safe, legacy PORTRAIT0/1.CFG read fallback) */
     {
         static const char *const k_pt_names[4] = {
@@ -1642,7 +1863,9 @@ static void load_all_configs(ExtCfgCtx *ctx, char drv) {
         if (found) loaded_bits |= Z8_NF_SAVE_PORTRAIT;
         hw_set_portrait(best.portrait_on);
     }
+#endif
 
+#ifndef Z8_NO_SQ_VIDEO
     /* 4b. Slow & Quick Motion (S&Q): SQ0.CFG / SQ1.CFG (v2 + seamless v1 migration) */
     {
         ExtSqCfg best;
@@ -1666,7 +1889,9 @@ static void load_all_configs(ExtCfgCtx *ctx, char drv) {
         if (found) loaded_bits |= Z8_NF_SAVE_SQ;
         z8_sq_runtime_apply_v2(&best);
     }
+#endif
 
+#ifndef Z8_NO_FACE_PRIORITY
     /* 4c. Face Priority, Blue Focus Box & Gallery: FACEPRIO.CFG (legacy) + FACECFG0/1.CFG */
     {
         int pair_ok = pair_recover(drv);
@@ -1747,6 +1972,8 @@ static void load_all_configs(ExtCfgCtx *ctx, char drv) {
         }
     }
 
+#endif
+#if !defined(Z8_NO_AI_AF) || defined(Z8_WITH_BIRD_AF)
     /* 4d. AFOPT0/1.CFG BEFORE All-in-One AI Hub so af_master_on gates optional PCNNP*.BIN! */
     {
         ExtAfOptCfg best;
@@ -1763,22 +1990,21 @@ static void load_all_configs(ExtCfgCtx *ctx, char drv) {
                 best = tmp; best_seq = tmp.seq; best_slot = s; found = 1;
             }
         }
+#ifndef Z8_NO_AI_AF
         z8_ai_ui_ensure_init();
         volatile Z8AiUiState *ui = z8_ai_ui_state();
-        if (found) {
-            ui->af_master_on = best.master_on ? 1u : 0u;
-        } else {
-            ui->af_master_on = 0u;
-        }
+        ui->af_master_on = best.master_on ? 1u : 0u;
 
         af_load_card(ctx, drv);
+#endif
 
-        if (found) {
-            ctx->af_cfg  = best;
-            ctx->af_seq  = best_seq;
-            ctx->af_slot = (uint8_t)best_slot;
-            loaded_bits |= Z8_NF_SAVE_AFOPT;
-        }
+        /* A card without AFOPT must not inherit the last card's bird switch,
+         * secondary detector mode or save slot. */
+        ctx->af_cfg  = best;
+        ctx->af_seq  = best_seq;
+        ctx->af_slot = (uint8_t)best_slot;
+        if (found) loaded_bits |= Z8_NF_SAVE_AFOPT;
+#ifndef Z8_NO_AI_AF
         if (ui->af_cfg_override_active && (!found || best.preset == Z8_AF_PRESET_CUSTOM)) {
             best.pol_feat_mask = ui->af_pol_feat_mask;
             best.b1_feat_mask = (ui->af_b1_feat_mask & Z8_B1_FEAT_ALL) |
@@ -1794,15 +2020,40 @@ static void load_all_configs(ExtCfgCtx *ctx, char drv) {
         __atomic_store_n(&ctx->af_request, v | (best.follow_subject ? AF_LINK : 0u), __ATOMIC_RELEASE);
         af_update(ctx);
         ext_cfg_publish_c2_word(best.c2_hd_mode);
+#else
+        z8_bird_af_set(af_bird_on(ctx));
+        z8_bird_af_options(&ctx->af_cfg.bird);
+#endif
     }
-
+#endif
+#if defined(Z8_AF_RUNTIME) && defined(Z8_NO_AI_AF)
+    /* The services load only their own models, even when this card contains
+     * an enabled policy from a different build. */
+    __atomic_store_n(&z8_ai_ui_state()->af_master_on, 0u, __ATOMIC_RELEASE);
+    z8_allinone_cfg_load(drv, read_small_file);
+#endif
     __atomic_store_n(&c->boot_cfg_loaded, loaded_bits, __ATOMIC_RELEASE);
 
     /* 5. Modules with a module.json */
     z8_features_load();
 
+#ifndef Z8_NO_C64_SLOTS
     /* 6. C64 Picture Control store */
-    c64_boot_load(ctx, drv);
+#ifdef Z8_INTERNAL_FWEXT
+    /* The selected store also supplies SC*.REC directory entries and SCSEL. */
+    if (fx_internal()) card_store = 1;
+#endif
+    if (card_store) {
+        c64_boot_load(ctx, drv);
+        return;
+    }
+    ctx->sc_loaded = 0u;
+    ctx->c64_dirty_pending = 0u;
+    __atomic_store_n(&c->c64_used_slots, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&c->c64_head_gen, 0u, __ATOMIC_RELEASE);
+#endif
+    __atomic_store_n(&c->c64_limit, 9u, __ATOMIC_RELEASE);
+    __atomic_store_n(&c->c64_status, Z8_NF_C64_DISABLED, __ATOMIC_RELEASE);
 }
 
 static void flush_dirty_saves(ExtCfgCtx *ctx) {
@@ -1813,10 +2064,12 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
     char drv = active_drv_char();
     char p[64];
 
+#ifndef Z8_NO_C64_SLOTS
     if (dirty & Z8_NF_ACT_C64_SEL_FLUSH) {
         c64_flush_choice_now(ctx, drv);
         __atomic_fetch_add(&ctx->sc_flush_ack, 1u, __ATOMIC_RELEASE);
     }
+#endif
 
     if (dirty & Z8_NF_ACT_INIT_DIR) {
         __atomic_store_n((volatile uint32_t *)(uintptr_t)Z8_NF_DRIVE_OVERRIDE_VA, 0u, __ATOMIC_RELEASE);
@@ -1848,16 +2101,25 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
     if (z8_nf_is_safe_bypass()) return;
 
     if (dirty & Z8_NF_ACT_RESET_ALL) {
+#ifndef Z8_NO_LIVE_PHOTO
         ext_cfg_apply_live(0u, 0u, 9u);
         ext_cfg_apply_live_storage(0u);
         __atomic_store_n(&ctx->lp_format, 0u, __ATOMIC_RELEASE);
+#endif
+#ifndef Z8_NO_FILMSIM_HDF
         Z8FilmSimConfig fs_def;
         fs_cfg_default(&fs_def);
         ext_cfg_apply_filmsim(&fs_def);
+#endif
+#ifndef Z8_NO_LUT_3D
         ext_cfg_apply_lut(1u, 1u, 1u, 1u);
         ext_cfg_clear_lut();
+#endif
         ext_cfg_apply_portrait(1u);
+#ifndef Z8_NO_SQ_VIDEO
         ext_cfg_apply_sq_reset_all();
+#endif
+#ifndef Z8_NO_FACE_PRIORITY
         ext_cfg_apply_faceprio(Z8_FP_MODE_OFF, 1u, Z8_FP_SENS_STANDARD,
                                Z8_FP_VIP_POLICY_ORDER, Z8_FP_HOTKEY_OFF);
         z8_fp_f2_ensure_init();
@@ -1869,12 +2131,17 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
         ext_cfg_apply_face_voice_mode(Z8_VOICE_MODE_VOICE);
         ext_cfg_apply_face_auto_learn(0u);
         ext_cfg_apply_face_trigger_mode(Z8_ENROLL_TRIG_MANUAL);
+#endif
+#ifndef Z8_NO_AI_AF
         __atomic_store_n(&ctx->af_request, af_pack(0, Z8_AF_PRESET_BIRD, Z8_POL_V2_FEAT_ALL,
                                                    Z8_B1_FEAT_ALL, 1), __ATOMIC_RELEASE);
+        ext_cfg_publish_c2_word(Z8_AF_C2_AUTO);
+#endif
+#if !defined(Z8_NO_AI_AF) || defined(Z8_WITH_BIRD_AF)
         ext_af_cfg_reset_defaults(&ctx->af_cfg);
         z8_bird_af_set(1);
         z8_bird_af_options(&ctx->af_cfg.bird);
-        ext_cfg_publish_c2_word(Z8_AF_C2_AUTO);
+#endif
         ext_cfg_apply_pref_drive(SC_DRIVE_AUTO);
         ext_cfg_apply_c64_limit(64u);
         ext_cfg_apply_c64_hide_c20(0u);
@@ -1884,6 +2151,7 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
                  Z8_NF_SAVE_AFOPT | Z8_NF_SAVE_SLTCARD | Z8_NF_ACT_C64_SYNC;
     }
 
+#ifndef Z8_NO_LIVE_PHOTO
     if (dirty & Z8_NF_SAVE_LIVEPHOTO) {
         uint8_t buf[EXT_LP_CFG_BYTES];
         uint32_t ns = ctx->lp_slot ^ 1u;
@@ -1899,7 +2167,9 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
             __atomic_fetch_add(&c->cfg_saves_err, 1u, __ATOMIC_RELAXED);
         }
     }
+#endif
 
+#ifndef Z8_NO_FILMSIM_HDF
     if (dirty & Z8_NF_SAVE_FILMSIM) {
         uint32_t ns = ctx->fs_slot ^ 1u;
         ctx->fs_seq++;
@@ -1914,7 +2184,9 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
             __atomic_fetch_add(&c->cfg_saves_err, 1u, __ATOMIC_RELAXED);
         }
     }
+#endif
 
+#ifndef Z8_NO_LUT_3D
     if (dirty & Z8_NF_SAVE_LUT) {
         uint32_t ns = ctx->lut_slot ^ 1u;
         ctx->lut_seq++;
@@ -1927,7 +2199,9 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
             __atomic_fetch_add(&c->cfg_saves_err, 1u, __ATOMIC_RELAXED);
         }
     }
+#endif
 
+#ifndef Z8_NO_PORTRAIT_VIDEO
     if (dirty & Z8_NF_SAVE_PORTRAIT) {
         uint32_t ns = ctx->pt_slot ^ 1u;
         ctx->pt_seq++;
@@ -1940,7 +2214,9 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
             __atomic_fetch_add(&c->cfg_saves_err, 1u, __ATOMIC_RELAXED);
         }
     }
+#endif
 
+#ifndef Z8_NO_SQ_VIDEO
     if (dirty & Z8_NF_SAVE_SQ) {
         const volatile Z8SqRuntimeState *sq = z8_sq_state();
         if (__atomic_load_n(&sq->magic, __ATOMIC_ACQUIRE) == EXT_SQ_CFG_MAGIC) {
@@ -1963,6 +2239,7 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
             __atomic_fetch_add(&c->cfg_saves_err, 1u, __ATOMIC_RELAXED);
         }
     }
+#endif
 
     if (dirty & Z8_NF_SAVE_SLTCARD) {
         uint32_t ns = ctx->sc_drv_slot ^ 1u;
@@ -1977,6 +2254,7 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
         }
     }
 
+#ifndef Z8_NO_FACE_PRIORITY
     /* Post-4/4 Bug #3c fix: ALWAYS flush Z8_NF_SAVE_FACEGAL BEFORE FACE_START/RELOAD_FACE
      * so an in-flight gallery save is never clobbered by a concurrent reload! */
     int pair_ok = 1;
@@ -2101,7 +2379,10 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
         }
     }
 
+#endif
+#if !defined(Z8_NO_AI_AF) || defined(Z8_WITH_BIRD_AF)
     if (dirty & Z8_NF_SAVE_AFOPT) {
+#ifndef Z8_NO_AI_AF
         uint32_t v = (uint32_t)__atomic_load_n(&ctx->af_request, __ATOMIC_ACQUIRE);
         ctx->af_cfg.master_on = v & 1u;
         ctx->af_cfg.follow_subject = !!(v & AF_LINK);
@@ -2115,6 +2396,7 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
             af_load_card(ctx, drv);
         }
         af_update(ctx);
+#endif
         uint32_t ns = ctx->af_slot ^ 1u;
         ctx->af_seq++;
         ext_af_cfg_finalize(&ctx->af_cfg, ctx->af_seq);
@@ -2127,10 +2409,14 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
         }
     }
 
+#endif
+#ifndef Z8_NO_C64_SLOTS
     if (dirty & Z8_NF_ACT_C64_SYNC) {
         c64_commit_dirty(ctx, drv, 1);
     }
+#endif
 
+#ifndef Z8_NO_FILMSIM_HDF
     if (dirty & Z8_NF_ACT_XM6_DIAG) {
         __atomic_store_n(&c->xm6_diag_state, Z8_NF_XM6_DIAG_RUNNING, __ATOMIC_RELEASE);
         Z8Xm6DiagResult diag;
@@ -2144,11 +2430,14 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
                              ? Z8_NF_XM6_DIAG_PASS : Z8_NF_XM6_DIAG_FAIL,
                          __ATOMIC_RELEASE);
     }
+#endif
 
+#ifndef Z8_NO_LIVE_PHOTO
     if (dirty & Z8_NF_ACT_FLUSH_LP_LOG) {
         uint32_t rsz = 0u;
         (void)live_ipc_service_call(LP_OP_FLUSH_LOG, NULL, 0u, NULL, &rsz);
     }
+#endif
 }
 
 /* ============================================================================
@@ -2156,6 +2445,9 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
  * ============================================================================ */
 static void boot_probe_step(ExtCfgCtx *ctx, uint64_t now) {
     volatile Z8NfControlState *c = z8_nf_ctrl();
+#ifdef Z8_CARD_WAV
+    const uint32_t wav_epoch = __atomic_load_n(&c->card_change_seen, __ATOMIC_ACQUIRE);
+#endif
     if (!ctx->probe_start_us) {
         ctx->probe_start_us = now;
         __atomic_store_n(&c->boot_phase, Z8_NF_BOOT_PROBING, __ATOMIC_RELEASE);
@@ -2163,20 +2455,41 @@ static void boot_probe_step(ExtCfgCtx *ctx, uint64_t now) {
     if (ctx->last_probe_us && now - ctx->last_probe_us < UINT64_C(150000)) return;
     ctx->last_probe_us = now;
 
+    ctx->body_allowed = 0;
+#ifdef Z8_INTERNAL_FWEXT
+    fx_detach();
+    /* Wait for both physical roots before checking for a veto. Never
+     * let a slow second slot unlock internal data prematurely. */
+    int card_a = (*(volatile uint32_t *)(uintptr_t)0x17a00044u >> 1u) & 1u;
+    int card_b = !(*(volatile uint32_t *)(uintptr_t)0x17a0000cu & 1u);
+    int pending = (card_a && !dir_exists_raw("A:\\")) || (card_b && !dir_exists_raw("B:\\"));
+    if (pending && now - ctx->probe_start_us < UINT64_C(3000000)) return;
+#endif
     /* 1. Check SAFE.FLAG on BOTH cards first (unconditional physical override!) */
-    if (file_exists_raw("A:\\SAFE.FLAG") || file_exists_raw("A:\\FWEXT\\SAFE.FLAG") ||
+    if (
+#ifdef Z8_INTERNAL_FWEXT
+        pending || (card_a && fx_veto('A')) || (card_b && fx_veto('B')) ||
+#endif
+        file_exists_raw("A:\\SAFE.FLAG") || file_exists_raw("A:\\FWEXT\\SAFE.FLAG") ||
         file_exists_raw("B:\\SAFE.FLAG") || file_exists_raw("B:\\FWEXT\\SAFE.FLAG")) {
         hw_set_portrait(0u);
         z8_features_off();
         hw_set_c64_limit(9u);
         hw_set_c64_hide_c20(0u, 0);
         z8_sq_runtime_reset_dormant();
+#ifdef Z8_AF_RUNTIME
+#ifndef Z8_NO_FACE_PRIORITY
         z8_faceprio_reset_dormant();
         z8_allinone_on_safe_or_eject();
         ext_cfg_voice_shutdown(ctx);
         z8_face_vault_reset_dormant();
         z8_ai_ui_reset_dormant();
         z8_fp_f2_reset_dormant();
+#else
+        z8_allinone_on_safe_or_eject();
+        z8_ai_ui_reset_dormant();
+#endif
+#endif
         __atomic_store_n(&c->reserved[Z8_NF_RES_C2_MENU_WORD], 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&c->safe_bypass, 1u, __ATOMIC_RELEASE);
         __atomic_store_n(&c->bypass_reason, Z8_NF_BYPASS_SAFE_FLAG, __ATOMIC_RELEASE);
@@ -2201,6 +2514,12 @@ static void boot_probe_step(ExtCfgCtx *ctx, uint64_t now) {
     int real_a = (cs_magic == UINT32_C(0x314c5343) && cs_drive == 2u) ? (cs_cls_a == 1u) : has_a;
     int real_b = has_b || (cs_magic == UINT32_C(0x314c5343) && cs_cls_b == 1u);
 
+    int card_store = real_a || real_b;
+#ifdef Z8_INTERNAL_FWEXT
+    int body = fx_mount();
+    if (body < 0) return;
+    if (body && !real_a && !real_b) real_a = 1;
+#endif
     if (!real_a && !real_b) {
         /* If physically-inserted cards are still mounting, wait until ALL present cards
          * finish mounting (bounded by 3.0s) before latching No-Card Safe Bypass so dual-card
@@ -2216,15 +2535,25 @@ static void boot_probe_step(ExtCfgCtx *ctx, uint64_t now) {
         int all_mounted = (!phys_a || root_a) && (!phys_b || root_b);
         int timed_out = (now - ctx->probe_start_us >= UINT64_C(3000000));
         if (!any_phys || all_mounted || timed_out) {
+            /* An unreadable card might contain SAFE.FLAG. A timeout alone
+             * never authorizes an independent internal settings worker. */
+            ctx->body_allowed = !any_phys || all_mounted;
             hw_set_portrait(0u);
             z8_features_off();
             hw_set_c64_limit(9u);
             z8_sq_runtime_reset_dormant();
+#ifdef Z8_AF_RUNTIME
+#ifndef Z8_NO_FACE_PRIORITY
             z8_faceprio_reset_dormant();
             z8_allinone_on_safe_or_eject();
             z8_face_vault_reset_dormant();
             z8_ai_ui_reset_dormant();
             z8_fp_f2_reset_dormant();
+#else
+            z8_allinone_on_safe_or_eject();
+            z8_ai_ui_reset_dormant();
+#endif
+#endif
             __atomic_store_n(&c->reserved[Z8_NF_RES_C2_MENU_WORD], 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&c->active_drive, 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&c->safe_bypass, 1u, __ATOMIC_RELEASE);
@@ -2248,8 +2577,13 @@ static void boot_probe_step(ExtCfgCtx *ctx, uint64_t now) {
         SlotCardDriveCfg tmp;
         uint32_t got = 0u;
         make_fen_path(p, boot_drv, s ? "SLTCARD1.CFG" : "SLTCARD0.CFG");
-        if (read_small_file(p, &tmp, sizeof(tmp), &got) && got == sizeof(tmp) &&
-            sc_cfg_valid(&tmp) && (!has_dcfg || tmp.seq > best_dseq)) {
+        int loaded;
+#ifdef Z8_INTERNAL_FWEXT
+        if (body) loaded = fx_boot_drive(s, &tmp);
+        else
+#endif
+            loaded = read_small_file(p, &tmp, sizeof(tmp), &got) && got == sizeof(tmp);
+        if (loaded && sc_cfg_valid(&tmp) && (!has_dcfg || tmp.seq > best_dseq)) {
             dcfg = tmp; best_dseq = tmp.seq; best_dslot = s; has_dcfg = 1;
         }
     }
@@ -2270,6 +2604,12 @@ static void boot_probe_step(ExtCfgCtx *ctx, uint64_t now) {
     __atomic_store_n(&c->preferred_drive, dcfg.drive_mode, __ATOMIC_RELEASE);
     __atomic_store_n(&c->active_drive, (chosen_drv == 'B') ? 2u : 1u, __ATOMIC_RELEASE);
 
+#ifdef Z8_CARD_WAV
+    /* A concurrent replacement invalidates this probe. The outstanding
+     * re-probe request will be consumed on the next worker pass. */
+    if (!z8_nf_wav_publish_probe(c, wav_epoch, (volatile uint32_t *)(uintptr_t)Z8_NF_WAV_PROBED_VA)) return;
+#endif
+
     /* 4. Publish ACTIVE before calling live_ipc/filmsim/lut apply so gates admit cleanly! */
     __atomic_store_n(&c->safe_bypass, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&c->bypass_reason, Z8_NF_BYPASS_NONE, __ATOMIC_RELEASE);
@@ -2279,18 +2619,23 @@ static void boot_probe_step(ExtCfgCtx *ctx, uint64_t now) {
     ctx->probed = 1u;
 
     /* 5. Load & apply all dual-slot configs + C64 SC*.REC store */
-    load_all_configs(ctx, chosen_drv);
+    load_all_configs(ctx, chosen_drv, card_store);
 }
 
 void v71nf_ext_cfg_on_card_change(void) {
     volatile Z8NfControlState *c = z8_nf_ctrl();
+#ifdef Z8_CARD_WAV
+    z8_nf_wav_card_mounted(c);
+#else
     __atomic_fetch_add(&c->card_change_seen, 1u, __ATOMIC_RELAXED);
+#endif
     __atomic_fetch_or(&c->save_dirty_mask, Z8_NF_ACT_REPROBE, __ATOMIC_RELEASE);
 }
 
 /* Called on ev=7 (BSShutdown) BEFORE live_runtime_power_off_sync() and fx_slots_shutdown():
  * mirrors Nikon's Phase-1 shutdown flush by delegating any pending C64 selector change
  * synchronously to the CPU2 card-I/O worker (0ms fast-path when already saved; <=150ms cap). */
+#ifndef Z8_NO_C64_SLOTS
 void v71nf_ext_cfg_c64_pre_shutdown_flush(void) {
     volatile Z8NfControlState *c = z8_nf_ctrl();
     if (__atomic_load_n(&c->magic, __ATOMIC_ACQUIRE) != Z8_NF_CTRL_MAGIC) return;
@@ -2308,10 +2653,15 @@ void v71nf_ext_cfg_c64_pre_shutdown_flush(void) {
         (void)ROM_DLY_TSK(1u);
     }
 }
+#else
+void v71nf_ext_cfg_c64_pre_shutdown_flush(void) {}
+#endif
 
 void v71nf_ext_cfg_worker_step(void) {
+#ifndef Z8_NO_FACE_PRIORITY
     /* Non-blocking 50 Hz album-entry stage FSM (CPU2 single writer, 0 LL/SC; clears stage on standby) */
     z8_fp_album_tick();
+#endif
     if (nf_quiesced()) return;
     ExtCfgCtx *ctx = cfg_ctx_get(1);
     if (!ctx) return;
@@ -2324,33 +2674,55 @@ void v71nf_ext_cfg_worker_step(void) {
     }
 
     if (!ctx->probed) {
+#ifdef Z8_AF_RUNTIME
         z8_allinone_ensure_init();
+#endif
         boot_probe_step(ctx, now);
         return;
     }
 
+#ifdef Z8_AF_RUNTIME
     /* Run allinone worker BEFORE safe_bypass early-return so SAFE.FLAG / card-eject
      * True Quiesce ROM 0x42310000 rollback always completes cleanly! */
     z8_allinone_worker_step();
 
     z8_bird_af_tick();
-    if (z8_nf_is_safe_bypass()) return;
+#endif
+    if (z8_nf_is_safe_bypass()) {
+        if (ctx->body_allowed &&
+            __atomic_load_n(&z8_nf_ctrl()->bypass_reason, __ATOMIC_ACQUIRE) == Z8_NF_BYPASS_NO_CARD)
+            z8_features_event(Z8_EVENT_BODY_TICK);
+        return;
+    }
 
+    /* Install body storage before any normal card-backed tick. */
+    z8_features_event(Z8_EVENT_BODY_TICK);
     uint32_t saved = z8_features_save();
     if (saved) {
         __atomic_fetch_add(&z8_nf_ctrl()->cfg_saves_ok, saved & 0xffffu, __ATOMIC_RELAXED);
         __atomic_fetch_add(&z8_nf_ctrl()->cfg_saves_err, saved >> 16, __ATOMIC_RELAXED);
     }
     z8_features_event(Z8_EVENT_TICK);
+#ifdef Z8_INTERNAL_FWEXT
+    fx_step();
+#endif
+#ifdef Z8_WITH_POSE18
+    pose_update_c2(ctx);
+#endif
 
+#ifndef Z8_NO_AI_AF
     af_update(ctx);
 
+#endif
+#ifndef Z8_NO_FACE_PRIORITY
     /* Keep gallery menu edits responsive even before CPU1 worker spawns */
     (void)z8_faceprio_process_gal_ops();
 
     /* Non-blocking voice prompt AudioApplicationService FSM & mailbox poll */
     ext_cfg_voice_poll_step(ctx);
 
+#endif
+#ifndef Z8_NO_C64_SLOTS
     if (ctx->sc_loaded && __atomic_load_n(&z8_nf_ctrl()->c64_limit, __ATOMIC_ACQUIRE) > 9u)
         c64_watch_choice(ctx, active_drv_char(), now);
 
@@ -2375,6 +2747,7 @@ void v71nf_ext_cfg_worker_step(void) {
             }
         }
     }
+#endif
 }
 
 /* ============================================================================
@@ -2387,6 +2760,7 @@ void ext_cfg_snapshot(ExtSnapshot *out) {
     out->bypass_reason  = __atomic_load_n(&c->bypass_reason, __ATOMIC_ACQUIRE);
     out->active_drive   = __atomic_load_n(&c->active_drive, __ATOMIC_ACQUIRE);
     out->pref_drive     = __atomic_load_n(&c->preferred_drive, __ATOMIC_ACQUIRE);
+#ifndef Z8_NO_C64_SLOTS
     out->c64_limit      = __atomic_load_n(&c->c64_limit, __ATOMIC_ACQUIRE);
     out->c64_hide_c20   = __atomic_load_n((const volatile uint32_t *)(uintptr_t)Z8_NF_SLOTS_HIDE_C20_VA,
                                           __ATOMIC_ACQUIRE) ? 1u : 0u;
@@ -2394,8 +2768,16 @@ void ext_cfg_snapshot(ExtSnapshot *out) {
     out->c64_head_gen   = __atomic_load_n(&c->c64_head_gen, __ATOMIC_ACQUIRE);
     out->c64_commits    = __atomic_load_n(&c->c64_commits, __ATOMIC_ACQUIRE);
     out->c64_status     = __atomic_load_n(&c->c64_status, __ATOMIC_ACQUIRE);
+#else
+    out->c64_limit = 9u;
+    out->c64_status = Z8_NF_C64_DISABLED;
+#endif
+#ifndef Z8_NO_PORTRAIT_VIDEO
     out->portrait_on    = __atomic_load_n((const volatile uint32_t *)(uintptr_t)Z8_NF_PORTRAIT_GATE_VA,
                                           __ATOMIC_ACQUIRE) ? 1u : 0u;
+#else
+    out->portrait_on = 0u;
+#endif
     out->xm6_diag_state = __atomic_load_n(&c->xm6_diag_state, __ATOMIC_ACQUIRE);
     out->xm6_diag_mask  = __atomic_load_n(&c->xm6_diag_mask, __ATOMIC_ACQUIRE);
     out->cfg_saves_ok   = __atomic_load_n(&c->cfg_saves_ok, __ATOMIC_ACQUIRE);
@@ -2437,6 +2819,7 @@ void ext_cfg_snapshot(ExtSnapshot *out) {
     uint32_t luts = sizeof(out->lut_state);
     (void)v71r7_lut_ipc_service_call(V71R7_LUT_OP_GET_STATE, NULL, 0u, &out->lut_state, &luts);
 
+#ifndef Z8_NO_SQ_VIDEO
     const volatile Z8SqRuntimeState *sq = z8_sq_state();
     if (__atomic_load_n(&sq->magic, __ATOMIC_ACQUIRE) == EXT_SQ_CFG_MAGIC) {
         out->sq_master_on     = __atomic_load_n(&sq->master_on, __ATOMIC_ACQUIRE);
@@ -2466,7 +2849,9 @@ void ext_cfg_snapshot(ExtSnapshot *out) {
         out->sq_master_on = 1u;
         out->sq_mute_on   = 1u;
     }
+#endif
 
+#ifndef Z8_NO_FACE_PRIORITY
     /* Face Priority, Native Blue Focus Box & Registered Person List */
     const volatile z8_faceprio_state_t *fp =
         (const volatile z8_faceprio_state_t *)(uintptr_t)Z8_FACEPRIO_STATE_VA;
@@ -2474,8 +2859,11 @@ void ext_cfg_snapshot(ExtSnapshot *out) {
         out->fp_mode       = __atomic_load_n(&fp->mode, __ATOMIC_ACQUIRE);
         out->fp_promotions = __atomic_load_n(&fp->promotions, __ATOMIC_RELAXED);
     }
+#endif
+#if !defined(Z8_NO_AI_AF) || !defined(Z8_NO_FACE_PRIORITY)
     const volatile Z8AiUiState *ui = z8_ai_ui_state();
     if (__atomic_load_n(&ui->magic, __ATOMIC_ACQUIRE) == Z8_AI_UI_STATE_MAGIC) {
+#ifndef Z8_NO_FACE_PRIORITY
         out->fp_blue_box_on       = __atomic_load_n(&ui->fp_blue_box_on, __ATOMIC_ACQUIRE);
         out->fp_sensitivity       = __atomic_load_n(&ui->fp_sensitivity, __ATOMIC_ACQUIRE);
         out->fp_multi_vip_policy  = __atomic_load_n(&ui->fp_multi_vip_policy, __ATOMIC_ACQUIRE);
@@ -2500,6 +2888,7 @@ void ext_cfg_snapshot(ExtSnapshot *out) {
             for (uint32_t k = 0u; k < sizeof(Z8AiPersonSummary); ++k) dp[k] = sp[k];
         }
 
+#endif
         out->af_master_on     = __atomic_load_n(&ui->af_master_on, __ATOMIC_ACQUIRE);
         out->af_preset        = __atomic_load_n(&ui->af_preset, __ATOMIC_ACQUIRE);
         out->af_pol_feat_mask = __atomic_load_n(&ui->af_pol_feat_mask, __ATOMIC_ACQUIRE);
@@ -2508,18 +2897,24 @@ void ext_cfg_snapshot(ExtSnapshot *out) {
         out->af_b1_enabled    = __atomic_load_n(&ui->af_b1_enabled, __ATOMIC_ACQUIRE);
         out->af_cfg_override  = __atomic_load_n(&ui->af_cfg_override_active, __ATOMIC_ACQUIRE);
     } else {
+#ifndef Z8_NO_FACE_PRIORITY
         out->fp_blue_box_on       = 1u;
         out->fp_sensitivity       = Z8_FP_SENS_STANDARD;
         out->fp_active_vip_person = -1;
+#endif
         out->af_pol_feat_mask     = Z8_POL_V2_FEAT_ALL;
         out->af_b1_feat_mask      = Z8_B1_FEAT_ALL;
         out->af_wave2_on          = 1u;
     }
 
+#endif
+#if !defined(Z8_NO_AI_AF) || defined(Z8_WITH_BIRD_AF)
     ExtCfgCtx *af = cfg_ctx_get(0);
     out->af_bird_on = af_bird_on(af);
     out->af_birds = af_birds(af);
     ext_cfg_bird_get(&out->af_bird);
+#endif
+#ifndef Z8_NO_AI_AF
     uint64_t request = af ? __atomic_load_n(&af->af_request, __ATOMIC_ACQUIRE) : 0;
     if (request) {
         uint32_t v = af_resolve(request, af_mode());
@@ -2556,6 +2951,7 @@ void ext_cfg_snapshot(ExtSnapshot *out) {
         }
         out->af_c2_submits = c2_cnt;
     }
+#endif
 }
 
 void ext_cfg_apply_live(uint8_t req, uint8_t mute, uint8_t pb_key) {
@@ -2657,6 +3053,7 @@ void ext_cfg_reset_lut_preview(void) {
     (void)v71r7_lut_ipc_service_call(V71R7_LUT_OP_RESET_PREVIEW, NULL, 0u, NULL, &rsz);
 }
 
+#ifndef Z8_NO_PORTRAIT_VIDEO
 void ext_cfg_apply_portrait(uint32_t on) {
     uint32_t v = on ? 1u : 0u;
     hw_set_portrait(v);
@@ -2664,6 +3061,9 @@ void ext_cfg_apply_portrait(uint32_t on) {
     if (ctx) ctx->pt_cfg.portrait_on = (uint8_t)v;
     ext_cfg_request_action(Z8_NF_SAVE_PORTRAIT);
 }
+#else
+void ext_cfg_apply_portrait(uint32_t on) { (void)on; }
+#endif
 
 void ext_cfg_apply_sq_master(uint32_t master_on) {
     uint32_t m = master_on ? 1u : 0u;
@@ -2686,10 +3086,12 @@ void ext_cfg_apply_sq_mode_mute(uint32_t mode, uint32_t mute_on) {
 }
 
 void ext_cfg_apply_sq_reset_mode(void) {
+#ifndef Z8_NO_SQ_VIDEO
     const volatile Z8SqRuntimeState *sq = z8_sq_state();
     uint32_t mute = (__atomic_load_n(&sq->magic, __ATOMIC_ACQUIRE) == EXT_SQ_CFG_MAGIC)
                         ? __atomic_load_n(&sq->mute_on, __ATOMIC_ACQUIRE) : 1u;
     ext_cfg_apply_sq_mode_mute(Z8_SQ_MODE_OFF, mute);
+#endif
 }
 
 void ext_cfg_apply_sq_reset_all(void) {
@@ -2707,6 +3109,7 @@ void ext_cfg_apply_sq_reset_all(void) {
     ext_cfg_request_action(Z8_NF_SAVE_SQ);
 }
 
+#ifndef Z8_NO_FACE_PRIORITY
 void ext_cfg_apply_faceprio(uint32_t mode, uint32_t blue_box_on, uint32_t sensitivity,
                             uint32_t multi_vip_policy, uint32_t hotkey_btn) {
     if (mode > Z8_FP_MODE_REID) mode = Z8_FP_MODE_OFF;
@@ -2825,6 +3228,17 @@ void ext_cfg_apply_face_gal_op(uint32_t op, uint32_t slot) {
     ext_cfg_request_action(Z8_NF_SAVE_FACEGAL);
 }
 
+#else
+/* The common menu event decoder can still receive an old page ID. */
+void ext_cfg_apply_faceprio(uint32_t m,uint32_t b,uint32_t s,uint32_t p,uint32_t k) {
+    (void)m; (void)b; (void)s; (void)p; (void)k;
+}
+void ext_cfg_apply_face_voice_mode(uint32_t m) { (void)m; }
+void ext_cfg_apply_face_auto_learn(uint32_t on) { (void)on; }
+void ext_cfg_apply_face_trigger_mode(uint32_t m) { (void)m; }
+void ext_cfg_apply_face_gal_op(uint32_t op,uint32_t slot) { (void)op; (void)slot; }
+#endif
+#ifndef Z8_NO_AI_AF
 void ext_cfg_apply_af_opt(uint32_t master_on, uint32_t preset, uint32_t pol_feat_mask,
                           uint32_t b1_feat_mask, uint32_t wave2_on) {
     ExtCfgCtx *ctx = cfg_ctx_get(0);
@@ -2853,6 +3267,15 @@ void ext_cfg_follow_subject(uint32_t on) {
     ext_cfg_request_action(Z8_NF_SAVE_AFOPT);
 }
 
+
+#else
+void ext_cfg_apply_af_opt(uint32_t on,uint32_t p,uint32_t pol,uint32_t b,uint32_t w) {
+    (void)on; (void)p; (void)pol; (void)b; (void)w;
+}
+void ext_cfg_apply_af_c2(uint32_t mode) { (void)mode; }
+void ext_cfg_follow_subject(uint32_t on) { (void)on; }
+#endif
+#ifdef Z8_WITH_BIRD_AF
 void ext_cfg_bird_af(uint32_t on) {
     ExtCfgCtx *ctx = cfg_ctx_get(0);
     if (!ctx) return;
@@ -2860,6 +3283,9 @@ void ext_cfg_bird_af(uint32_t on) {
     z8_bird_af_set(on != 0u);
     ext_cfg_request_action(Z8_NF_SAVE_AFOPT);
 }
+#else
+void ext_cfg_bird_af(uint32_t on) { (void)on; }
+#endif
 
 void ext_cfg_bird_get(struct z8_bird_options *o) {
     const ExtCfgCtx *ctx = cfg_ctx_get(0);
@@ -2875,6 +3301,7 @@ void ext_cfg_bird_options(const struct z8_bird_options *o) {
     ext_cfg_request_action(Z8_NF_SAVE_AFOPT);
 }
 
+#ifndef Z8_NO_C64_SLOTS
 void ext_cfg_apply_c64_limit(uint32_t limit) {
     if (limit != 9u && limit != 32u && limit != 64u) limit = 64u;
     hw_set_c64_limit(limit);
@@ -2927,7 +3354,16 @@ int ext_cfg_delete_c64_slot(uint32_t idx) {
     ext_cfg_request_action(Z8_NF_ACT_C64_SYNC);
     return 1;
 }
-
+#else
+void ext_cfg_apply_c64_limit(uint32_t limit) { (void)limit; }
+void ext_cfg_apply_c64_hide_c20(uint32_t on) { (void)on; }
+uint32_t ext_cfg_list_c64_slots(ExtC64SlotSummary *out, uint32_t cap) {
+    (void)out;
+    (void)cap;
+    return 0u;
+}
+int ext_cfg_delete_c64_slot(uint32_t idx) { (void)idx; return 0; }
+#endif
 void ext_cfg_apply_pref_drive(uint32_t pref_drive) {
     if (pref_drive > SC_DRIVE_B) pref_drive = SC_DRIVE_AUTO;
     __atomic_store_n(&z8_nf_ctrl()->preferred_drive, pref_drive, __ATOMIC_RELEASE);

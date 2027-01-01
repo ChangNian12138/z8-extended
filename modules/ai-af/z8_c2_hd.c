@@ -4,6 +4,10 @@
  */
 
 #include "z8_c2_hd.h"
+#ifdef Z8_WITH_POSE18
+#include "z8_pose18_abi.h"
+#include "z8_pose_meta.h"
+#endif
 #include "z8_nf_shared.h"
 #include "z8_ai_ui_abi.h"
 #include "z8_async_af_telem.h"
@@ -55,6 +59,18 @@ extern int      z8_xm6_c2_submit_slot29_sync(
     uint64_t s29_in_param_arm_va,
     uint32_t *out_us, uint32_t *out_dsp_status
 );
+#ifdef Z8_WITH_POSE18
+extern uint8_t *z8_fp_pose_room(int acquire);
+extern void z8_fp_pose_yield(void *, uint32_t, int);
+extern int      z8_fp_copy_strip_traced(
+    uint32_t  expect_tap_seq,
+    int32_t   src_x0, int32_t src_y0, int32_t src_w, int32_t src_h,
+    uint32_t  dst_w,  uint32_t dst_h,
+    int32_t   strip_y0, int32_t strip_h,
+    uint8_t  *out_y,  uint8_t *out_uv,
+    uint32_t *out_hold_us, z8_pose18_serial_t *diag
+);
+#else
 extern int      z8_fp_bird_copy_strip_nv12_hd(
     uint32_t  expect_tap_seq,
     int32_t   src_x0, int32_t src_y0, int32_t src_w, int32_t src_h,
@@ -63,6 +79,7 @@ extern int      z8_fp_bird_copy_strip_nv12_hd(
     uint8_t  *out_y,  uint8_t *out_uv,
     uint32_t *out_hold_us
 );
+#endif
 extern int      z8_fp_bird_snapshot_l0(
     uint32_t *out_seq, uint32_t *out_w, uint32_t *out_h,
     uint32_t *out_cv_fid, int32_t *out_cv_w, int32_t *out_cv_h
@@ -122,7 +139,11 @@ int z8_bhaf_parse_req_flags(
         uint32_t cf = Z8_BHAF_CTRL_ARMED | Z8_BHAF_CTRL_PEOPLE_BENCH |
                       Z8_BHAF_CTRL_RUN_BODYNP | Z8_BHAF_CTRL_PEOPLE_DEADLINE |
                       Z8_BHAF_CTRL_ASYNC_SPLIT;
+#ifdef Z8_NO_FACE_PRIORITY
+        cf &= ~Z8_BHAF_CTRL_RUN_BODYNP;
+#else
         if (bh_contains_tok(buf, len, "bodynp=0", 8u))      cf &= ~Z8_BHAF_CTRL_RUN_BODYNP;
+#endif
         if (bh_contains_tok(buf, len, "deadline=0", 10u))   cf &= ~Z8_BHAF_CTRL_PEOPLE_DEADLINE;
         if (bh_contains_tok(buf, len, "force_zoom=1", 12u)) cf |= Z8_BHAF_CTRL_FORCE_ZOOM;
         if (bh_contains_tok(buf, len, "async_split=0", 13u)) cf &= ~Z8_BHAF_CTRL_ASYNC_SPLIT;
@@ -174,6 +195,33 @@ BH_LUTM_SEC uint32_t z8_bhaf_deadline_sleep_ms(
     if (rem_ms < min_yield_ms) rem_ms = min_yield_ms;
     if (rem_ms > max_ms)       rem_ms = max_ms;
     return rem_ms;
+}
+
+int z8_bhaf_should_rearm_on_lv_return(
+    volatile z8_bhaf_state_t *st,
+    uint32_t                  c2_mode,
+    int                       req_ovrd,
+    int                       lv_blocked,
+    uint32_t                  c2_hw_state,
+    uint32_t                  qdata_clobbered
+) {
+    if (!st || req_ovrd || lv_blocked || c2_hw_state != 2u || qdata_clobbered != 0u) {
+        return 0;
+    }
+    if (c2_mode != Z8_AF_C2_AUTO && c2_mode != Z8_AF_C2_PEOPLE) {
+        st->reserved6[1] = 0u;
+        return 0;
+    }
+    if (st->ctrl_flags != 0u || st->reserved6[1] == 0u) {
+        return 0;
+    }
+    if (st->reserved6[0] >= Z8_BHAF_MAX_LV_REARM_RETRIES) {
+        st->reserved6[1] = 0u;
+        return 0;
+    }
+    st->reserved6[0]++;
+    st->reserved6[1] = 0u;
+    return 1;
 }
 
 /* ============================================================================
@@ -282,6 +330,7 @@ static BH_J4_AUX_SEC int bh_fc2z_apply_eye(
     const z8_fc2z_person_out_t *po,
     int32_t fw,
     int32_t fh,
+    uint32_t side,
     volatile z8_async_af_telem_t *asy
 ) {
     int has_l = ((po->flags & Z8_FC2Z_PFL_HAS_LEYE) != 0u) &&
@@ -295,7 +344,8 @@ static BH_J4_AUX_SEC int bh_fc2z_apply_eye(
         return -1;
     }
     if (asy) bh_asy1_inc(&asy->ppl_fc2z_b1_geom_ok);
-    int use_r = (!has_l) ? 1 : 0;
+    /* Both eyes found: stay with the kept side (1 left, 2 right). */
+    int use_r = (!has_l || (has_r && side == 2u)) ? 1 : 0;
     z8_af_subject_part_t *ep = use_r ? &e0->eye_right : &e0->eye_left;
     if (use_r) bh_set_part_scaled(ep, po->reye_cv_cx, po->reye_cv_cy, po->reye_cv_w, po->reye_cv_h, fw, fh, po->eye_score);
     else       bh_set_part_scaled(ep, po->leye_cv_cx, po->leye_cv_cy, po->leye_cv_w, po->leye_cv_h, fw, fh, po->eye_score);
@@ -314,7 +364,8 @@ uint32_t z8_fc2z_b1_apply_with_state(
     int32_t        fw,
     int32_t        fh,
     uint32_t       ref_fid,
-    int            pan_now
+    int            pan_now,
+    uint32_t       side
 ) {
     volatile z8_async_af_telem_t *asy = z8_asy1_get();
     if (asy) bh_asy1_inc(&asy->ppl_fc2z_b1_entries);
@@ -397,7 +448,7 @@ uint32_t z8_fc2z_b1_apply_with_state(
         }
         if (asy) bh_asy1_inc(&asy->ppl_fc2z_b1_subj_matched);
 
-        int eye_slot = bh_fc2z_apply_eye(e0, po, fw, fh, asy);
+        int eye_slot = bh_fc2z_apply_eye(e0, po, fw, fh, side, asy);
         if (eye_slot < 0) return 0u;
         *io_final_slot = eye_slot;
         if (asy) bh_asy1_inc(&asy->ppl_fc2z_b1_eye_refines);
@@ -431,7 +482,7 @@ uint32_t z8_fc2z_b1_apply_with_state(
     uint32_t ret = Z8_FC2Z_B1_RET_MUTATED | Z8_FC2Z_B1_RET_RC1_RESCUED;
 
     if ((po->flags & (Z8_FC2Z_PFL_HAS_LEYE | Z8_FC2Z_PFL_HAS_REYE)) != 0u && po->eye_score >= 180u) {
-        int eye_slot = bh_fc2z_apply_eye(e0, po, fw, fh, asy);
+        int eye_slot = bh_fc2z_apply_eye(e0, po, fw, fh, side, asy);
         if (eye_slot >= 0) {
             new_slot = eye_slot;
             ret |= Z8_FC2Z_B1_RET_EYE_REFINED | Z8_FC2Z_B1_RET_SKIP_DOWNSTREAM_SHRINK;
@@ -451,14 +502,15 @@ uint32_t z8_fc2z_b1_apply(
     int32_t  fw,
     int32_t  fh,
     uint32_t ref_fid,
-    int      pan_now
+    int      pan_now,
+    uint32_t side
 ) {
 #ifndef Z8_BHAF_HOST_TEST
     if (*(const volatile uint32_t *)(uintptr_t)UINT64_C(0x0A1171B050) != 0u) return 0u;
     volatile z8_fc2z_state_t *fc = (volatile z8_fc2z_state_t *)(uintptr_t)Z8_FC2Z_STATE_VA;
-    return z8_fc2z_b1_apply_with_state(fc, pkt_void, io_final_slot, fw, fh, ref_fid, pan_now);
+    return z8_fc2z_b1_apply_with_state(fc, pkt_void, io_final_slot, fw, fh, ref_fid, pan_now, side);
 #else
-    (void)pkt_void; (void)io_final_slot; (void)fw; (void)fh; (void)ref_fid; (void)pan_now;
+    (void)pkt_void; (void)io_final_slot; (void)fw; (void)fh; (void)ref_fid; (void)pan_now; (void)side;
     return 0u;
 #endif
 }
@@ -481,6 +533,18 @@ static BH_NOINLINE void bh_civac(void *addr, uint32_t bytes) {
         cur += n; rem -= n;
     }
     __asm__ volatile("dsb sy" ::: "memory");
+}
+
+int z8_c2_hd_view_blocks_liveview(void) {
+    uint64_t v = *(const volatile uint64_t *)(uintptr_t)UINT64_C(0x0A032280C8);
+    if (v >= UINT64_C(0x0E00000000) && v < UINT64_C(0x0E80000000)) {
+        v -= UINT64_C(0x400000000);
+    }
+    if (v >= UINT64_C(0x0A00000000) && v <= UINT64_C(0x0A40000000) - 0x60ULL && (v & 3ULL) == 0ULL) {
+        uint32_t vid = *(const volatile uint32_t *)(uintptr_t)(v + 0x54ULL) & 0xFFFFu;
+        if (vid != 0x3u) return 1;
+    }
+    return 0;
 }
 
 volatile z8_bhaf_state_t *z8_c2_hd_state(void) {
@@ -518,16 +582,23 @@ static void bh_apply_menu_c2_mode(volatile z8_bhaf_state_t *st, uint32_t c2_mode
     if (!st) return;
     const uint32_t ppl_flags =
         Z8_BHAF_CTRL_ARMED | Z8_BHAF_CTRL_PEOPLE_BENCH |
-        Z8_BHAF_CTRL_RUN_BODYNP | Z8_BHAF_CTRL_PEOPLE_DEADLINE | Z8_BHAF_CTRL_ASYNC_SPLIT;
+#ifndef Z8_NO_FACE_PRIORITY
+        Z8_BHAF_CTRL_RUN_BODYNP |
+#endif
+        Z8_BHAF_CTRL_PEOPLE_DEADLINE | Z8_BHAF_CTRL_ASYNC_SPLIT;
 
     if (c2_mode == Z8_AF_C2_AUTO || c2_mode == Z8_AF_C2_PEOPLE) {
         st->reserved_tail[Z8_BHAF_RT_ZOOM_PCT_OVERRIDE]  = 0u;
         st->reserved_tail[Z8_BHAF_RT_PEAK_STRIP_HOLD_US] = 0u;
+        st->reserved6[2] = 0u;
         st->ctrl_flags = ppl_flags;
         st->last_err   = 0u;
         z8_fhb1_reset_on_arm();
         (void)z8_faceprio_worker_start_once();
     } else {
+        st->reserved6[0] = 0u;
+        st->reserved6[1] = 0u;
+        st->reserved6[2] = 0u;
         if ((st->ctrl_flags & Z8_BHAF_CTRL_ARMED) != 0u) {
             st->ctrl_flags = Z8_BHAF_CTRL_DISARM_REQ;
         }
@@ -539,7 +610,7 @@ static void bh_apply_menu_c2_mode(volatile z8_bhaf_state_t *st, uint32_t c2_mode
     }
 }
 
-BH_F2_SEC
+/* Keep the menu poll independently discardable for bird-only builds. */
 void z8_bhaf_poll_hil_arm(void) {
     if (*(const volatile uint32_t *)(uintptr_t)UINT64_C(0x0A1171B050) != 0u) return;
     volatile z8_bhaf_state_t *st = z8_c2_hd_state();
@@ -585,12 +656,12 @@ void z8_bhaf_poll_hil_arm(void) {
             fd = m1_rom_open(path, 0u, 0x20u);
         }
         if ((uint32_t)fd != 0x7FFF0000u && fd >= 0) {
-            char buf[256];
+            __attribute__((aligned(64))) char buf[256];
             uint32_t got = 0u;
             bh_zero(buf, sizeof(buf));
-            bh_civac(buf, 255u);
+            bh_civac(buf, (uint32_t)sizeof(buf));
             uint32_t rrc = m1_rom_read(fd, buf, 255u, &got);
-            bh_civac(buf, 255u);
+            bh_civac(buf, (uint32_t)sizeof(buf));
             (void)m1_rom_close(fd);
             if (!rrc && got > 0u) {
                 if (got > 255u) got = 255u;
@@ -606,6 +677,9 @@ void z8_bhaf_poll_hil_arm(void) {
                     ring->version   = Z8_BHAF_RING_VERSION;
                     ring->magic     = Z8_BHAF_RING_MAGIC;
 
+                    st->reserved6[0] = 0u;
+                    st->reserved6[1] = 0u;
+                    st->reserved6[2] = 0u;
                     st->ctrl_flags = cf;
                     st->last_err   = 0u;
                     z8_fhb1_reset_on_arm();
@@ -620,6 +694,9 @@ void z8_bhaf_poll_hil_arm(void) {
                         uint32_t w = __atomic_load_n(&nfc->reserved[Z8_NF_RES_C2_MENU_WORD], __ATOMIC_ACQUIRE);
                         __atomic_store_n(&nfc->reserved[Z8_NF_RES_C2_MENU_WORD], w & ~Z8_NF_C2_BIT_REQ_OVRD, __ATOMIC_RELEASE);
                     }
+                    st->reserved6[0] = 0u;
+                    st->reserved6[1] = 0u;
+                    st->reserved6[2] = 0u;
                     st->ctrl_flags = Z8_BHAF_CTRL_DISARM_REQ;
                     st->active     = 0u;
                     z8_fhb1_on_disarm_req();
@@ -637,8 +714,19 @@ void z8_bhaf_poll_hil_arm(void) {
             uint8_t mode = (uint8_t)z8_nf_c2_word_mode(c2w);
             uint32_t want_sync = ((uint32_t)mep & 0xFFu) | (((uint32_t)mode & 0xFFu) << 8) | (1u << 16);
             if (st->menu_sync != want_sync) {
-                st->menu_sync = want_sync;
+                st->menu_sync    = want_sync;
+                st->reserved6[0] = 0u;
+                st->reserved6[1] = 0u;
                 bh_apply_menu_c2_mode(st, (uint32_t)mode);
+            } else if (st->reserved6[1] != 0u) {
+                const volatile Z8M1U384ArmState *m1 =
+                    (const volatile Z8M1U384ArmState *)(uintptr_t)Z8_M1_ARM_STATE_VA;
+                uint32_t qclob = (m1 && m1->magic == Z8_M1_ARM_MAGIC) ? m1->qdata_clobbered : 0u;
+                uint32_t c2hw  = *(const volatile uint32_t *)(uintptr_t)UINT64_C(0x0A02E7FA64);
+                if (z8_bhaf_should_rearm_on_lv_return(
+                        st, (uint32_t)mode, 0, z8_c2_hd_view_blocks_liveview(), c2hw, qclob)) {
+                    bh_apply_menu_c2_mode(st, (uint32_t)mode);
+                }
             }
         }
     }
@@ -672,10 +760,16 @@ static int bh_crop_copy_strip_nv12_cb(
     uint8_t  *out_y, uint8_t *out_uv,
     uint32_t *out_hold_us
 ) {
+#ifdef Z8_WITH_POSE18
+    return z8_fp_copy_strip_traced(
+        expect_tap_seq, src_x0, src_y0, src_w, src_h,
+        dst_w, dst_h, strip_y0, strip_h, out_y, out_uv, out_hold_us, (z8_pose18_serial_t *)user
+#else
     (void)user;
     return z8_fp_bird_copy_strip_nv12_hd(
         expect_tap_seq, src_x0, src_y0, src_w, src_h,
         dst_w, dst_h, strip_y0, strip_h, out_y, out_uv, out_hold_us
+#endif
     );
 }
 
@@ -749,10 +843,26 @@ void z8_c2_hd_cache_bundle_meta(volatile z8_bhaf_state_t *st, const Z8M1U384ArmS
 
     st->fine_scale_q24   = z8_bhaf_f32_bits_to_q24(bhdr[0x44u / 4u]);
     st->coarse_scale_q24 = z8_bhaf_f32_bits_to_q24(bhdr[0x48u / 4u]);
+#ifdef Z8_WITH_POSE18
+    uint32_t active_regs = is_p3 ? 6u : 5u;
+    uint32_t p3_q24 = is_p3 ? z8_bhaf_f32_bits_to_q24(bhdr[0x68u / 4u]) : 0u;
+    if (bver == 7u && n_regs == 8u) {
+        active_regs = 8u;
+        (void)z8_pose_meta((const volatile void *)(uintptr_t)m1->bundle_arm_va, m1->bundle_bytes,
+                           z8_bhaf_f32_bits_to_q24(bhdr[0x68u / 4u]),
+                           &p3_c, &off_p3, &p3_q24, &peak_arena);
+    }
+    st->reserved_tail[Z8_BHAF_RT_P3_SCALE_Q24]    = p3_q24;
+#else
     st->reserved_tail[Z8_BHAF_RT_P3_SCALE_Q24]    = is_p3 ? z8_bhaf_f32_bits_to_q24(bhdr[0x68u / 4u]) : 0u;
+#endif
     st->reserved_tail[Z8_BHAF_RT_ACTIVE_IN_W]     = in_w;
     st->reserved_tail[Z8_BHAF_RT_ACTIVE_IN_H]     = in_h;
+#ifdef Z8_WITH_POSE18
+    st->reserved_tail[Z8_BHAF_RT_ACTIVE_N_REGS]   = active_regs;
+#else
     st->reserved_tail[Z8_BHAF_RT_ACTIVE_N_REGS]   = is_p3 ? 6u : 5u;
+#endif
     st->reserved_tail[Z8_BHAF_RT_ACTIVE_FINE_C]   = fine_c;
     st->reserved_tail[Z8_BHAF_RT_ACTIVE_COARSE_C] = crs_c;
     st->reserved_tail[Z8_BHAF_RT_ACTIVE_P3_C]     = p3_c;
@@ -766,7 +876,11 @@ void z8_c2_hd_cache_bundle_meta(volatile z8_bhaf_state_t *st, const Z8M1U384ArmS
         ring->write_idx    = 0u;
         ring->in_w         = in_w;
         ring->in_h         = in_h;
+#ifdef Z8_WITH_POSE18
+        ring->n_regs       = active_regs;
+#else
         ring->n_regs       = is_p3 ? 6u : 5u;
+#endif
         ring->bundle_crc32 = m1->bundle_crc32;
         ring->zoom_pct     = st->reserved_tail[Z8_BHAF_RT_ZOOM_PCT_OVERRIDE];
         ring->version      = Z8_BHAF_RING_VERSION;
@@ -775,6 +889,17 @@ void z8_c2_hd_cache_bundle_meta(volatile z8_bhaf_state_t *st, const Z8M1U384ArmS
 }
 
 /* ---- what every bundle of Slot 36 needs ---- */
+#ifdef Z8_WITH_POSE18
+
+BH_F2_SEC
+int z8_c2_hd_face_ready(void) {
+    const volatile Z8M1U384ArmState *m1 =
+        (const volatile Z8M1U384ArmState *)(uintptr_t)Z8_M1_ARM_STATE_VA;
+    const volatile Z8Core2LoaderExtTelem *ext =
+        (const volatile Z8Core2LoaderExtTelem *)(uintptr_t)Z8_C2_EXT_TELEM_VA;
+    return m1->magic == Z8_M1_ARM_MAGIC && m1->active && ext->active_model == Z8_C2_MODEL_FACE_C2;
+}
+#endif
 
 BH_F2_SEC
 int z8_c2_hd_open(volatile z8_bhaf_state_t *st, uint32_t model, uint32_t subj, uint64_t *arena_va) {
@@ -833,6 +958,7 @@ int z8_c2_hd_open(volatile z8_bhaf_state_t *st, uint32_t model, uint32_t subj, u
 
 BH_F2_SEC
 uint32_t z8_c2_hd_dsp_va(uint64_t arm_va, uint32_t bytes) {
+    if (bytes < 64u) return 0u;
     uint32_t d0 = 0u, d1 = 0u;
     if (m1_rom_arm2dsp(0x60u, arm_va, &d0) != 0u ||
         m1_rom_arm2dsp(0x60u, arm_va + (uint64_t)(bytes - 64u), &d1) != 0u ||
@@ -841,18 +967,39 @@ uint32_t z8_c2_hd_dsp_va(uint64_t arm_va, uint32_t bytes) {
 }
 
 BH_F2_SEC
+#ifdef Z8_WITH_POSE18
+static int bh_crop_impl(volatile z8_bhaf_state_t *st, int32_t x0, int32_t y0, int32_t w, int32_t h,
+                  uint32_t in_w, uint32_t in_h, uint8_t *dst, z8_bhc_result_t *res,
+                  z8_pose18_serial_t *diag) {
+#else
 int z8_c2_hd_crop(volatile z8_bhaf_state_t *st, int32_t x0, int32_t y0, int32_t w, int32_t h,
                   uint32_t in_w, uint32_t in_h, uint8_t *dst, z8_bhc_result_t *res) {
+#endif
     uint32_t tap_seq = 0u, l0_w = 0u, l0_h = 0u, cv_fid = 0u;
     int32_t cv_fw = 384, cv_fh = 256;
     if (!z8_fp_bird_snapshot_l0(&tap_seq, &l0_w, &l0_h, &cv_fid, &cv_fw, &cv_fh) ||
         l0_w < 384u || l0_h < 256u) {
         st->crop_skips++;
+#ifdef Z8_WITH_POSE18
+        if (diag) diag->missing++;
+#endif
         return 0;
     }
+#ifdef Z8_WITH_POSE18
+    if (diag && diag->last_seq == tap_seq && tap_seq && diag->last_epoch == st->last_hil_gen) {
+        diag->repeated++;
+        diag->pace_event = 2u;
+        return -10;
+    }
+#endif
     st->last_l0_w = l0_w;
     st->last_l0_h = l0_h;
+#ifdef Z8_WITH_POSE18
+    uint8_t *room = diag && in_w == 384u && in_h == 256u ? z8_fp_pose_room(1) : (uint8_t *)0;
+    uint8_t *strip_scr = room ? room : z8_fp_bird_get_strip_scratch();
+#else
     uint8_t *strip_scr = z8_fp_bird_get_strip_scratch();
+#endif
     if (!strip_scr) { st->crop_skips++; return 0; }
 
     st->last_crop_x0 = (uint32_t)x0;
@@ -860,7 +1007,11 @@ int z8_c2_hd_crop(volatile z8_bhaf_state_t *st, int32_t x0, int32_t y0, int32_t 
     st->last_crop_w  = (uint32_t)w;
     st->last_crop_h  = (uint32_t)h;
 
+#ifdef Z8_WITH_POSE18
+    uint32_t strip_h = (room || in_w >= 576u) ? Z8_BHC_ALT_STRIP_H : Z8_BHC_DEFAULT_STRIP_H;
+#else
     uint32_t strip_h = (in_w >= 576u) ? Z8_BHC_ALT_STRIP_H : Z8_BHC_DEFAULT_STRIP_H;
+#endif
     uint32_t n_strips = in_h / strip_h;
     st->reserved_tail[Z8_BHAF_RT_ACTIVE_STRIPS] = n_strips;
 
@@ -870,6 +1021,12 @@ int z8_c2_hd_crop(volatile z8_bhaf_state_t *st, int32_t x0, int32_t y0, int32_t 
     bhc_ops.copy_strip_nv12 = bh_crop_copy_strip_nv12_cb;
     bhc_ops.dcache_civac    = bh_crop_civac_cb;
     bhc_ops.now_us          = bh_crop_now_us_cb;
+#ifdef Z8_WITH_POSE18
+    if (diag) {
+        bhc_ops.user = diag;
+        bhc_ops.yield_retry = z8_fp_pose_yield;
+    }
+#endif
 
     z8_bhc_req_t creq;
     bh_zero(&creq, (uint32_t)sizeof(creq));
@@ -882,7 +1039,29 @@ int z8_c2_hd_crop(volatile z8_bhaf_state_t *st, int32_t x0, int32_t y0, int32_t 
     creq.strip_h     = strip_h;
     creq.max_retries = Z8_BHC_MAX_RETRIES;
 
+#ifdef Z8_WITH_POSE18
+    if (diag) bh_zero(res, (uint32_t)sizeof(*res));
+    int cr = z8_hd_crop_frame(&bhc_ops, &creq, strip_scr,
+                      room ? Z8_P18_CROP_BYTES : Z8_BHC_A1A_WS_BYTES, dst, res);
+    if (diag) {
+        diag->crop_attempts += res->attempts_used;
+        diag->odd += res->odd_seq_events;
+        diag->tears += res->tear_events;
+        if (res->max_strip_hold_us > diag->crop_peak_hold) diag->crop_peak_hold = res->max_strip_hold_us;
+        if (cr == Z8_BHC_OK) {
+            diag->staged += (res->mode_used == Z8_BHC_MODE_FULL_NV12_L1);
+            diag->copy_us = res->phase_a_us;
+            diag->convert_us = res->phase_b_conv_us;
+            diag->burst_us = res->phase_b_burst_us;
+            diag->flush_us = res->flush_us;
+        } else {
+            diag->crop_fail++;
+        }
+    }
+    if (cr != Z8_BHC_OK) {
+#else
     if (z8_hd_crop_frame(&bhc_ops, &creq, strip_scr, Z8_BHC_A1A_WS_BYTES, dst, res) != Z8_BHC_OK) {
+#endif
         st->crop_skips++;
         return 0;
     }
@@ -897,6 +1076,14 @@ int z8_c2_hd_crop(volatile z8_bhaf_state_t *st, int32_t x0, int32_t y0, int32_t 
     st->crop_ok++;
     return 1;
 }
+
+#ifdef Z8_WITH_POSE18
+BH_F2_SEC
+int z8_c2_hd_crop(volatile z8_bhaf_state_t *st, int32_t x0, int32_t y0, int32_t w, int32_t h,
+                  uint32_t in_w, uint32_t in_h, uint8_t *dst, z8_bhc_result_t *res) {
+    return bh_crop_impl(st, x0, y0, w, h, in_w, in_h, dst, res, (z8_pose18_serial_t *)0);
+}
+#endif
 
 /* ---- people ---- */
 
@@ -956,12 +1143,26 @@ int z8_bhaf_people_slot36_exec_crop(
         st->active = 0u;
         return -2;
     }
-    /* Fail-closed while XM6 Core 2 is asleep or waking up (e.g., Video mode transition) */
-    if (*(const volatile uint32_t *)(uintptr_t)UINT64_C(0x0A02E7FA64) != 2u) {
+    /* Fail-closed while XM6 Core 2 is asleep or camera is in Menu/Playback (outside LiveView) */
+    if (*(const volatile uint32_t *)(uintptr_t)UINT64_C(0x0A02E7FA64) != 2u ||
+        z8_c2_hd_view_blocks_liveview()) {
         return 0;
+    }
+    {
+        uint32_t pre_seq = 0u, pre_w = 0u, pre_h = 0u, pre_fid = 0u;
+        int32_t pre_cw = 384, pre_ch = 256;
+        if (!z8_fp_bird_snapshot_l0(&pre_seq, &pre_w, &pre_h, &pre_fid, &pre_cw, &pre_ch) ||
+            pre_w < 384u || pre_h < 256u ||
+            (pre_seq != 0u && pre_seq == st->reserved6[2])) {
+            return 0;
+        }
     }
 
     uint64_t arena_va = 0u;
+#ifdef Z8_WITH_POSE18
+    /* A Pose failure must not fall through to a second dispatch in the same tick. */
+    if ((st->ctrl_flags & Z8_BHAF_CTRL_DISARM_REQ) != 0u) return 0;
+#endif
     int orc = z8_c2_hd_open(st, Z8_C2_MODEL_FACE_C2, Z8_C2_SUBJ_PEOPLE, &arena_va);
     if (orc < 0) return orc;
     Z8M1U384ArmState *m1 = (Z8M1U384ArmState *)(uintptr_t)Z8_M1_ARM_STATE_VA;
@@ -994,12 +1195,25 @@ int z8_bhaf_people_slot36_exec_crop(
 
     z8_bhc_result_t cres;
     if (!z8_c2_hd_crop(st, cv_x0, cv_y0, cv_w, cv_h, in_w, in_h, (uint8_t *)(uintptr_t)img_arm_va, &cres)) return 0;
+    if (z8_subject_in_effect() != Z8_C2_SUBJ_PEOPLE || !m1->active ||
+        ext->active_model != Z8_C2_MODEL_FACE_C2 || z8_c2_hd_view_blocks_liveview() ||
+        (cres.tap_seq != 0u && cres.tap_seq == st->reserved6[2])) {
+        return 0;
+    }
     uint32_t crop_us = cres.total_us;
 
-    uint32_t next_seq = m1->seq + 1u;
+    z8_bhaf_c2_ipc_t *ipc = (z8_bhaf_c2_ipc_t *)(uintptr_t)Z8_BHAF_C2_IPC_VA;
+    if (ipc->dsp_va == 0u) {
+        ipc->dsp_va = z8_c2_hd_dsp_va(Z8_BHAF_C2_IPC_VA, 512u);
+        if (ipc->dsp_va == 0u) {
+            st->last_err = 0x304u;
+            return -8;
+        }
+    }
+    uint32_t next_seq = ipc->seq + 1u;
     if (next_seq == 0u) next_seq = 1u;
-    m1->seq = next_seq;
-    Z8M1U384ModeBReq *mreq = &m1->req;
+    ipc->seq = next_seq;
+    Z8M1U384ModeBReq *mreq = &ipc->req;
     bh_zero(mreq, (uint32_t)sizeof(Z8M1U384ModeBReq));
     mreq->magic              = Z8_M1_REQ_MAGIC;
     mreq->version            = Z8_M1_ABI_VERSION;
@@ -1012,19 +1226,42 @@ int z8_bhaf_people_slot36_exec_crop(
     mreq->runtime_obj_dsp_va = m1->state_dsp_va + 0x300u;
     mreq->reserved[0]        = Z8_C2_REQ_KIND_BC2U;
 
-    uint32_t req_dsp = m1->state_dsp_va + 0x100u, resp_dsp = m1->state_dsp_va + 0x140u;
+    uint32_t req_dsp = ipc->dsp_va, resp_dsp = ipc->dsp_va + 0x40u;
     uint32_t dt_us = 0u, dsp_st = 0xDEADBEEFu;
     st->c2_submits++;
     m1->slot36_submits++;
-    int s36_rc = z8_xm6_c2_submit_slot36_sync(req_dsp, resp_dsp, &m1->req, &m1->resp, &dt_us, &dsp_st);
+    int s36_rc = z8_xm6_c2_submit_slot36_sync(req_dsp, resp_dsp, &ipc->req, &ipc->resp, &dt_us, &dsp_st);
     st->last_dsp_st = dsp_st;
     st->c2_last_us  = dt_us;
-    st->reserved_tail[Z8_BHAF_RT_LAST_NEUPRO_RC] = m1->resp.neupro_rc;
-    if (s36_rc != 0 || dsp_st != 0u || m1->resp.magic != Z8_M1_RESP_MAGIC || m1->resp.status != 0u) {
+    st->reserved_tail[Z8_BHAF_RT_LAST_NEUPRO_RC] = ipc->resp.neupro_rc;
+#ifdef Z8_WITH_POSE18
+    if (s36_rc != 0 || dsp_st != 0u || ipc->resp.magic != Z8_M1_RESP_MAGIC ||
+        ipc->resp.version != Z8_M1_ABI_VERSION || ipc->resp.seq != next_seq || ipc->resp.status != 0u) {
+        if (s36_rc == -5 && z8_subject_in_effect() != Z8_C2_SUBJ_PEOPLE) {
+            return 0;
+        }
+        /* A late DSP completion can still own the image and the registry.
+         * Let the ordinary quiesce/Slot 29 recovery path release that ownership.
+         * A busy, sleeping or reset Core 2 remains a transient failure. */
+        if (s36_rc == -14 || s36_rc == -15 || s36_rc == 0) {
+            if (s36_rc == -15 && st->reserved6[0] < Z8_BHAF_MAX_LV_REARM_RETRIES) {
+                st->reserved6[1] = 1u;
+            }
+            st->ctrl_flags = Z8_BHAF_CTRL_DISARM_REQ;
+            st->active = 0u;
+            z8_fhb1_on_disarm_req();
+        }
         st->c2_errors++;
         m1->frames_err++;
         st->last_err = (s36_rc != 0) ? (uint32_t)(0x200u | ((uint32_t)(-s36_rc) & 0xFFu))
-                                     : (dsp_st ? dsp_st : m1->resp.status);
+                                     : (dsp_st ? dsp_st : (ipc->resp.status ? ipc->resp.status : 0x210u));
+#else
+    if (s36_rc != 0 || dsp_st != 0u || ipc->resp.magic != Z8_M1_RESP_MAGIC || ipc->resp.status != 0u) {
+        st->c2_errors++;
+        m1->frames_err++;
+        st->last_err = (s36_rc != 0) ? (uint32_t)(0x200u | ((uint32_t)(-s36_rc) & 0xFFu))
+                                     : (dsp_st ? dsp_st : ipc->resp.status);
+#endif
         return -9;
     }
 
@@ -1037,6 +1274,9 @@ int z8_bhaf_people_slot36_exec_crop(
     st->c2_completes++;
     st->worker_ticks++;
     st->active = 1u;
+    st->reserved6[0] = 0u;
+    st->reserved6[1] = 0u;
+    st->reserved6[2] = cres.tap_seq;
 
     const int16_t *coarse_p = (const int16_t *)(uintptr_t)(arena_va + off_coarse);
     const int16_t *fine_p   = (const int16_t *)(uintptr_t)(arena_va + off_fine);
@@ -1053,4 +1293,182 @@ int z8_bhaf_people_slot36_exec_crop(
     return 1;
 }
 
+#ifdef Z8_WITH_POSE18
+
+extern const int16_t *z8_fp_pose_read_output(const int16_t *, size_t);
+
+BH_F2_SEC
+int z8_bhaf_people_slot36_exec_pose_crop(
+    void           *user,
+    int32_t         cv_x0,
+    int32_t         cv_y0,
+    int32_t         cv_w,
+    int32_t         cv_h,
+    const int16_t **out_pose_i16,
+    uint32_t       *out_scale_q24,
+    uint32_t       *out_crop_us,
+    uint32_t       *out_c2_us
+) {
+    (void)user;
+    volatile z8_bhaf_state_t *st = z8_c2_hd_state();
+    if (!st || !out_pose_i16) return -1;
+    *out_pose_i16 = (const int16_t *)0;
+
+    uint32_t pv   = *(const volatile uint32_t *)(uintptr_t)Z8_DRAM_PHOTO_VIDEO_SW_VA;
+    uint32_t subj = z8_subject_in_effect();
+    st->last_subj_mode = subj;
+    if ((pv != 0u && pv != 1u) || subj != Z8_C2_SUBJ_PEOPLE) {
+        st->active = 0u;
+        return -2;
+    }
+    if (*(const volatile uint32_t *)(uintptr_t)UINT64_C(0x0A02E7FA64) != 2u ||
+        z8_c2_hd_view_blocks_liveview()) {
+        return 0;
+    }
+
+    uint64_t arena_va = 0u;
+    /* A Pose failure must not fall through to a second dispatch in the same tick. */
+    if ((st->ctrl_flags & Z8_BHAF_CTRL_DISARM_REQ) != 0u) return 0;
+    int orc = z8_c2_hd_open(st, Z8_C2_MODEL_FACE_C2, Z8_C2_SUBJ_PEOPLE, &arena_va);
+    if (orc < 0) return orc;
+
+    /* Fail-closed if loaded FACE_C2.BIN is legacy 5-reg instead of 8-reg BC2U v7 */
+    uint32_t n_regs   = st->reserved_tail[Z8_BHAF_RT_ACTIVE_N_REGS];
+    uint32_t in_w     = st->reserved_tail[Z8_BHAF_RT_ACTIVE_IN_W];
+    uint32_t in_h     = st->reserved_tail[Z8_BHAF_RT_ACTIVE_IN_H];
+    uint32_t pose_c   = st->reserved_tail[Z8_BHAF_RT_ACTIVE_P3_C];
+    uint32_t off_pose = st->reserved_tail[Z8_BHAF_RT_OFF_P3];
+    uint32_t p_q24    = st->reserved_tail[Z8_BHAF_RT_P3_SCALE_Q24];
+    if (n_regs != 8u || in_w != 384u || in_h != 256u || pose_c != 120u || off_pose == 0u || p_q24 == 0u) {
+        return 0;
+    }
+
+    Z8M1U384ArmState *m1 = (Z8M1U384ArmState *)(uintptr_t)Z8_M1_ARM_STATE_VA;
+    Z8Core2LoaderExtTelem *ext = (Z8Core2LoaderExtTelem *)(uintptr_t)Z8_C2_EXT_TELEM_VA;
+
+    uint32_t img_bytes = 3u * in_w * in_h;
+    uint32_t sz_in     = (((3u * in_h * in_w + in_w) * 2u) + 63u) & ~63u;
+    uint32_t ovl_off   = ((sz_in + 4095u) & ~4095u) + 0x1000u;
+    uint32_t pose_bytes = pose_c * (in_h >> 3) * (in_w >> 3) * 2u;
+    if (ovl_off > 3335872u - 64u - img_bytes || (off_pose & 63u) ||
+        off_pose < ovl_off + img_bytes || off_pose > 3335872u - 64u - pose_bytes) {
+        st->last_err = 0x302u;
+        return -7;
+    }
+    uint64_t img_arm_va = arena_va + (uint64_t)ovl_off;
+    uint32_t img_dsp_va = z8_c2_hd_dsp_va(img_arm_va, img_bytes);
+    if (img_dsp_va == 0u) {
+        st->last_err = 0x303u;
+        return -8;
+    }
+    st->reserved_tail[Z8_BHAF_RT_IMG_BUF_MODE] = 3u;
+    st->reserved_tail[Z8_BHAF_RT_IMG_ARM_LO]   = (uint32_t)(img_arm_va & 0xFFFFFFFFu);
+    st->reserved_tail[Z8_BHAF_RT_IMG_DSP_VA]   = img_dsp_va;
+
+    z8_bhc_result_t cres;
+    z8_pose18_serial_t *diag = z8_pose18_serial();
+    if (!diag) return 0;
+    uint32_t epoch = st->last_hil_gen;
+    int crc = bh_crop_impl(st, cv_x0, cv_y0, cv_w, cv_h, in_w, in_h,
+                           (uint8_t *)(uintptr_t)img_arm_va, &cres, diag);
+    if (crc <= 0) return crc;
+    if (epoch != st->last_hil_gen || !z8_bhaf_people_serial_active() ||
+        (st->ctrl_flags & Z8_BHAF_CTRL_DISARM_REQ) || !z8_pose18_serial() ||
+        !z8_c2_hd_face_ready() || z8_c2_hd_view_blocks_liveview()) {
+        diag->discarded++;
+        return 0;
+    }
+    uint32_t crop_us = cres.total_us;
+
+    z8_bhaf_c2_ipc_t *ipc = (z8_bhaf_c2_ipc_t *)(uintptr_t)Z8_BHAF_C2_IPC_VA;
+    if (ipc->dsp_va == 0u) {
+        ipc->dsp_va = z8_c2_hd_dsp_va(Z8_BHAF_C2_IPC_VA, 512u);
+        if (ipc->dsp_va == 0u) {
+            st->last_err = 0x304u;
+            return -8;
+        }
+    }
+    uint32_t next_seq = ipc->seq + 1u;
+    if (next_seq == 0u) next_seq = 1u;
+    ipc->seq = next_seq;
+    Z8M1U384ModeBReq *mreq = &ipc->req;
+    bh_zero(mreq, (uint32_t)sizeof(Z8M1U384ModeBReq));
+    mreq->magic              = Z8_M1_REQ_MAGIC;
+    mreq->version            = Z8_M1_ABI_VERSION;
+    mreq->seq                = next_seq;
+    mreq->flags              = Z8_M1_REQ_FLAG_CHECK_VTABLE |
+                               Z8_M1_REQ_FLAG_POSE_PATH |
+                               (m1->rt_inited ? 0u : Z8_M1_REQ_FLAG_INIT_RT);
+    mreq->in_img_dsp_va      = img_dsp_va;
+    mreq->bundle_dsp_va      = m1->bundle_dsp_va;
+    mreq->bundle_bytes       = m1->bundle_bytes;
+    mreq->runtime_obj_dsp_va = m1->state_dsp_va + 0x300u;
+    mreq->reserved[0]        = Z8_C2_REQ_KIND_BC2U;
+
+    uint32_t req_dsp = ipc->dsp_va, resp_dsp = ipc->dsp_va + 0x40u;
+    uint32_t dt_us = 0u, dsp_st = 0xDEADBEEFu;
+    st->c2_submits++;
+    m1->slot36_submits++;
+    int s36_rc = z8_xm6_c2_submit_slot36_sync(req_dsp, resp_dsp, &ipc->req, &ipc->resp, &dt_us, &dsp_st);
+    st->last_dsp_st = dsp_st;
+    st->c2_last_us  = dt_us;
+    st->reserved_tail[Z8_BHAF_RT_LAST_NEUPRO_RC] = ipc->resp.neupro_rc;
+    if (s36_rc != 0 || dsp_st != 0u || ipc->resp.magic != Z8_M1_RESP_MAGIC ||
+        ipc->resp.version != Z8_M1_ABI_VERSION || ipc->resp.seq != next_seq || ipc->resp.status != 0u) {
+        if (s36_rc == -5 && z8_subject_in_effect() != Z8_C2_SUBJ_PEOPLE) {
+            return 0;
+        }
+        /* A late DSP completion can still own the image and the registry.
+         * Let the ordinary quiesce/Slot 29 recovery path release that ownership.
+         * A busy, sleeping or reset Core 2 remains a transient failure. */
+        if (s36_rc == -14 || s36_rc == -15 || s36_rc == 0) {
+            if (s36_rc == -15 && st->reserved6[0] < Z8_BHAF_MAX_LV_REARM_RETRIES) {
+                st->reserved6[1] = 1u;
+            }
+            st->ctrl_flags = Z8_BHAF_CTRL_DISARM_REQ;
+            st->active = 0u;
+            z8_fhb1_on_disarm_req();
+        }
+        st->c2_errors++;
+        m1->frames_err++;
+        st->last_err = (s36_rc != 0) ? (uint32_t)(0x200u | ((uint32_t)(-s36_rc) & 0xFFu))
+                                     : (dsp_st ? dsp_st : (ipc->resp.status ? ipc->resp.status : 0x210u));
+        return -9;
+    }
+
+    if (!m1->rt_inited) ext->t_first_infer_us = dt_us;
+    m1->rt_inited = 1u;
+    m1->stage_reached = Z8_M1_STAGE_INFER;
+    m1->frames_ok++;
+    m1->slot36_completes++;
+    ext->t_last_infer_us = dt_us;
+    st->c2_completes++;
+    st->worker_ticks++;
+    st->active = 1u;
+    st->reserved6[0] = 0u;
+    st->reserved6[1] = 0u;
+
+    const int16_t *pose_p = (const int16_t *)(uintptr_t)(arena_va + off_pose);
+    /* Issued only after matching completion. Keep the original transfer
+     * contract for otherwise valid buffers outside the cached window. */
+    const int16_t *cpu = z8_fp_pose_read_output(pose_p, pose_bytes);
+    if (!cpu) bh_civac((void *)(uintptr_t)pose_p, pose_bytes);
+    if (epoch != st->last_hil_gen || !z8_bhaf_people_serial_active() ||
+        (st->ctrl_flags & Z8_BHAF_CTRL_DISARM_REQ) || !z8_pose18_serial()) {
+        diag->discarded++;
+        return 0;
+    }
+    diag->tensor_mapped += (cpu != (const int16_t *)0);
+    diag->pace_event = 1u;
+    diag->last_seq = cres.tap_seq;
+    diag->last_source = cres.cv_fid;
+    diag->last_epoch = epoch;
+    *out_pose_i16 = cpu ? cpu : pose_p;
+    if (out_scale_q24) *out_scale_q24 = p_q24;
+    if (out_crop_us)   *out_crop_us   = crop_us;
+    if (out_c2_us)     *out_c2_us     = dt_us;
+    return 1;
+}
+
+#endif
 #endif /* !Z8_BHAF_HOST_TEST */

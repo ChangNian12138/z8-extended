@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""The two pictures of lut-dial, 72 x 36 pixels in 8-bit gray like the stock ones.
+"""The two LUT pictures and the photo AF i-menu tiles, in 8-bit gray.
 
 lut_dial_icon_lut is a cube and the letters LUT, drawn here. lut_dial_icon_both is that cube in front of
 the stock picture of Picture Control. The stock part comes from the user's firmware when the module is
@@ -41,14 +41,15 @@ def draw(shapes):
 
 
 def encode(pixels):
+    width, height = len(pixels[0]), len(pixels)
     def chunk(kind, data):
         return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
     raw = b''.join(bytes([0, *row]) for row in pixels)
-    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', W, H, 8, 0, 0, 0, 0))
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 0, 0, 0, 0))
             + chunk(b'IDAT', zlib.compress(raw, 9)) + chunk(b'IEND', b''))
 
 
-def decode(png):
+def decode(png, width=W, height=H):
     """Pixels of an 8-bit gray PNG of this size."""
     if png[:8] != b'\x89PNG\r\n\x1a\n':
         raise ValueError('The stock picture is not a PNG file')
@@ -61,12 +62,12 @@ def decode(png):
             head = body
         elif kind == b'IDAT':
             data += body
-    if head != struct.pack('>IIBBBBB', W, H, 8, 0, 0, 0, 0):
+    if head != struct.pack('>IIBBBBB', width, height, 8, 0, 0, 0, 0):
         raise ValueError('The stock picture has another size or format')
-    raw, rows, above = zlib.decompress(data), [], [0] * W
-    for y in range(H):
-        kind, *line = raw[y * (W + 1):(y + 1) * (W + 1)]
-        for x in range(W):
+    raw, rows, above = zlib.decompress(data), [], [0] * width
+    for y in range(height):
+        kind, *line = raw[y * (width + 1):(y + 1) * (width + 1)]
+        for x in range(width):
             a, b, c = line[x - 1] if x else 0, above[x], above[x - 1] if x else 0
             p = a + b - c
             paeth = min((abs(p - a), 0, a), (abs(p - b), 1, b), (abs(p - c), 2, c))[2]
@@ -122,7 +123,33 @@ def stock_icon(stock, number):
     return bytes(stock[address - BASE:address - BASE + size])
 
 
+# Stock C 3.11 photo i-menu drawings. Subject indices follow SettingDB, not list order.
+AREAS = (0x996, 0x991, 0x98F, 0x15B8, 0x15BA, 0x14C2)
+SUBJECTS = (0x576, 0xA6F, 0xA73, 0xA75, 0xA71, 0x1692, 0x168F)
+
+
+def glyph(stock, number):
+    png = stock_icon(stock, number)
+    width = struct.unpack_from('>I', png, 16)[0]
+    if width not in (24, 40, 46, 64):
+        raise ValueError('Unexpected AF glyph width')
+    rows = decode(png, width, 32)
+    used = [x for x in range(width) if any(row[x] for row in rows)]
+    if not used:
+        raise ValueError('Empty AF glyph')
+    return [row[used[0]:used[-1] + 1] for row in rows]
+
+
 def icon(name, stock):
+    if name.startswith('af_tile_'):
+        area, subject = map(int, name.split('_')[2:])
+        left, right = glyph(stock, AREAS[area]), glyph(stock, SUBJECTS[subject])
+        # Each native content widget is 96 x 32. Keep the original vertical alignment.
+        remaining = 96 - len(left[0]) - len(right[0]) - 4
+        if remaining < 0:
+            raise ValueError('AF glyphs exceed the native tile')
+        return encode([[0] * (remaining // 2) + a + [0] * 4 + b + [0] * (remaining - remaining // 2)
+                       for a, b in zip(left, right)])
     lut = draw(CUBE + LETTERS)
     if name == 'lut_dial_icon_lut':
         return encode(lut)

@@ -16,7 +16,7 @@ Key differences vs upstream dynamic WLM capsule:
     receipt (`photo_menu_tables.json`) + exact 2 RAM init patch builders:
       1. 0xA028F5670 (file 0x4C00670, 8 B): parent descriptor ptr -> &v71r7_photo_parent_desc
       2. 0xA02917D00 (file 0x4C22D00, 96 B): child_state(0x5D6, &v71r7_lut_child_vector, &v71r7_lut_child_desc)
-  - Audits 100% of zh-CN, zh-TW, and JA strings in `photo_ui.c` against our
+  - Audits 100% of zh-CN, zh-TW, and JA strings in the browser and shared LUT labels against the
     Stage 3 font set (`Font[2]/Font[0]/Font[13] + Font[18] + cjk_ext_1 + cjk_ext_2`),
     requiring 0 missing glyphs!
 """
@@ -155,7 +155,7 @@ def extract_stock_font(main_bytes: bytes, font_idx: int) -> bytes:
 
 def audit_stage3_cjk_glyphs(main_bytes: bytes, ui_source: str,
                             cjk1_path: Path, cjk2_path: Path) -> Dict:
-    """Verify 0 missing glyphs across ALL zh-CN, zh-TW, and JA strings in photo_ui.c."""
+    """Verify 0 missing glyphs across ALL zh-CN, zh-TW, and JA strings in the browser and shared labels."""
     f0 = parse_hif_cmap(extract_stock_font(main_bytes, 0))    # zh-TW stock
     f2 = parse_hif_cmap(extract_stock_font(main_bytes, 2))    # zh-CN stock
     f13 = parse_hif_cmap(extract_stock_font(main_bytes, 13))  # JA stock
@@ -414,14 +414,14 @@ def build_lut_child_state_template(main_bytes: bytes) -> bytes:
 
 
 def build_ram_init_patches(main_bytes: bytes, parent_desc_va: int,
-                           lut_vector_va: int, lut_desc_va: int) -> List[Dict]:
+                           lut_vector_va: int, lut_desc_va: int, *, bank=(BANK2_LO, BANK2_HI)) -> List[Dict]:
     """Build the exact 2 RAM init patches for Stage 1 once Bank 2 ELF symbols are linked."""
-    require(BANK2_LO <= parent_desc_va < BANK2_HI and (parent_desc_va & 7) == 0,
-            f"v71r7_photo_parent_desc VA out of Bank 2: {parent_desc_va:#x}")
-    require(BANK2_LO <= lut_vector_va < BANK2_HI and (lut_vector_va & 7) == 0,
-            f"v71r7_lut_child_vector VA out of Bank 2: {lut_vector_va:#x}")
-    require(BANK2_LO <= lut_desc_va < BANK2_HI and (lut_desc_va & 7) == 0,
-            f"v71r7_lut_child_desc VA out of Bank 2: {lut_desc_va:#x}")
+    require(bank[0] <= parent_desc_va < bank[1] and (parent_desc_va & 7) == 0,
+            f"v71r7_photo_parent_desc VA out of linked LUT range: {parent_desc_va:#x}")
+    require(bank[0] <= lut_vector_va < bank[1] and (lut_vector_va & 7) == 0,
+            f"v71r7_lut_child_vector VA out of linked LUT range: {lut_vector_va:#x}")
+    require(bank[0] <= lut_desc_va < bank[1] and (lut_desc_va & 7) == 0,
+            f"v71r7_lut_child_desc VA out of linked LUT range: {lut_desc_va:#x}")
 
     p1_old = read_main(main_bytes, PARENT_POINTER, 8)
     require(p1_old == struct.pack("<Q", PARENT_ORIG), "PARENT_POINTER preimage mismatch")
@@ -627,8 +627,10 @@ def generate(stage0_path: Path, ui_c_path: Path, cjk1_path: Path, cjk2_path: Pat
              out_c: Path, out_json: Path) -> Dict:
     main_bytes = stage0_path.read_bytes()
     preimages = verify_stage0_preimages(main_bytes)
+    shared = HERE.parents[2] / "core/runtime/lut"
+    sources = (ui_c_path, shared / "photo_text.h", shared / "photo_text.c")
     glyph_audit = audit_stage3_cjk_glyphs(
-        main_bytes, ui_c_path.read_text(encoding="utf-8"), cjk1_path, cjk2_path
+        main_bytes, "\n".join(p.read_text(encoding="utf-8") for p in sources), cjk1_path, cjk2_path
     )
     c_source, table_sizes = generate_c_source(main_bytes)
     child_state_tpl = build_lut_child_state_template(main_bytes)

@@ -10,6 +10,19 @@
     "distribution_policy": "external-only (not forked or vendored in z8-extended)",
     "about_nfp_omitted": true
   },
+  "private_zero_ranges": [
+    {"name": "q3_stash", "lo": "0x40952000", "hi": "0x40953000"},
+    {"name": "og_state", "lo": "0x4096F000", "hi": "0x40970000"},
+    {"name": "ap_state", "lo": "0x4097F000", "hi": "0x40980000"},
+    {"name": "pixelshift_worker", "lo": "0x409ED000", "hi": "0x409F0000"},
+    {"name": "heif_retouch_rw", "lo": "0x409FDF00", "hi": "0x409FE000"},
+    {"name": "precapture_fail", "lo": "0x409FE000", "hi": "0x409FF000"},
+    {"name": "area_overlay_rw", "lo": "0x40A11F80", "hi": "0x40A12000"},
+    {"name": "stars_flag", "lo": "0x40A40000", "hi": "0x40A40001"},
+    {"name": "area_hlg_rw", "lo": "0x40AF9F80", "hi": "0x40AFA000"},
+    {"name": "area_trim_rw", "lo": "0x40B0D000", "hi": "0x40B0D020"},
+    {"name": "log_priv", "lo": "0x40B0E000", "hi": "0x40B0F100"}
+  ],
   "relocations": [
     {
       "id": "r1_heif_base",
