@@ -1077,10 +1077,22 @@ static void test_burst10_immediate_playback(void)
     atomic_store(&e.hold_grade_for_playback, 0);
     assert(pb_handoff_us < 5000u && "Playback press MUST be 0 ms non-blocking!");
 
-    /* Stay in Playback long enough for active XM6 job(s) to finish safely & hit commit deferral! */
-    host_sleep_ms(&e, 160u);
+    /* The host grade runs the full image pipeline under sanitizers. Wait for
+     * an observed deferral, keeping at least the original 160 ms of playback.
+     * The first grade was held, so no commit is allowed anywhere in this window. */
     Z8HdfAsyncTelem t_pb;
-    z8_hdf_async_get_telem(&eng, &t_pb);
+    uint64_t elapsed;
+    do {
+        host_sleep_ms(&e, 2u);
+        z8_hdf_async_get_telem(&eng, &t_pb);
+        assert(t_pb.committed_total == 0u);
+        elapsed = host_time_us(&e) - pb_t0;
+    } while (elapsed < 160000u ||
+             (!t_pb.playback_defer_commits && elapsed < 3000000u));
+    if (!t_pb.playback_defer_commits)
+        fprintf(stderr, "Playback timeout: started=%u in_flight=%u queue=%u errors=%u last=%u\n",
+                atomic_load(&e.xm6_started_count), atomic_load(&e.xm6_in_flight),
+                t_pb.queue_depth, t_pb.commit_errors, (unsigned)t_pb.last_error);
     assert(t_pb.playback_priority == 1u);
     assert(t_pb.playback_yields >= 1u);
     assert(t_pb.playback_defer_commits >= 1u && "Graded job(s) MUST defer commit while Playback is open!");
