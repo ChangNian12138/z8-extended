@@ -582,7 +582,9 @@ static void *mock_linux_daemon_main(void *arg)
                     ls->linux_state = ZR_AD_ST_SYNTH_LIVE;
                     uint32_t exp_bseq = 1u;
                     for (uint32_t fi = 0u; fi < bcnt && !mc->abort_flag && atomic_load(&e->linux_daemon_alive); ++fi) {
-                        snprintf((char *)ls->err_detail, 24, "SYNTH %u/%u", fi + 1u, bcnt);
+                        char progress[sizeof(ls->err_detail)];
+                        snprintf(progress, sizeof(progress), "SYNTH %u/%u", fi + 1u, bcnt);
+                        mock_publish_text(ls->err_detail, progress, sizeof(progress));
                         ls->synth_ready_frame = fi;
                         uint32_t fgot = 0u, fexp = 0u;
                         while (atomic_load(&e->linux_daemon_alive) && !mc->abort_flag) {
