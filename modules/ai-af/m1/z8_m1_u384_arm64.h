@@ -138,6 +138,7 @@ extern "C" {
 #define Z8_M1_RESTORE_SLOT29_INFLIGHT 3u /* Recovery Slot 29 currently executing on Core 2 */
 #define Z8_M1_RESTORE_OK              4u /* Stock Slot 31/32 cleanly restored & active     */
 #define Z8_M1_RESTORE_FAILED          5u /* Fail-closed: staying in safe 0-box PING bypass */
+#define Z8_M1_RESTORE_WRITING         6u /* A bundle or the stock QDATA is being written   */
 
 /* Restore error codes (restore_err) */
 #define Z8_M1_RERR_OK             0u
@@ -210,6 +211,8 @@ extern "C" {
 
 /* Tag in Z8M1U384ModeBReq.reserved[1] for stock-coalesced active-30Hz cached PING */
 #define Z8_M1_PING_TAG_ACTIVE_CACHE 0x30485A50u
+/* The same for a stock Slot 31/32 that comes while its QDATA are being written: no boxes */
+#define Z8_M1_PING_TAG_WRITING      0x31485A50u
 
 /* ============================================================================
  * 2. Primary 1,024-Byte Control + IPC Block ('M1B1' @ 0x0A1171E400)
@@ -422,6 +425,7 @@ void pb_m1_mirror_sibling(uint32_t is_ani_primary, void *sibling_ctx, uint8_t *d
 /* Active 30 Hz progression entry points (called by CPU1 30 Hz worker loop in z8_faceprio_worker.c) */
 uint64_t z8_m1_slot29_arm_va(uint64_t p);
 void z8_m1_on_core2_start(void);
+void z8_m1_give_stock_data_back(void);
 void z8_m1_slot29_to_arm(uint64_t s29_in);
 int z8_m1_u384_active_is_armed(void);
 int z8_m1_u384_active_tick(uint32_t *out_sleep_ms);

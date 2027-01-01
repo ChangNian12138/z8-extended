@@ -259,6 +259,28 @@ static inline void z8_rg_dsb_sy(void)  { __atomic_thread_fence(__ATOMIC_SEQ_CST)
 static inline void z8_rg_yield(void)   { __atomic_thread_fence(__ATOMIC_RELAXED); }
 #endif
 
+/* Status word of the stock request for Slot 29 (0x40FE85E4): PENDING from the hook before the submit, then the
+ * answer from the DSP framework. Until the answer is 0 the stock networks are not up, and the stock asks again
+ * with the next picture. In that time none of our jobs runs on Core 2, so the hook finds it idle. */
+#define Z8_AI_STOCK_START_STATUS_VA UINT64_C(0x0A03BD21C8)
+#define Z8_AI_STOCK_START_PENDING   0xDEADBEEFu
+
+static inline void z8_ai_rg_stock_start_begin(void) {
+#if Z8_AI_RG_BAREMETAL
+    __atomic_store_n((volatile uint32_t *)(uintptr_t)Z8_AI_STOCK_START_STATUS_VA,
+                     Z8_AI_STOCK_START_PENDING, __ATOMIC_SEQ_CST);
+    z8_rg_dmb_ish();
+#endif
+}
+static inline int z8_ai_rg_stock_starting(void) {
+#if Z8_AI_RG_BAREMETAL
+    return __atomic_load_n((const volatile uint32_t *)(uintptr_t)Z8_AI_STOCK_START_STATUS_VA,
+                           __ATOMIC_SEQ_CST) != 0u;
+#else
+    return 0;
+#endif
+}
+
 #ifdef Z8_AI_RG_DECL_ONLY
 volatile Z8AiResGuardState *z8_ai_rg_state(void);
 void z8_ai_rg_reset_all(volatile Z8AiResGuardState *rg);
