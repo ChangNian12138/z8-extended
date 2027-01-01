@@ -211,6 +211,12 @@ typedef struct Z8AdPublishedText {
     char bytes[17];
 } Z8AdPublishedText;
 
+typedef struct Z8AdProbeScratch {
+    uint8_t exif_buf[4096];
+    int64_t back_ms[60];
+    int64_t fwd_ms[60];
+} Z8AdProbeScratch;
+
 typedef struct Z8AirDropSession {
     uint32_t initialized;
     Z8AdHal  hal;
@@ -301,6 +307,7 @@ typedef struct Z8AirDropSession {
     uint64_t resident_epoch;
     uint32_t resident_meta_crc;
     uint8_t  resident_source;        /* NONE until all bytes are consumed */
+    Z8AdProbeScratch probe_scratch;  /* GUI-side scratch for z8_airdrop_open() */
 } Z8AirDropSession;
 
 /* ---- Format & pure state helpers ---- */

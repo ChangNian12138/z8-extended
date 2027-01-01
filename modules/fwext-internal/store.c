@@ -960,7 +960,7 @@ void fx_step(void) {
 /* Only calls from the extension use this interface. Files outside the
  * allowlist, including SAFE.FLAG, are always physical. */
 static const char *relative(const char *p) {
-    if (!p || (*p != 'A' && *p != 'B') || !prefix(p + 1, ":\\FWEXT"))
+    if (!p || (fold(*p) != 'A' && fold(*p) != 'B') || !prefix(p + 1, ":\\FWEXT"))
         return NULL;
     return !p[8] ? p + 8 : p[8] == '\\' ? p + 9 : NULL;
 }
@@ -1175,7 +1175,7 @@ static U change(const char *name, const char *dest) {
     if (!take())
         return FAIL;
     U rc = FAIL;
-    if (!current() || !GET(s.active) || s.writer || GET(s.request))
+    if (!current() || !GET(s.active) || s.readonly || s.writer || GET(s.request))
         goto out;
     stage();
     int i = find(s.stage, s.count, name);
@@ -1200,7 +1200,7 @@ U fx_remove(const char *p) {
     const char *n = relative(p);
     if (!GET(s.active) || !n || !allowed(n))
         return card_remove(p);
-    return writable(n) ? change(n, NULL) : FAIL;
+    return writable(n) && !generation(n) ? change(n, NULL) : FAIL;
 }
 U fx_rename(const char *p, const char *q) {
     const char *n = relative(p), *m = relative(q);

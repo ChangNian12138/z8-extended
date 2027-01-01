@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
 # Compile and execute pure-C Host ASan+UBSan unit tests across core/ and modules/.
+# Requires clang (firmware sources use Clang's __attribute__((minsize))).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -275,7 +276,7 @@ echo "[3/9] Host ASan+UBSan: modules/lut-3d Photo Menu Row 47 (Page 0x5D6)"
 "$TMPDIR_TESTS/test_photo_menu_host"
 
 echo "[4/9] Host ASan+UBSan: modules/filmsim-hdf (CEVA-XM6 Bridge + 3-Style HDF + Zf Grain + Auto Review)"
-bash "$ROOT/modules/filmsim-hdf/tests/run_xm6_bridge_test.sh"
+CC="$CC" bash "$ROOT/modules/filmsim-hdf/tests/run_xm6_bridge_test.sh"
 "$CC" "${ASAN_FLAGS[@]}" -pthread -DFILMSIM_HOST_TEST=1 \
   -I"$ROOT/modules/filmsim-hdf/src/include" \
   -I"$ROOT/modules/filmsim-hdf/src/photo" \
@@ -835,6 +836,12 @@ echo "Host ASan+UBSan: CEVA-XM6 Core 2 Slot 36 unified/HD runtime (z8_m1_u384_xm
   "$ROOT/modules/face-priority/xm6_neupro/src/z8_m1_u384_xm6_runtime.c" \
   -o "$TMPDIR_TESTS/test_xm6_c2_runtime_host"
 "$TMPDIR_TESTS/test_xm6_c2_runtime_host"
+"$CC" "${ASAN_FLAGS[@]}" -DZ8_WITH_POSE18=1 \
+  -I"$ROOT/modules/face-priority/xm6_neupro/src" \
+  "$ROOT/tests/test_xm6_c2_runtime_host.c" \
+  "$ROOT/modules/face-priority/xm6_neupro/src/z8_m1_u384_xm6_runtime.c" \
+  -o "$TMPDIR_TESTS/test_xm6_c2_runtime_pose18_host"
+"$TMPDIR_TESTS/test_xm6_c2_runtime_pose18_host"
 
 echo "Host ASan+UBSan: Display Layer 0 WYSIWYG Preview 28-suite provider (layer0_provider.c)"
 "$CC" "${ASAN_FLAGS[@]}" -O2 -DV71R7_HOST_TEST=1 \

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Build & run Host ASan + UBSan acceptance tests for EL1 ARM64 <-> CEVA-XM6 bridge
 # against both ARM NEON (default) and Scalar reference kernel builds.
+# Requires clang (shared firmware sources use Clang's __attribute__((minsize))).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

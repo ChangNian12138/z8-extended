@@ -201,9 +201,9 @@ typedef struct p18_ext_state {
     p18_crop_lag_mbox_t crop_lag;
     p18_rc1_hint_mbox_t rc1_hint;
     p18_ovl_mbox_t      ovl;
-    /* Lock-free atomic words written by B1 / SubjectPolicy threads */
-    uint32_t            sub_path_fid;
-    uint32_t            sub_path_packed;     /* bits 0..7=path, bits 8..31=(gid+1) */
+    /* Lock-free atomic word written by B1 / SubjectPolicy threads:
+     * hi 32 bits = frame_id, lo 32 bits = (gid+1)<<8 | active_path */
+    uint64_t            sub_path_pair;
     uint32_t            certain_gid_plus1;   /* 0 = none, else active_gid + 1 */
     uint32_t            certain_good_streak; /* consecutive clean face/eye frames */
     uint32_t            certain_latched;     /* 1 = BirdAF-style portrait certain_lock active */
@@ -1474,6 +1474,7 @@ int z8_pose18_people_step(
         p18_mbox_clear();
         __atomic_store_n(&g_pose18_ext.ovl.generation, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&g_pose18_ext.rc1_hint.generation, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_pose18_ext.sub_path_pair, 0ULL, __ATOMIC_RELEASE);
     }
 
     /* Locate primary human subject (G3 Fix: ZERO global bystander any_eye_guard!) */
@@ -2589,8 +2590,8 @@ int z8_pose18_policy_certain_lock(
 void z8_pose18_note_sub_path(int32_t gid, uint32_t frame_id, uint8_t active_path) {
     if (gid < 0 || !p18_active_generation()) return;
     uint32_t packed = ((uint32_t)(gid + 1) << 8) | ((uint32_t)active_path & 0xFFu);
-    __atomic_store_n(&g_pose18_ext.sub_path_fid, frame_id, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_pose18_ext.sub_path_packed, packed, __ATOMIC_RELEASE);
+    uint64_t pair = ((uint64_t)frame_id << 32) | (uint64_t)packed;
+    __atomic_store_n(&g_pose18_ext.sub_path_pair, pair, __ATOMIC_RELEASE);
 }
 
 int z8_pose18_get_overlay_snapshot(z8_pose18_overlay_snap_t *out) {
@@ -2604,7 +2605,8 @@ int z8_pose18_get_overlay_snapshot(z8_pose18_overlay_snap_t *out) {
     int have_ovl = 0;
     for (uint32_t t = 0u; t < 2u; ++t) {
         uint32_t s1 = __atomic_load_n(&o->seq, __ATOMIC_ACQUIRE);
-        if ((s1 & 1u) != 0u || s1 == 0u) break;
+        if (s1 == 0u) break;
+        if ((s1 & 1u) != 0u) continue;
         uint32_t ogen = __atomic_load_n(&o->generation, __ATOMIC_RELAXED);
         z8_pose18_overlay_snap_t loc;
         loc.frame_id      = __atomic_load_n(&o->snap.frame_id, __ATOMIC_RELAXED);
@@ -2631,8 +2633,9 @@ int z8_pose18_get_overlay_snapshot(z8_pose18_overlay_snap_t *out) {
         }
     }
 
-    uint32_t sp_packed = __atomic_load_n(&g_pose18_ext.sub_path_packed, __ATOMIC_ACQUIRE);
-    uint32_t sp_fid    = __atomic_load_n(&g_pose18_ext.sub_path_fid, __ATOMIC_RELAXED);
+    uint64_t sp_pair   = __atomic_load_n(&g_pose18_ext.sub_path_pair, __ATOMIC_ACQUIRE);
+    uint32_t sp_packed = (uint32_t)(sp_pair & 0xFFFFFFFFULL);
+    uint32_t sp_fid    = (uint32_t)(sp_pair >> 32);
     if (sp_packed != 0u) {
         int32_t sp_gid  = (int32_t)(sp_packed >> 8) - 1;
         uint8_t sp_path = (uint8_t)(sp_packed & 0xFFu);

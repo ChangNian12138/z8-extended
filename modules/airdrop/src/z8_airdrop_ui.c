@@ -577,9 +577,9 @@ void z8_airdrop_ui_set_output(Z8AirDropSession *sess,
 {
     if (!sess || !sess->initialized) return;
     if (target > Z8_AD_TARGET_EVF) return;
-    sess->output_target     = target;
+    __atomic_store_n(&sess->output_target, target, __ATOMIC_RELEASE);
     sess->output_epoch      = new_epoch ? new_epoch : (sess->output_epoch + 1u);
-    sess->touch_press_token = 0u; /* Cancel any in-flight touch across LCD->EVF switch */
+    __atomic_store_n(&sess->touch_press_token, 0u, __ATOMIC_RELEASE); /* Cancel any in-flight touch across LCD->EVF switch */
     if (sess->hal.request_ui_redraw) {
         sess->hal.request_ui_redraw(sess->hal.ctx);
     }
@@ -704,33 +704,35 @@ int z8_airdrop_ui_touch(Z8AirDropSession *sess,
     if (!sess || !sess->initialized) return 0;
 
     /* Sync display target if HAL provides live target probe */
+    uint32_t cur_tgt = __atomic_load_n(&sess->output_target, __ATOMIC_ACQUIRE);
     if (sess->hal.get_active_display_target) {
         uint32_t live_tgt = sess->hal.get_active_display_target(sess->hal.ctx);
-        if (live_tgt != sess->output_target) {
+        if (live_tgt != cur_tgt) {
             z8_airdrop_ui_set_output(sess, live_tgt, sess->output_epoch + 1u);
+            cur_tgt = live_tgt;
         }
     }
 
     /* EVF strictly disables touch; stale-epoch touches are dropped */
-    if (sess->output_target != Z8_AD_TARGET_LCD ||
+    if (cur_tgt != Z8_AD_TARGET_LCD ||
         (event_epoch != 0u && event_epoch != sess->output_epoch)) {
-        sess->touch_press_token = 0u;
+        __atomic_store_n(&sess->touch_press_token, 0u, __ATOMIC_RELEASE);
         return z8_airdrop_is_open(sess) ? 1 : 0;
     }
 
     int32_t lx = -1, ly = -1;
-    int in_bounds = z8_airdrop_ui_map_touch_to_logical(sess->output_target,
+    int in_bounds = z8_airdrop_ui_map_touch_to_logical(cur_tgt,
                                                        touch_x, touch_y,
                                                        touch_space_w, touch_space_h,
                                                        &lx, &ly);
 
     if (z8_airdrop_is_open(sess)) {
-        unsigned token = sess->touch_press_token;
-        unsigned state = sess->core.state;
+        unsigned token = __atomic_load_n(&sess->touch_press_token, __ATOMIC_ACQUIRE);
+        unsigned state = __atomic_load_n(&sess->core.state, __ATOMIC_ACQUIRE);
         unsigned hit = in_bounds ? ui_hit_dialog(sess, lx, ly) : 15u;
         unsigned id = press_id(state, hit);
         if (gesture == Z8_AD_TOUCH_GESTURE_CANCEL || !down) {
-            sess->touch_press_token = 0u;
+            __atomic_store_n(&sess->touch_press_token, 0u, __ATOMIC_RELEASE);
             if (gesture != Z8_AD_TOUCH_GESTURE_CANCEL && hit < 15u && token == id) {
                 if (hit == UI_HIT_BACK) z8_airdrop_back(sess);
                 else if (hit == UI_HIT_OK) z8_airdrop_activate_item(sess, 1u); /* Send */
@@ -740,7 +742,7 @@ int z8_airdrop_ui_touch(Z8AirDropSession *sess,
             return 1;
         }
         if (!token && gesture == Z8_AD_TOUCH_GESTURE_TAP_DOWN) {
-            sess->touch_press_token = id;
+            __atomic_store_n(&sess->touch_press_token, id, __ATOMIC_RELEASE);
             if (state == Z8_AD_UI_PICK && hit < peer_count(sess))
                 sess->core.focus = (uint8_t)hit;
             touch_feedback(sess);
@@ -750,16 +752,17 @@ int z8_airdrop_ui_touch(Z8AirDropSession *sess,
                  token < press_id(state, Z8_AD_MAX_PEERS))) &&
                 lx >= Z8_AD_ROW_L && lx < Z8_AD_ROW_R &&
                 ly >= Z8_AD_ROW_TOP(0) && ly < Z8_AD_ROW_TOP(Z8_AD_MAX_PEERS)) {
-                sess->touch_press_token = UI_DRAG;
+                __atomic_store_n(&sess->touch_press_token, UI_DRAG, __ATOMIC_RELEASE);
                 if (hit < peer_count(sess)) sess->core.focus = (uint8_t)hit;
-            } else sess->touch_press_token = UI_DISARMED;
+            } else __atomic_store_n(&sess->touch_press_token, UI_DISARMED, __ATOMIC_RELEASE);
             touch_feedback(sess);
         }
         return 1;
     }
 
     /* Hit-test the shortcut above the stock playback footer. */
-    if (!sess->touch_press_token && down && gesture == Z8_AD_TOUCH_GESTURE_TAP_DOWN) {
+    uint32_t tok = __atomic_load_n(&sess->touch_press_token, __ATOMIC_ACQUIRE);
+    if (!tok && down && gesture == Z8_AD_TOUCH_GESTURE_TAP_DOWN) {
         if (!in_bounds || !ui_hit_share_pill(lx, ly)) {
             return 0;
         }
@@ -770,22 +773,21 @@ int z8_airdrop_ui_touch(Z8AirDropSession *sess,
             !z8_airdrop_can_open_item(sess, &item)) {
             return 0;
         }
-        sess->touch_press_token = 1u;
+        __atomic_store_n(&sess->touch_press_token, 1u, __ATOMIC_RELEASE);
         touch_feedback(sess);
         return 1;
     }
 
-    if (sess->touch_press_token != 0u) {
-        uint32_t tok = sess->touch_press_token;
+    if (tok != 0u) {
         if (!down || gesture == Z8_AD_TOUCH_GESTURE_CANCEL) {
-            sess->touch_press_token = 0u;
+            __atomic_store_n(&sess->touch_press_token, 0u, __ATOMIC_RELEASE);
             if (tok == 1u && gesture != Z8_AD_TOUCH_GESTURE_CANCEL &&
                 in_bounds && ui_hit_share_pill(lx, ly)) {
                 (void)z8_airdrop_open(sess);
             }
             touch_feedback(sess);
         } else if (!in_bounds || !ui_hit_share_pill(lx, ly)) {
-            sess->touch_press_token = UI_DISARMED;
+            __atomic_store_n(&sess->touch_press_token, UI_DISARMED, __ATOMIC_RELEASE);
             touch_feedback(sess);
         }
         return 1;
@@ -1428,11 +1430,14 @@ void z8_airdrop_ui_render(const Z8AirDropSession *s, Z8AdCanvas *cv)
 {
     if (!s || !s->initialized || !cv || !cv->ops || !cv->ops->fill_rect) return;
     uint8_t state = __atomic_load_n(&s->core.state, __ATOMIC_ACQUIRE);
-    if (state == Z8_AD_UI_OFF && s->output_target != Z8_AD_TARGET_LCD) return;
+    uint32_t target = __atomic_load_n(&s->output_target, __ATOMIC_ACQUIRE);
+    if (state == Z8_AD_UI_OFF && target != Z8_AD_TARGET_LCD) return;
     if (cv->ops->begin_frame) cv->ops->begin_frame(cv->ctx, 0, cv->keep_backdrop);
-    if (state == Z8_AD_UI_OFF)
+    if (state == Z8_AD_UI_OFF) {
+        uint32_t press = __atomic_load_n(&s->touch_press_token, __ATOMIC_ACQUIRE);
         mark(cv, (Z8_AD_PILL_L+Z8_AD_PILL_R)/2, (Z8_AD_PILL_T+Z8_AD_PILL_B)/2, 19,
-             s->worker.id || s->touch_press_token == 1u ? MARK_BUSY : MARK_IDLE);
+             s->worker.id || press == 1u ? MARK_BUSY : MARK_IDLE);
+    }
     else if (state == Z8_AD_UI_PICK && peer_count(s)) picker(cv, s);
     else dialog(cv, s, state);
     if (cv->ops->end_frame) cv->ops->end_frame(cv->ctx);

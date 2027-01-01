@@ -248,7 +248,7 @@ def record_writes(ledger: WriteLedger, image: bytearray, report: dict) -> None:
     if not report['live_fix_enabled']:
         return
     buffer = handler('m2_live_buffer_gate')
-    next_symbol = min(va for va in symbols.values() if va > buffer)
+    next_symbol = min((va for va in symbols.values() if va > buffer), default=end + 1)
     if next_symbol > end:
         raise ValueError('Missing end of Live buffer wrapper')
     ledger.gate(livefix.LIVE_BUFFER_SITE, buffer, next_symbol, indirect_tail=True)

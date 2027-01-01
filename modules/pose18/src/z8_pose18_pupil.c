@@ -1037,14 +1037,21 @@ static int32_t p18_zs_plateau(const z8_pose18_zservo_input_t *a, z8_pose18_zserv
     int     spatial = (a->flags & Z8_P18_ZS_GEOMETRY) != 0;
     int     edge    = (a->flags & Z8_P18_ZS_SIDE) != 0;
 
+    int32_t ring_n = a->ring_n;
+    if (ring_n < 0) ring_n = 0;
+    if (ring_n > 16) ring_n = 16;
+    int32_t cell_n = a->n;
+    if (cell_n < 0) cell_n = 0;
+    if (cell_n > 32) cell_n = 32;
+
     if ((a->flags & Z8_P18_ZS_RING) && (!spatial || edge)) {
-        for (int32_t i = 0; i < a->ring_n; ++i) {
+        for (int32_t i = 0; i < ring_n; ++i) {
             if (p18_zs_valid(a->outer[i])) {
                 ring[r++] = p18_clip64((int64_t)a->outer[i] + (int64_t)a->sa, -P18_ZS_LIM, P18_ZS_LIM);
             }
         }
     }
-    for (int32_t i = 0; i < a->n; ++i) {
+    for (int32_t i = 0; i < cell_n; ++i) {
         if (p18_zs_valid(a->cell[i])) {
             int32_t d = p18_clip64((int64_t)a->cell[i] + (int64_t)a->sa, -P18_ZS_LIM, P18_ZS_LIM);
             if (spatial && r < 2 && p18_zs_valid(h) && (a->flags & Z8_P18_ZS_NEAR_GUARD) &&

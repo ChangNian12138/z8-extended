@@ -52,10 +52,13 @@
     stp  x24, x25, [sp, #0xc0]
     stp  x26, x27, [sp, #0xd0]
     stp  x28, x29, [sp, #0xe0]
-    str  x30,      [sp, #0xf0]
+    mrs  x16, nzcv
+    stp  x30, x16, [sp, #0xf0]
     .endm
 
     .macro RESTORE_ALL
+    ldp  x30, x16, [sp, #0xf0]
+    msr  nzcv, x16
     ldp  x0,  x1,  [sp, #0x00]
     ldp  x2,  x3,  [sp, #0x10]
     ldp  x4,  x5,  [sp, #0x20]
@@ -71,7 +74,6 @@
     ldp  x24, x25, [sp, #0xc0]
     ldp  x26, x27, [sp, #0xd0]
     ldp  x28, x29, [sp, #0xe0]
-    ldr  x30,      [sp, #0xf0]
     add  sp, sp, #0x100
     .endm
 

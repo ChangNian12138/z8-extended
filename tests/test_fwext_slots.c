@@ -129,6 +129,9 @@ int main(void) {
     assert(find(s.files, s.root.count, items[2].name) < 0);
     assert(fx_open("A:\\FWEXT\\SC80000000.REC", 0x101, 32) < 0);
     assert(fx_open("A:\\FWEXT\\SC00000003.REC", 0x101, 32) < 0);
+    assert(fx_remove("A:\\FWEXT\\SC00000003.REC") == FAIL);
+    assert(fx_remove("a:\\fwext\\SC00000003.REC") == FAIL);
+    assert(find(s.files, s.root.count, "SC00000003.REC") >= 0);
     assert(!generation("SC00000000.rec") && !generation("SC0000000g.rec") &&
            generation("SC000000aF.Rec") == 175);
 

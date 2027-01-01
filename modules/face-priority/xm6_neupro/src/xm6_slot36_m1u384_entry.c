@@ -285,9 +285,11 @@ uint32_t z8_xm6_slot36_m1u384_entry(void *in_param, void *out_param) {
     }
 
     resp_local.status = st;
-    m1_copy_u32_volatile(out_param, &resp_local, (uint32_t)(sizeof(resp_local) / 4u));
-    /* AXI read-back barrier guarantees all 448 B land in DRAM before IPCU_SendReply */
-    volatile uint32_t axi_flush_sink = ((const volatile uint32_t *)out_param)[0];
+    const uint32_t resp_words = (uint32_t)(sizeof(resp_local) / 4u);
+    m1_copy_u32_volatile(out_param, &resp_local, resp_words);
+    __asm__ volatile("" ::: "memory");
+    /* AXI read-back barrier on final word guarantees all 448 B land in DRAM before IPCU_SendReply */
+    volatile uint32_t axi_flush_sink = ((const volatile uint32_t *)out_param)[resp_words - 1u];
     (void)axi_flush_sink;
 
     return st;

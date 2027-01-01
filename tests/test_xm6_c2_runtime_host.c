@@ -206,11 +206,107 @@ static void test_bundle_validation(void) {
     free(buf);
 }
 
+#ifdef Z8_WITH_POSE18
+static void test_pose8_bundle_validation(void) {
+    const uint32_t reg_sz = 0x100u;
+    const uint32_t hdr_total = Z8_M1U384_HEADER_BYTES + Z8_M1U384_POSE_EXT_BYTES;
+    const uint32_t total = hdr_total + 8u * reg_sz;
+    uint8_t *buf = (uint8_t *)calloc(1, total);
+    assert(buf != NULL);
+
+    Z8M1U384BundleHeader *hdr = (Z8M1U384BundleHeader *)buf;
+    Z8M1U384PoseExtHeader *ext = (Z8M1U384PoseExtHeader *)(buf + Z8_M1U384_HEADER_BYTES);
+    hdr->magic = Z8_BIRD_C2_MAGIC;
+    hdr->version = Z8_BIRD_C2_VER_POSE8;
+    hdr->header_bytes = Z8_M1U384_HEADER_BYTES;
+    hdr->total_bytes = total;
+    hdr->n_registries = Z8_M1U384_POSE8_REGS;
+    hdr->in_w = 384u;
+    hdr->in_h = 256u;
+    hdr->in_c = 3u;
+    hdr->ani_c = Z8_BIRD_C2_FINE_C;
+    hdr->veh_c = Z8_BIRD_C2_COARSE_C;
+    hdr->p3_c = 0u;
+    hdr->packed_out_c = Z8_BIRD_C2_PACKED_C;
+    hdr->fine_w = Z8_M1_FINE_W;
+    hdr->fine_h = Z8_M1_FINE_H;
+    hdr->coarse_w = Z8_M1_COARSE_W;
+    hdr->coarse_h = Z8_M1_COARSE_H;
+    hdr->off_buf_coarse = Z8_M1_OFF_BUF_COARSE56;
+    hdr->off_buf_fine = Z8_M1_OFF_BUF_FINE56;
+
+    ext->ext_magic = Z8_M1U384_POSE_EXT_MAGIC;
+    ext->ext_version = 1u;
+    ext->ext_bytes = Z8_M1U384_POSE_EXT_BYTES;
+    ext->pose_c = Z8_M1U384_POSE_CHANNELS;
+    ext->pose_w = 48u;
+    ext->pose_h = 32u;
+    ext->pose_flags = 1u;
+    ext->pose_out_scale_q24 = 8585u;
+    ext->off_pose_stem = 0u;
+    ext->off_pose_down1 = 196736u;
+    ext->off_pose_down2 = 245952u;
+    ext->off_pose_sum24 = 258240u;
+    ext->off_pose_up1 = 307392u;
+    ext->off_pose_sum48 = 356544u;
+    ext->off_pose_out = 897024u;
+    ext->pose_peak_bytes = 1377792u;
+
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        uint32_t off = hdr_total + i * reg_sz;
+        uint8_t *reg = buf + off;
+        wr32_le(reg + 0x3Cu, Z8_M1U384_NEUPRO_MAGIC);
+        reg[0x40] = (uint8_t)(i + 1u);
+        Z8M1U384RegEntry *re = (i < Z8_M1U384_MAX_REGS) ? &hdr->regs[i] : &ext->regs_ext[i - Z8_M1U384_MAX_REGS];
+        re->offset = off;
+        re->size = reg_sz;
+        re->crc32 = z8_m1_u384_crc32(reg, reg_sz);
+    }
+
+    ext->ext_crc32 = 0u;
+    ext->ext_crc32 = z8_m1_u384_crc32((const uint8_t *)ext, Z8_M1U384_POSE_EXT_BYTES);
+    hdr->payload_crc32 = z8_m1_u384_crc32(buf + Z8_M1U384_HEADER_BYTES, total - Z8_M1U384_HEADER_BYTES);
+    hdr->header_crc32 = 0u;
+    hdr->header_crc32 = z8_m1_u384_crc32(buf, Z8_M1U384_HEADER_BYTES);
+
+    assert(z8_m1_u384_validate_bundle(buf, total, 1) == Z8_M1_OK);
+
+#define CHECK_BAD_EXT(field, bad_val) do {                                        \
+        uint32_t saved = ext->field;                                              \
+        ext->field = (bad_val);                                                   \
+        ext->ext_crc32 = 0u;                                                      \
+        ext->ext_crc32 = z8_m1_u384_crc32((const uint8_t *)ext, Z8_M1U384_POSE_EXT_BYTES); \
+        assert(z8_m1_u384_validate_bundle(buf, total, 0) == Z8_M1_ERR_ARENA_TOO_SMALL); \
+        ext->field = saved;                                                       \
+        ext->ext_crc32 = 0u;                                                      \
+        ext->ext_crc32 = z8_m1_u384_crc32((const uint8_t *)ext, Z8_M1U384_POSE_EXT_BYTES); \
+    } while (0)
+
+    /* 32-bit unsigned wraparound on off_pose_sum48 and off_pose_out */
+    CHECK_BAD_EXT(off_pose_sum48, 0xFFFF0000u);
+    CHECK_BAD_EXT(off_pose_out,   0xFFFF0000u);
+    /* Out-of-bounds and misaligned intermediate pose offsets */
+    CHECK_BAD_EXT(off_pose_stem,  1377792u);
+    CHECK_BAD_EXT(off_pose_down1, 1377792u - 32u);
+    CHECK_BAD_EXT(off_pose_down2, 1377792u);
+    CHECK_BAD_EXT(off_pose_sum24, 0xFFFFFFE0u);
+    CHECK_BAD_EXT(off_pose_up1,   1377792u - 64u);
+    CHECK_BAD_EXT(off_pose_stem,  16u);
+#undef CHECK_BAD_EXT
+
+    assert(z8_m1_u384_validate_bundle(buf, total, 0) == Z8_M1_OK);
+    free(buf);
+}
+#endif
+
 int main(void) {
     test_crc32_known_vector();
     test_arena_layouts();
     test_preproc_and_bridges();
     test_bundle_validation();
-    printf("PASS: test_xm6_c2_runtime_host (CRC32, arena layouts, bridges, BC2U v6 bundle validation)\n");
+#ifdef Z8_WITH_POSE18
+    test_pose8_bundle_validation();
+#endif
+    printf("PASS: test_xm6_c2_runtime_host (CRC32, arena layouts, bridges, BC2U v6/v7 bundle validation)\n");
     return 0;
 }

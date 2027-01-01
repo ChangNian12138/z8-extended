@@ -656,12 +656,12 @@ void z8_bhaf_poll_hil_arm(void) {
             fd = m1_rom_open(path, 0u, 0x20u);
         }
         if ((uint32_t)fd != 0x7FFF0000u && fd >= 0) {
-            char buf[256];
+            __attribute__((aligned(64))) char buf[256];
             uint32_t got = 0u;
             bh_zero(buf, sizeof(buf));
-            bh_civac(buf, 255u);
+            bh_civac(buf, (uint32_t)sizeof(buf));
             uint32_t rrc = m1_rom_read(fd, buf, 255u, &got);
-            bh_civac(buf, 255u);
+            bh_civac(buf, (uint32_t)sizeof(buf));
             (void)m1_rom_close(fd);
             if (!rrc && got > 0u) {
                 if (got > 255u) got = 255u;
@@ -958,6 +958,7 @@ int z8_c2_hd_open(volatile z8_bhaf_state_t *st, uint32_t model, uint32_t subj, u
 
 BH_F2_SEC
 uint32_t z8_c2_hd_dsp_va(uint64_t arm_va, uint32_t bytes) {
+    if (bytes < 64u) return 0u;
     uint32_t d0 = 0u, d1 = 0u;
     if (m1_rom_arm2dsp(0x60u, arm_va, &d0) != 0u ||
         m1_rom_arm2dsp(0x60u, arm_va + (uint64_t)(bytes - 64u), &d1) != 0u ||

@@ -112,6 +112,30 @@ static int ad_streq16(const char *a, const char *b)
     return 1;
 }
 
+static void ad_read_shm_text_once(char dst[17], volatile const ZR_AD_SHARED(char) *src)
+{
+    uint32_t i = 0u;
+    for (; i < 16u; ++i) {
+        char c = src[i];
+        dst[i] = c;
+        if (c == '\0') break;
+    }
+    dst[i] = '\0';
+}
+
+/* Snapshot a fixed-ABI SHM ASCII string without changing struct zr_ad_linux_stat.
+ * Retrying until two consecutive snapshots match prevents exposing torn strings
+ * during concurrent Linux status updates. */
+static void ad_read_shm_text(char dst[17], volatile const ZR_AD_SHARED(char) *src)
+{
+    char check[17];
+    for (uint32_t attempt = 0u; attempt < 4u; ++attempt) {
+        ad_read_shm_text_once(dst, src);
+        ad_read_shm_text_once(check, src);
+        if (ad_streq16(dst, check)) return;
+    }
+}
+
 /* Publish the whole list before exposing any selectable rows. A busy
  * producer may defer a GUI refresh, but cannot expose a partially copied
  * name or associate the next generation's count with old rows. */
@@ -122,8 +146,10 @@ static void ad_publish_list(Z8AirDropSession *s,
     uint32_t gen = __atomic_load_n(&s->names_sequence, __ATOMIC_RELAXED);
     __atomic_store_n(&s->names_sequence, gen + 1u, __ATOMIC_SEQ_CST);
     for (uint32_t i = 0; i < count; ++i) {
+        char label[17];
+        ad_read_shm_text(label, ls->peers[i].display_upper);
         for (uint32_t k = 0; k < 16u; ++k) {
-            char c = ls->peers[i].display_upper[k];
+            char c = label[k];
             __atomic_store_n(&s->names[i][k], c, __ATOMIC_RELEASE);
             if (c == 0) break;
         }
@@ -556,6 +582,20 @@ static void ad_cmd_lock_release(Z8AirDropSession *s)
     __atomic_store_n(&s->cmd_lock, 0u, __ATOMIC_RELEASE);
 }
 
+static void ad_bump_heartbeat(volatile struct zr_ad_main_ctrl *mc)
+{
+    mc->main_heartbeat += 1ull;
+}
+
+static void ad_set_abort_flag(Z8AirDropSession *s,
+                              volatile struct zr_ad_main_ctrl *mc)
+{
+    ad_cmd_lock_acquire(s);
+    mc->abort_flag = 1u;
+    ad_dcache_clean(s, (const void *)(uintptr_t)mc, (uint32_t)sizeof(*mc));
+    ad_cmd_lock_release(s);
+}
+
 static uint32_t ad_issue_shm_cmd(Z8AirDropSession *s,
                                  volatile struct zr_ad_main_ctrl *mc,
                                  volatile struct zr_ad_linux_stat *ls,
@@ -606,7 +646,7 @@ static uint32_t ad_issue_shm_cmd(Z8AirDropSession *s,
     __atomic_thread_fence(__ATOMIC_RELEASE);
 
     mc->cmd_seq = seq;
-    mc->main_heartbeat = mc->main_heartbeat + 1u;
+    ad_bump_heartbeat(mc);
     ad_dcache_clean(s, (const void *)(uintptr_t)mc, (uint32_t)sizeof(*mc));
     ad_cmd_lock_release(s);
     return seq;
@@ -633,9 +673,11 @@ void z8_airdrop_session_init(Z8AirDropSession *sess, const Z8AdHal *hal)
     if (sess->hal.keymap.up == 0u && sess->hal.keymap.ok_primary == 0u) {
         z8_ad_keymap_init_default(&sess->hal.keymap);
     }
-    sess->output_target = sess->hal.get_active_display_target
-                        ? sess->hal.get_active_display_target(sess->hal.ctx)
-                        : Z8_AD_TARGET_LCD;
+    __atomic_store_n(&sess->output_target,
+                     sess->hal.get_active_display_target
+                         ? sess->hal.get_active_display_target(sess->hal.ctx)
+                         : Z8_AD_TARGET_LCD,
+                     __ATOMIC_RELEASE);
     sess->output_epoch  = 1u;
     sess->next_cmd_seq  = 0u;
 
@@ -1053,13 +1095,15 @@ static int ad_parse_exif_datetime_ms(const char *dt20,
 
 static int ad_jpeg_read_exif_info(const Z8AirDropSession *s,
                                   const char *jpg_path,
+                                  uint8_t *buf,
+                                  uint32_t buf_cap,
                                   int64_t *out_ms,
                                   uint8_t *out_orient,
                                   int *out_has_makernote)
 {
-    uint8_t buf[4096];
     uint32_t got = 0u;
-    if (ad_read_file_slice(s, jpg_path, 0ull, buf, sizeof(buf), &got) != 0 ||
+    if (!buf || buf_cap < 64u ||
+        ad_read_file_slice(s, jpg_path, 0ull, buf, buf_cap, &got) != 0 ||
         got < 64u || buf[0] != 0xFFu || buf[1] != 0xD8u) {
         return -1;
     }
@@ -1218,13 +1262,14 @@ static void ad_find_mpf_subjpeg(const uint8_t *hdr,
     }
 }
 
-int z8_airdrop_probe_live_info(const Z8AirDropSession *sess,
-                               uint32_t handle,
-                               uint64_t epoch,
-                               const char *resolved_still_path,
-                               uint8_t fmt,
-                               uint64_t still_size,
-                               Z8AdLiveInfo *out_live)
+static int ad_probe_live_info_with_scratch(const Z8AirDropSession *sess,
+                                           uint32_t handle,
+                                           uint64_t epoch,
+                                           const char *resolved_still_path,
+                                           uint8_t fmt,
+                                           uint64_t still_size,
+                                           Z8AdLiveInfo *out_live,
+                                           Z8AdProbeScratch *scratch)
 {
     if (!out_live) return 0;
     ad_memzero(out_live, sizeof(*out_live));
@@ -1330,10 +1375,14 @@ int z8_airdrop_probe_live_info(const Z8AirDropSession *sess,
     }
     if (center_num == 0u || center_num > 9999u) return 0;
 
+    if (!scratch) return 0;
+
     int64_t center_ms = 0ll;
     uint8_t center_orient = 1u;
     int has_mn = 0;
-    if (ad_jpeg_read_exif_info(sess, resolved_still_path, &center_ms, &center_orient, &has_mn) != 0 ||
+    if (ad_jpeg_read_exif_info(sess, resolved_still_path,
+                               scratch->exif_buf, (uint32_t)sizeof(scratch->exif_buf),
+                               &center_ms, &center_orient, &has_mn) != 0 ||
         !has_mn) {
         return 0;
     }
@@ -1344,8 +1393,8 @@ int z8_airdrop_probe_live_info(const Z8AirDropSession *sess,
     ad_memcpy(prefix, resolved_still_path, pfx_len);
     prefix[pfx_len] = '\0';
 
-    int64_t back_ms[60];
-    int64_t fwd_ms[60];
+    int64_t *back_ms = scratch->back_ms;
+    int64_t *fwd_ms  = scratch->fwd_ms;
     uint32_t back_cnt = 0u, fwd_cnt = 0u;
 
     int64_t prev_ms = center_ms;
@@ -1355,7 +1404,9 @@ int z8_airdrop_probe_live_info(const Z8AirDropSession *sess,
         int64_t t_ms = 0ll;
         uint8_t dummy_o = 1u;
         int dummy_mn = 0;
-        if (ad_jpeg_read_exif_info(sess, npath, &t_ms, &dummy_o, &dummy_mn) != 0 ||
+        if (ad_jpeg_read_exif_info(sess, npath,
+                                   scratch->exif_buf, (uint32_t)sizeof(scratch->exif_buf),
+                                   &t_ms, &dummy_o, &dummy_mn) != 0 ||
             !dummy_mn || dummy_o != center_orient) break;
         int64_t dt = prev_ms - t_ms;
         if (dt < 0ll || dt > 400ll || (center_ms - t_ms) > 1800ll) break;
@@ -1370,7 +1421,9 @@ int z8_airdrop_probe_live_info(const Z8AirDropSession *sess,
         int64_t t_ms = 0ll;
         uint8_t dummy_o = 1u;
         int dummy_mn = 0;
-        if (ad_jpeg_read_exif_info(sess, npath, &t_ms, &dummy_o, &dummy_mn) != 0 ||
+        if (ad_jpeg_read_exif_info(sess, npath,
+                                   scratch->exif_buf, (uint32_t)sizeof(scratch->exif_buf),
+                                   &t_ms, &dummy_o, &dummy_mn) != 0 ||
             !dummy_mn || dummy_o != center_orient) break;
         int64_t dt = t_ms - prev_ms;
         if (dt < 0ll || dt > 400ll || (t_ms - center_ms) > 1800ll) break;
@@ -1425,6 +1478,20 @@ int z8_airdrop_probe_live_info(const Z8AirDropSession *sess,
     ad_strlcpy(out_live->still_path, resolved_still_path, sizeof(out_live->still_path));
     ad_strlcpy(out_live->folder_prefix, prefix, sizeof(out_live->folder_prefix));
     return 1;
+}
+
+int z8_airdrop_probe_live_info(const Z8AirDropSession *sess,
+                               uint32_t handle,
+                               uint64_t epoch,
+                               const char *resolved_still_path,
+                               uint8_t fmt,
+                               uint64_t still_size,
+                               Z8AdLiveInfo *out_live)
+{
+    Z8AdProbeScratch scratch;
+    return ad_probe_live_info_with_scratch(sess, handle, epoch,
+                                           resolved_still_path, fmt,
+                                           still_size, out_live, &scratch);
 }
 
 int z8_airdrop_toggle_live_mode(Z8AirDropSession *sess)
@@ -1485,14 +1552,25 @@ static int ad_payload_read_at(const Z8AirDropSession *s,
 
 static int ad_boot_sh_has_phys_marker(const char *sh, uint32_t len)
 {
-    if (len < 6u) return 0;
-    for (uint32_t i = 0u; i + 6u <= len; ++i) {
-        if (sh[i] == '@' && sh[i + 1u] == 'P' && sh[i + 2u] == 'H' &&
+    if (len < 6u || len > Z8_AD_BLOB_MAX_BOOT_SH) return 0;
+    uint32_t markers = 0u;
+    uint32_t expanded = 3u; /* "sh " prefix */
+    const uint32_t cap = Z8_AD_BLOB_MAX_BOOT_SH + 64u;
+    for (uint32_t i = 0u; i < len; ) {
+        if (i + 6u <= len &&
+            sh[i] == '@' && sh[i + 1u] == 'P' && sh[i + 2u] == 'H' &&
             sh[i + 3u] == 'Y' && sh[i + 4u] == 'S' && sh[i + 5u] == '@') {
-            return 1;
+            if (expanded + 16u + 1u > cap) return 0;
+            expanded += 16u;
+            ++markers;
+            i += 6u;
+        } else {
+            if (expanded + 1u + 1u > cap) return 0;
+            ++expanded;
+            ++i;
         }
     }
-    return 0;
+    return markers > 0u;
 }
 
 uint32_t z8_airdrop_load_external_payload(Z8AirDropSession *sess)
@@ -1625,7 +1703,8 @@ uint32_t z8_airdrop_load_external_payload(Z8AirDropSession *sess)
 
     if (src_kind != Z8_AD_PAYLOAD_NAND) {
         uint64_t pos = 0ull;
-        if (sess->hal.vfs_seek64(sess->hal.ctx, fd, (int64_t)hdr.tar_gz_off,
+        if (!sess->hal.vfs_seek64 ||
+            sess->hal.vfs_seek64(sess->hal.ctx, fd, (int64_t)hdr.tar_gz_off,
                                  Z8_AD_VFS_SEEK_SET, &pos) != 0 ||
             pos != hdr.tar_gz_off) {
             (void)sess->hal.vfs_close(sess->hal.ctx, fd);
@@ -1780,7 +1859,7 @@ static void ad_service_wl_regon(Z8AirDropSession *s,
             ad_sleep_ms(s, fast_shutdown ? 5u : 20u);
         }
         mc->wl_regon_acked = wreq;
-        mc->main_heartbeat = mc->main_heartbeat + 1u;
+        ad_bump_heartbeat(mc);
         ad_dcache_clean(s, (const void *)(uintptr_t)mc, 128u);
     }
 }
@@ -1801,10 +1880,12 @@ static int ad_launch_linux_boot(Z8AirDropSession *s)
         if (i + 6u <= len &&
             tmpl[i] == '@' && tmpl[i + 1u] == 'P' && tmpl[i + 2u] == 'H' &&
             tmpl[i + 3u] == 'Y' && tmpl[i + 4u] == 'S' && tmpl[i + 5u] == '@') {
+            if (o + 16u + 1u > (uint32_t)sizeof(cmd_buf)) return 0;
             ad_hex16(cmd_buf + o, s->shm_phys);
             o += 16u;
             i += 6u;
         } else {
+            if (o + 1u + 1u > (uint32_t)sizeof(cmd_buf)) return 0;
             cmd_buf[o++] = tmpl[i++];
         }
     }
@@ -1882,7 +1963,7 @@ static int ad_stream_external_tar(Z8AirDropSession *s)
         mc->prod_offset = off;
         mc->prod_len    = chunk;
         mc->prod_eof    = (off + chunk >= total) ? 1u : 0u;
-        mc->main_heartbeat = mc->main_heartbeat + 1u;
+        ad_bump_heartbeat(mc);
         ad_dcache_clean(s, (const void *)(uintptr_t)mc, 128u);
         __atomic_thread_fence(__ATOMIC_RELEASE);
         mc->prod_seq = seq;
@@ -1911,16 +1992,15 @@ static int ad_stream_external_tar(Z8AirDropSession *s)
     return 1;
 }
 
-static void ad_copy_err_detail(Z8AirDropSession *s, volatile const ZR_AD_SHARED(char) *src)
+static int ad_copy_err_detail(Z8AirDropSession *s,
+                              volatile const ZR_AD_SHARED(char) *src,
+                              int skip_empty)
 {
     char tmp[17];
-    for (uint32_t i = 0u; i < 16u; ++i) {
-        char c = src[i];
-        tmp[i] = c;
-        if (c == '\0') break;
-    }
-    tmp[16] = '\0';
+    ad_read_shm_text(tmp, src);
+    if (skip_empty && tmp[0] == '\0') return 0;
     ad_publish(&s->detail, tmp);
+    return 1;
 }
 
 /* The verified header includes the archive CRC. Cover the source, flags and
@@ -2089,7 +2169,7 @@ static void ad_hw_worker_body(Z8AirDropSession *s)
         mc->abort_flag = 0u;
         mc->cmd        = ZR_AD_CMD_NONE;
     }
-    mc->main_heartbeat = mc->main_heartbeat + 1u;
+    ad_bump_heartbeat(mc);
     ad_dcache_clean(s, (const void *)(uintptr_t)mc, 128u);
     ad_cmd_lock_release(s);
 
@@ -2132,7 +2212,7 @@ static void ad_hw_worker_body(Z8AirDropSession *s)
         uint32_t stop_seq = ad_issue_shm_cmd(s, mc, ls, ZR_AD_CMD_STOP_RESTORE, 1u);
         for (uint32_t i = 0u; i < 250u; ++i) {
             if (ad_should_abort_worker(s)) goto teardown;
-            mc->main_heartbeat = mc->main_heartbeat + 1u;
+            ad_bump_heartbeat(mc);
             ad_dcache_clean(s, (const void *)(uintptr_t)mc, 128u);
             ad_sleep_ms(s, 20u);
             ad_dcache_inval(s, (void *)(uintptr_t)ls, (uint32_t)sizeof(*ls));
@@ -2174,7 +2254,7 @@ static void ad_hw_worker_body(Z8AirDropSession *s)
         uint32_t tar_sent = 0u;
         for (uint32_t i = 0u; i < 400u; ++i) {
             if (ad_should_abort_worker(s)) goto teardown;
-            mc->main_heartbeat = mc->main_heartbeat + 1u;
+            ad_bump_heartbeat(mc);
             ad_dcache_clean(s, (const void *)(uintptr_t)mc, 64u);
             ad_dcache_inval(s, (void *)(uintptr_t)ls, (uint32_t)sizeof(*ls));
             uint32_t st = ls->linux_state;
@@ -2235,7 +2315,7 @@ static void ad_hw_worker_body(Z8AirDropSession *s)
         mc->ble_adv_state = s->hal.ble_get_adv_state
                           ? s->hal.ble_get_adv_state(s->hal.ctx)
                           : 1u;
-        mc->main_heartbeat = mc->main_heartbeat + 1u;
+        ad_bump_heartbeat(mc);
         ad_dcache_clean(s, (const void *)(uintptr_t)mc, 128u);
         ad_dcache_inval(s, (void *)(uintptr_t)ls, (uint32_t)sizeof(*ls));
 
@@ -2255,14 +2335,15 @@ static void ad_hw_worker_body(Z8AirDropSession *s)
         if (__atomic_load_n(&s->stage, __ATOMIC_ACQUIRE) == Z8_AD_STAGE_LOADING) {
             if (ls->cmd_ack_seq != scan_seq ||
                 (lst != ZR_AD_ST_SCANNING && lst != ZR_AD_ST_ERROR)) {
-                if (ls->cmd_ack_seq == scan_seq && ls->err_detail[0] != '\0') {
+                if (ls->cmd_ack_seq == scan_seq) {
                     char prev[17];
                     ad_collect(prev, &s->detail);
-                    ad_copy_err_detail(s, ls->err_detail);
-                    char next[17];
-                    ad_collect(next, &s->detail);
-                    if (!ad_streq16(prev, next)) {
-                        load_ticks = 0u;
+                    if (ad_copy_err_detail(s, ls->err_detail, 1)) {
+                        char next[17];
+                        ad_collect(next, &s->detail);
+                        if (!ad_streq16(prev, next)) {
+                            load_ticks = 0u;
+                        }
                     }
                 }
                 if (lst == ZR_AD_ST_IDLE_STOCK) ++idle_ticks; else idle_ticks = 0u;
@@ -2292,9 +2373,7 @@ static void ad_hw_worker_body(Z8AirDropSession *s)
             else if (lerr == ZR_AD_ERR_SSL_FAIL)    stg = Z8_AD_STAGE_ERR_SSL;
             else if (lerr == ZR_AD_ERR_NO_TMPFS)    stg = Z8_AD_STAGE_ERR_TAR;
 
-            if (ls->err_detail[0] != '\0') {
-                ad_copy_err_detail(s, ls->err_detail);
-            }
+            (void)ad_copy_err_detail(s, ls->err_detail, 1);
             uint32_t dcnt = ls->peer_count;
             if (dcnt > Z8_AD_MAX_PEERS) dcnt = Z8_AD_MAX_PEERS;
             ad_publish_list(s, ls, dcnt, 1u);
@@ -2306,9 +2385,9 @@ static void ad_hw_worker_body(Z8AirDropSession *s)
         } else if (lst == ZR_AD_ST_SCANNING) {
             uint32_t pcnt = ls->peer_count;
             if (pcnt > Z8_AD_MAX_PEERS) pcnt = Z8_AD_MAX_PEERS;
-            if (pcnt == 0u && ls->err_detail[0] != '\0') {
-                ad_copy_err_detail(s, ls->err_detail);
-            } else if (pcnt > 0u) {
+            if (pcnt == 0u) {
+                (void)ad_copy_err_detail(s, ls->err_detail, 1);
+            } else {
                 ad_publish(&s->detail, "");
             }
             ad_publish_list(s, ls, pcnt, 0u);
@@ -2403,9 +2482,10 @@ static void ad_hw_worker_body(Z8AirDropSession *s)
             uint32_t target = s->req_peer;
             int match = target < Z8_AD_MAX_PEERS && target < ls->peer_count &&
                         ls->peers[target].valid && ls->linux_state == ZR_AD_ST_SCANNING;
-            for (unsigned k = 0; match && k < 16u; ++k) {
-                match = s->selected_name[k] == ls->peers[target].display_upper[k];
-                if (!s->selected_name[k]) break;
+            if (match) {
+                char live_name[17];
+                ad_read_shm_text(live_name, ls->peers[target].display_upper);
+                match = ad_streq16(s->selected_name, live_name);
             }
             if (!match || __atomic_load_n(&s->cancel_id, __ATOMIC_ACQUIRE) == active_job_id ||
                 ad_should_abort_worker(s)) {
@@ -2463,12 +2543,11 @@ static void ad_hw_worker_body(Z8AirDropSession *s)
                                    ? 1u
                                    : s->hal.media_same_epoch(s->hal.ctx, slot, s->req_epoch);
                 if (cancel == active_job_id || !card_same || ad_should_abort_worker(s)) {
-                    mc->abort_flag = 1u;
-                    ad_dcache_clean(s, (const void *)(uintptr_t)mc, (uint32_t)sizeof(*mc));
+                    ad_set_abort_flag(s, mc);
                     break;
                 }
 
-                mc->main_heartbeat = mc->main_heartbeat + 1u;
+                ad_bump_heartbeat(mc);
                 ad_dcache_clean(s, (const void *)(uintptr_t)mc, (uint32_t)sizeof(*mc));
                 ad_dcache_inval(s, (void *)(uintptr_t)ls, (uint32_t)sizeof(*ls));
 
@@ -2489,8 +2568,8 @@ static void ad_hw_worker_body(Z8AirDropSession *s)
                 }
                 __atomic_thread_fence(__ATOMIC_ACQUIRE);
                 uint32_t st = ls->linux_state;
-                if (st != ZR_AD_ST_SCANNING && ls->err_detail[0] != '\0') {
-                    ad_copy_err_detail(s, ls->err_detail);
+                if (st != ZR_AD_ST_SCANNING) {
+                    (void)ad_copy_err_detail(s, ls->err_detail, 1);
                 }
 
                 /* Scheme A pre-Ask burst sub-JPEG streaming */
@@ -2516,16 +2595,17 @@ static void ad_hw_worker_body(Z8AirDropSession *s)
                             ad_build_burst_path(s->live.folder_prefix, fnum, bpath);
                             burst_fd = s->hal.vfs_open(s->hal.ctx, bpath, Z8_AD_VFS_O_RDONLY);
                             uint64_t btot = 0ull;
+                            uint64_t bpos0 = 0ull;
                             uint32_t hgot = 0u;
                             if (burst_fd < 0 || !s->hal.vfs_seek64 ||
                                 s->hal.vfs_seek64(s->hal.ctx, burst_fd, 0, Z8_AD_VFS_SEEK_END, &btot) != 0 ||
                                 btot < 64ull ||
-                                s->hal.vfs_seek64(s->hal.ctx, burst_fd, 0, Z8_AD_VFS_SEEK_SET, (uint64_t *)0) != 0 ||
+                                s->hal.vfs_seek64(s->hal.ctx, burst_fd, 0, Z8_AD_VFS_SEEK_SET, &bpos0) != 0 ||
+                                bpos0 != 0ull ||
                                 s->hal.vfs_read(s->hal.ctx, burst_fd, dbuf,
                                                 (btot < Z8_AD_STREAM_CHUNK_BYTES) ? (uint32_t)btot : Z8_AD_STREAM_CHUNK_BYTES,
                                                 &hgot) != 0) {
-                                mc->abort_flag = 1u;
-                                ad_dcache_clean(s, (const void *)(uintptr_t)mc, (uint32_t)sizeof(*mc));
+                                ad_set_abort_flag(s, mc);
                                 term_ev = Z8_AD_EV_ERROR;
                                 break;
                             }
@@ -2534,8 +2614,7 @@ static void ad_hw_worker_body(Z8AirDropSession *s)
                             if (s->hal.vfs_seek64(s->hal.ctx, burst_fd, (int64_t)b_sub_off,
                                                   Z8_AD_VFS_SEEK_SET, &spos) != 0 ||
                                 spos != b_sub_off) {
-                                mc->abort_flag = 1u;
-                                ad_dcache_clean(s, (const void *)(uintptr_t)mc, (uint32_t)sizeof(*mc));
+                                ad_set_abort_flag(s, mc);
                                 term_ev = Z8_AD_EV_ERROR;
                                 break;
                             }
@@ -2549,8 +2628,7 @@ static void ad_hw_worker_body(Z8AirDropSession *s)
                                              : (uint32_t)(b_sub_sz - b_sent);
                             uint32_t got = 0u;
                             if (s->hal.vfs_read(s->hal.ctx, burst_fd, dbuf, to_read, &got) != 0 || got == 0u) {
-                                mc->abort_flag = 1u;
-                                ad_dcache_clean(s, (const void *)(uintptr_t)mc, (uint32_t)sizeof(*mc));
+                                ad_set_abort_flag(s, mc);
                                 term_ev = Z8_AD_EV_ERROR;
                                 break;
                             }
@@ -2609,8 +2687,7 @@ static void ad_hw_worker_body(Z8AirDropSession *s)
                                 ? s->hal.vfs_read(s->hal.ctx, fd, dbuf, to_read, &got)
                                 : 0;
                         if (rrc != 0 || (to_read != 0u && got == 0u)) {
-                            mc->abort_flag = 1u;
-                            ad_dcache_clean(s, (const void *)(uintptr_t)mc, (uint32_t)sizeof(*mc));
+                            ad_set_abort_flag(s, mc);
                             term_ev = Z8_AD_EV_ERROR;
                             break;
                         }
@@ -2638,8 +2715,7 @@ static void ad_hw_worker_body(Z8AirDropSession *s)
                                 ? s->hal.vfs_read(s->hal.ctx, mov_fd, dbuf, to_read, &got)
                                 : 0;
                         if (rrc != 0 || (to_read != 0u && got == 0u)) {
-                            mc->abort_flag = 1u;
-                            ad_dcache_clean(s, (const void *)(uintptr_t)mc, (uint32_t)sizeof(*mc));
+                            ad_set_abort_flag(s, mc);
                             term_ev = Z8_AD_EV_ERROR;
                             break;
                         }
@@ -2750,7 +2826,7 @@ teardown:
                 uint32_t stop_seq = ad_issue_shm_cmd(s, mc2, ls2, ZR_AD_CMD_STOP_RESTORE, 1u);
                 for (uint32_t i = 0u; i < 200u; ++i) {
                     if (ad_is_preempted(s)) break;
-                    mc2->main_heartbeat = mc2->main_heartbeat + 1u;
+                    ad_bump_heartbeat(mc2);
                     ad_dcache_clean(s, (const void *)(uintptr_t)mc2, 128u);
                     ad_dcache_inval(s, (void *)(uintptr_t)ls2, (uint32_t)sizeof(*ls2));
                     ad_service_wl_regon(s, mc2, ls2, &td_wl_req, 0u);
@@ -3050,13 +3126,14 @@ int z8_airdrop_open(Z8AirDropSession *sess)
     }
 
     sess->selected_name[0] = 0;
-    sess->touch_press_token = 0;
+    __atomic_store_n(&sess->touch_press_token, 0u, __ATOMIC_RELEASE);
     ++sess->session_open_count;
     sess->active_format   = fmt;
     sess->painted_hw_hash = 0xFFFFFFFFu;
     ad_strlcpy(sess->active_file_name, basename, sizeof(sess->active_file_name));
     ad_strlcpy(sess->req_dcf_path, item.dcf_path, sizeof(sess->req_dcf_path));
-    (void)z8_airdrop_probe_live_info(sess, item.handle, epoch, resolved_path, fmt, fsz, &sess->live);
+    (void)ad_probe_live_info_with_scratch(sess, item.handle, epoch, resolved_path,
+                                          fmt, fsz, &sess->live, &sess->probe_scratch);
 
     if (sess->hal.backend_mode == Z8_AD_BACKEND_SIM) {
         sess->err_detail[0] = '\0';
@@ -3176,7 +3253,7 @@ void z8_airdrop_activate_item(Z8AirDropSession *sess, uint32_t item)
 void z8_airdrop_back(Z8AirDropSession *sess)
 {
     if (!sess || !sess->initialized) return;
-    sess->touch_press_token = 0;
+    __atomic_store_n(&sess->touch_press_token, 0u, __ATOMIC_RELEASE);
     core_back(&sess->core);
     if (sess->core.cancel != 0u) {
         __atomic_store_n(&sess->cancel_id, sess->core.cancel, __ATOMIC_RELEASE);
@@ -3192,7 +3269,7 @@ void z8_airdrop_close(Z8AirDropSession *sess)
 {
     if (!sess || !sess->initialized) return;
     core_leave(&sess->core, Z8_AD_RES_MODE);
-    sess->touch_press_token = 0u;
+    __atomic_store_n(&sess->touch_press_token, 0u, __ATOMIC_RELEASE);
     sess->pending_reopen    = 0u;
     __atomic_store_n(&sess->want_run, 0u, __ATOMIC_RELEASE);
     if (sess->core.cancel != 0u) {
@@ -3338,7 +3415,7 @@ void z8_airdrop_on_system_event(Z8AirDropSession *sess, uint32_t event_id)
     __atomic_store_n(&sess->shutdown_req, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&sess->want_run, 0u, __ATOMIC_RELEASE);
     sess->pending_reopen    = 0u;
-    sess->touch_press_token = 0u;
+    __atomic_store_n(&sess->touch_press_token, 0u, __ATOMIC_RELEASE);
 
     core_leave(&sess->core, Z8_AD_RES_MODE);
     if (sess->core.cancel != 0u) {

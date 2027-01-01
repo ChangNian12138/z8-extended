@@ -410,12 +410,16 @@ PBF_462 void z8_pbface_draw(uint8_t *r,const Z8PbfView *v) {
             if(v->target && v->target<=8u) who=z8_face_person(name,v->target,0);
             pb_bars(r,v->target?P0_F20_ACT_ADD_SAMPLE:P0_F20_DIR_ASK_NEW,who,"",
                     v->target?P0_F20_DIR_BTN_ADD:P0_F20_DIR_TITLE_NEW);
-            Z8PbfBox b=v->boxes[v->sel];
-            /* Mirror the registration tile extent, center and border replication. */
-            int side=(b.w>b.h?b.w:b.h)*4/3;
-            int x=b.x+(b.w-side)/2,y=b.y+(b.h-side)/2;
-            if(has_preview) pb_blit_rgb565(r,v->preview,v->preview_w,v->preview_h,(Z8PbfBox){172,67,256,256});
-            else pb_photo(r,im,(Z8PbfBox){x,y,side,side},(Z8PbfBox){172,67,256,256},0);
+            if(has_preview) {
+                pb_blit_rgb565(r,v->preview,v->preview_w,v->preview_h,(Z8PbfBox){172,67,256,256});
+            } else {
+                if (v->sel >= 8u) goto bad;
+                Z8PbfBox b=v->boxes[v->sel];
+                /* Mirror the registration tile extent, center and border replication. */
+                int side=(b.w>b.h?b.w:b.h)*4/3;
+                int x=b.x+(b.w-side)/2,y=b.y+(b.h-side)/2;
+                pb_photo(r,im,(Z8PbfBox){x,y,side,side},(Z8PbfBox){172,67,256,256},0);
+            }
         }
     } else {
         char name[24];
@@ -694,9 +698,8 @@ void z8_face_insp_release_heap_buf(void) {
         z8_p0_grid_is_active() ||
         z8_p0_direct_is_active() ||
         z8_p0_guide_is_active()) return;
-    uint64_t va = __atomic_load_n(&c->insp_heap_buf_va, __ATOMIC_ACQUIRE);
+    uint64_t va = __atomic_exchange_n(&c->insp_heap_buf_va, 0ULL, __ATOMIC_ACQ_REL);
     if (va != 0ULL) {
-        __atomic_store_n(&c->insp_heap_buf_va, 0ULL, __ATOMIC_RELEASE);
         ((void (*)(void *))(uintptr_t)UINT64_C(0x40D2C448))((void *)(uintptr_t)va);
     }
 }

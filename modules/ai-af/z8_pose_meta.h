@@ -29,15 +29,33 @@ static inline int z8_pose_meta(const volatile void *bundle, uint32_t bytes,
     uint32_t q24 = ext->pose_out_scale_q24;
     uint32_t out = ext->off_pose_out;
     uint32_t size = ext->pose_peak_bytes;
+    const uint32_t s3_bytes     = 64u * 32u * 48u * 2u;
+    const uint32_t stem_bytes   = s3_bytes + 48u * 2u;
+    const uint32_t down1_bytes  = 64u * 16u * 24u * 2u + 24u * 2u;
+    const uint32_t down2_bytes  = 64u * 8u * 12u * 2u;
+    const uint32_t feat24_bytes = 64u * 16u * 24u * 2u;
     const uint32_t output_bytes = Z8_M1U384_POSE_CHANNELS * 48u * 32u * 2u;
+    uint32_t off_stem  = ext->off_pose_stem;
+    uint32_t off_down1 = ext->off_pose_down1;
+    uint32_t off_down2 = ext->off_pose_down2;
+    uint32_t off_sum24 = ext->off_pose_sum24;
+    uint32_t off_up1   = ext->off_pose_up1;
+    uint32_t off_sum48 = ext->off_pose_sum48;
     /* The input plane occupies the overlay through byte 892927. */
     if (q24 == 0u || q24 > 32768u || q24 != expected_q24 ||
         size < Z8_M1_ARENA_REQUIRED_BYTES || size > Z8_M1U384_CDNN_HEAP_BYTES - 64u ||
+        ((off_stem | off_down1 | off_down2 | off_sum24 | off_up1 | off_sum48) & 31u) != 0u ||
+        off_stem  > size - stem_bytes ||
+        off_down1 > size - down1_bytes ||
+        off_down2 > size - down2_bytes ||
+        off_sum24 > size - feat24_bytes ||
+        off_up1   > size - feat24_bytes ||
+        off_sum48 > Z8_M1_OFF_BUF_S3_OUT - s3_bytes ||
         (out & 63u) || out < 892928u || out > size - output_bytes) return 0;
     *scale = q24;
     *channels = Z8_M1U384_POSE_CHANNELS;
     *offset = out;
-    if (size > *peak) *peak = size;
+    if (peak && size > *peak) *peak = size;
     return 1;
 }
 #endif

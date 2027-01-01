@@ -313,7 +313,7 @@ uint32_t z8_m1_u384_validate_bundle(
         return Z8_M1_ERR_BAD_SIZE;
     }
 
-    Z8M1U384BundleHeader hdr_tcm __attribute__((aligned(32)));
+    static Z8M1U384BundleHeader hdr_tcm __attribute__((aligned(32)));
     copy_bytes((uint8_t *)&hdr_tcm, bundle_base, Z8_M1U384_HEADER_BYTES);
     const Z8M1U384BundleHeader *hdr = &hdr_tcm;
 
@@ -404,7 +404,7 @@ uint32_t z8_m1_u384_validate_bundle(
     }
 
 #ifdef Z8_WITH_POSE18
-    Z8M1U384PoseExtHeader ext_tcm __attribute__((aligned(32)));
+    static Z8M1U384PoseExtHeader ext_tcm __attribute__((aligned(32)));
     if (is_pose8) {
         copy_bytes((uint8_t *)&ext_tcm, bundle_base + Z8_M1U384_HEADER_BYTES, Z8_M1U384_POSE_EXT_BYTES);
         if (ext_tcm.ext_magic != Z8_M1U384_POSE_EXT_MAGIC ||
@@ -419,12 +419,27 @@ uint32_t z8_m1_u384_validate_bundle(
             ext_tcm.pose_w != 48u || ext_tcm.pose_h != 32u) {
             return Z8_M1_ERR_BAD_SIZE;
         }
-        uint32_t pose_out_bytes = (uint32_t)ext_tcm.pose_c * (uint32_t)ext_tcm.pose_h * (uint32_t)ext_tcm.pose_w * 2u;
-        if (ext_tcm.pose_peak_bytes < Z8_M1_ARENA_REQUIRED_BYTES ||
-            ext_tcm.pose_peak_bytes > (Z8_M1U384_CDNN_HEAP_BYTES - 64u) ||
-            ext_tcm.off_pose_sum48 + (64u * 32u * 48u * 2u) > Z8_M1_OFF_BUF_S3_OUT ||
-            ext_tcm.off_pose_out < (Z8_M1_OFF_BUF_S3_OUT + (64u * 32u * 48u * 2u + 96u)) ||
-            ext_tcm.off_pose_out + pose_out_bytes > ext_tcm.pose_peak_bytes) {
+        const uint32_t s3_bytes       = 64u * 32u * 48u * 2u;
+        const uint32_t stem_bytes     = s3_bytes + 48u * 2u;
+        const uint32_t down1_bytes    = 64u * 16u * 24u * 2u + 24u * 2u;
+        const uint32_t down2_bytes    = 64u * 8u * 12u * 2u;
+        const uint32_t feat24_bytes   = 64u * 16u * 24u * 2u;
+        const uint32_t pose_out_bytes = (uint32_t)ext_tcm.pose_c * (uint32_t)ext_tcm.pose_h * (uint32_t)ext_tcm.pose_w * 2u;
+        const uint32_t peak           = ext_tcm.pose_peak_bytes;
+        if (peak < Z8_M1_ARENA_REQUIRED_BYTES ||
+            peak > (Z8_M1U384_CDNN_HEAP_BYTES - 64u) ||
+            ((ext_tcm.off_pose_stem | ext_tcm.off_pose_down1 | ext_tcm.off_pose_down2 |
+              ext_tcm.off_pose_sum24 | ext_tcm.off_pose_up1 | ext_tcm.off_pose_sum48) & 31u) != 0u ||
+            (ext_tcm.off_pose_out & 63u) != 0u ||
+            ext_tcm.off_pose_stem  > (peak - stem_bytes) ||
+            ext_tcm.off_pose_down1 > (peak - down1_bytes) ||
+            ext_tcm.off_pose_down2 > (peak - down2_bytes) ||
+            ext_tcm.off_pose_sum24 > (peak - feat24_bytes) ||
+            ext_tcm.off_pose_up1   > (peak - feat24_bytes) ||
+            ext_tcm.off_pose_sum48 > (Z8_M1_OFF_BUF_S3_OUT - s3_bytes) ||
+            ext_tcm.off_pose_out   < (Z8_M1_OFF_BUF_S3_OUT + stem_bytes) ||
+            pose_out_bytes > peak ||
+            ext_tcm.off_pose_out   > (peak - pose_out_bytes)) {
             return Z8_M1_ERR_ARENA_TOO_SMALL;
         }
     }

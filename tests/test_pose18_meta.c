@@ -53,7 +53,19 @@ int main(void) {
     INVALID(off_pose_out, 1377792-64);
     INVALID(pose_peak_bytes, 0);
     INVALID(pose_peak_bytes, 3335872);
+    INVALID(off_pose_stem, 0xFFFFFFE0u);
+    INVALID(off_pose_down1, 1377792u);
+    INVALID(off_pose_down2, 1377792u);
+    INVALID(off_pose_sum24, 1377792u);
+    INVALID(off_pose_up1, 1377792u);
+    INVALID(off_pose_sum48, 0xFFFFFFE0u);
+    INVALID(off_pose_stem, 16u);
 #undef INVALID
+    /* Verify NULL peak pointer is handled safely */
+    {
+        uint32_t c = 0, offset = 0, scale = 0;
+        assert(z8_pose_meta(&bundle, sizeof(bundle), 8585, &c, &offset, &scale, NULL) == 1);
+    }
     check(&bundle, sizeof(bundle), 8585, 1);
     puts("Pose18 extension shape, scale and workspace checks passed");
     return 0;

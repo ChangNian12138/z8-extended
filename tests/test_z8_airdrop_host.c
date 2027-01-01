@@ -1236,6 +1236,42 @@ static void test_payload_loader_and_rejection(void)
     free(no_phys);
     assert(z8_airdrop_load_external_payload(&sess) == Z8_AD_STAGE_ERR_HDR);
 
+    /* 1c-2. Multi-@PHYS@ boot_sh that would overflow cmd_buf (3964 B) -> rejected */
+    {
+        uint32_t boot_sh_len = Z8_AD_BLOB_MAX_BOOT_SH;
+        uint32_t tar_size = 4096u;
+        uint32_t boot_sh_off = 0x80u;
+        uint32_t tar_gz_off = (boot_sh_off + boot_sh_len + 1u + 15u) & ~15u;
+        size_t total = (size_t)tar_gz_off + (size_t)tar_size;
+        uint8_t *many_phys = (uint8_t *)calloc(1u, total);
+        assert(many_phys != NULL);
+        memset(many_phys + boot_sh_off, 'x', boot_sh_len);
+        for (uint32_t m = 0u; m < 8u; ++m) {
+            memcpy(many_phys + boot_sh_off + m * 8u, "@PHYS@", 6u);
+        }
+        for (uint32_t i = 0u; i < tar_size; ++i) {
+            many_phys[tar_gz_off + i] = (uint8_t)(i & 0xFFu);
+        }
+        uint32_t crc = host_crc32(many_phys + tar_gz_off, tar_size);
+        struct share55_nor_blob_hdr h;
+        h.magic         = ZR_AD_SHM_MAGIC;
+        h.version       = 1u;
+        h.ble_adv_off   = 0x40u;
+        h.ble_adv_len   = 27u;
+        h.ble_parms_off = 0x60u;
+        h.ble_parms_len = 20u;
+        h.boot_sh_off   = boot_sh_off;
+        h.boot_sh_len   = boot_sh_len;
+        h.tar_gz_off    = tar_gz_off;
+        h.tar_gz_len    = tar_size;
+        h.crc32         = crc;
+        h.blob_flags    = 0u;
+        memcpy(many_phys, &h, sizeof(h));
+        mock_add_file(&env, "A:\\FWEXT\\AIRDROP.BIN", many_phys, total);
+        free(many_phys);
+        assert(z8_airdrop_load_external_payload(&sess) == Z8_AD_STAGE_ERR_HDR);
+    }
+
     /* 1d. Corrupt tar_gz CRC-32 across multi-chunk 300 KiB payload -> Z8_AD_STAGE_ERR_CRC (21) */
     uint8_t *bad_crc = build_airdrop_blob(300000u, 0u, 0u, 1, 0, &blen);
     mock_add_file(&env, "A:\\FWEXT\\AIRDROP.BIN", bad_crc, blen);

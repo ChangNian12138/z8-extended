@@ -55,7 +55,7 @@ def apply_d9_spaf(img: bytearray, stock_main: bytes, repo: Path, *,
         raise ValueError('Expected the D9 SPAF bank')
     if len(img) < relocate_spaf.MAIN_BYTES or len(stock_main) != relocate_spaf.MAIN_BYTES:
         raise SystemExit('unexpected MAIN length')
-    if bank_lo & 0xFFF or bank_lo + 0x1000 & 0xFFF:
+    if bank_lo & 0xFFF:
         raise SystemExit('spaf bank must be 4 KiB aligned (core and arena are ADRP targets)')
     if bank_hi - bank_lo < 0x3000:
         raise SystemExit('spaf bank must be at least 12 KiB')

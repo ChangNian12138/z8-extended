@@ -773,9 +773,11 @@ FHB_SEC(z8_fhb1_people_slot36_tick) int z8_fhb1_people_slot36_tick(void) {
                 }
             }
             int8_t les = grp->part_slot[Z8_CAT_LEYE_IND], res = grp->part_slot[Z8_CAT_REYE_IND];
-            if ((les >= 0 && db->banks[Z8_CAT_LEYE_IND].parts[(uint32_t)les].state == Z8_SUBJ_STATE_ACTIVE &&
+            if ((les >= 0 && les < (int8_t)Z8_MAX_PARTS_PER_CAT &&
+                 db->banks[Z8_CAT_LEYE_IND].parts[(uint32_t)les].state == Z8_SUBJ_STATE_ACTIVE &&
                  db->banks[Z8_CAT_LEYE_IND].parts[(uint32_t)les].expired_flag == 0u) ||
-                (res >= 0 && db->banks[Z8_CAT_REYE_IND].parts[(uint32_t)res].state == Z8_SUBJ_STATE_ACTIVE &&
+                (res >= 0 && res < (int8_t)Z8_MAX_PARTS_PER_CAT &&
+                 db->banks[Z8_CAT_REYE_IND].parts[(uint32_t)res].state == Z8_SUBJ_STATE_ACTIVE &&
                  db->banks[Z8_CAT_REYE_IND].parts[(uint32_t)res].expired_flag == 0u)) {
                 ip->has_eye = 1u;
             }

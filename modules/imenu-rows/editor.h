@@ -146,7 +146,7 @@ uint32_t imenu_pick_read(uint32_t key)
 {
     unsigned m = key >= 0x1777, slot = key - (m ? 0x1777 : 0x1739);
     imenu_pick_close();
-    if (slot >= SLOTS || !lower[m] || *editor_slot(m) != &editors[m])
+    if (slot >= SLOTS || !lower[m] || __atomic_load_n(editor_slot(m), __ATOMIC_ACQUIRE) != &editors[m])
         return GET(key);
     uint8_t *pg = picker_page(m);
     Page *s = *picker_slot(pg);
@@ -249,7 +249,7 @@ void imenu_editor_move(uint16_t *cursor, uint32_t delta, uint32_t wrap)
     int to = (int)editor_index(*pg == G1) + (int16_t)delta;
     if ((unsigned)to >= TOTAL && !(wrap & 1))
         return;
-    editor_select(pg, (to + TOTAL) % TOTAL);
+    editor_select(pg, (unsigned)(((to % (int)TOTAL) + (int)TOTAL) % (int)TOTAL));
     FN(0x403db750, void, void *)(pg);
     FN(0x403efed8, void, uintptr_t, unsigned, unsigned)(0x403efe74, 3, 7);
 }

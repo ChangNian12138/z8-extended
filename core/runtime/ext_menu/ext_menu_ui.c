@@ -47,7 +47,7 @@ _Static_assert(sizeof(FxNativePage) == 96u, "C3.11 page stride");
 #define ADDR(address) UINT64_C(address)
 #endif
 #define PHOTO_VIDEO_SW_VA         ADDR(0xA03BD062C)
-#define PHOTO_VIDEO_LEVER_VA      ADDR(0x0A03D7C94C)
+#define PHOTO_VIDEO_LEVER_VA      ADDR(0xA03D7C94C)
 
 static inline int ext_is_video_mode(void) {
     return (*(const volatile uint32_t *)(uintptr_t)PHOTO_VIDEO_SW_VA != 0u ||
@@ -1627,7 +1627,7 @@ static void bind_row(uint8_t *page, unsigned i, unsigned lang, WBuf *b) {
         memcpy(value + 0x48u, &draw, sizeof draw);
         ROM_DYNAMIC(value, !!b->split);
         if (b->split) {
-            const uint16_t *v = b->buf + b->split + 2;
+            const uint16_t *v = (b->split + 2u <= b->len) ? (b->buf + b->split + 2u) : (b->buf + b->len);
             b->buf[b->split] = 0;
             if (b->toggle) {
                 int16_t box[] = {x+498, y, x+608, y+56};

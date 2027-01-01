@@ -722,7 +722,7 @@ static Z8AirDropSession *c311_ensure_session(void)
         g_ad_bound_epoch = 1u;
     }
     uint32_t cur_tgt = c311_get_active_display_target(sess);
-    if (cur_tgt != sess->output_target) {
+    if (cur_tgt != __atomic_load_n(&sess->output_target, __ATOMIC_ACQUIRE)) {
         z8_airdrop_ui_set_output(sess, cur_tgt, ++g_ad_bound_epoch);
     }
     return sess;
