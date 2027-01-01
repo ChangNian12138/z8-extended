@@ -12,7 +12,7 @@
 #include "z8_hs_rate_abi.h"
 
 /* Stock words of C 3.11. */
-#define Z8_HS_RATE_PHOTO_VA       UINT64_C(0xA03D74254)   /* 1 in photo mode */
+#define Z8_HS_RATE_PHOTO_VA       UINT64_C(0xA03D74254)   /* 1 in continuous drive, 0 in Single */
 #define Z8_HS_RATE_REL_MODE_VA    UINT64_C(0xA03D7C7A4)   /* the release dial: 3 is C30, 4 is C120 */
 #define Z8_HS_RATE_HSFC_MODE_VA   UINT64_C(0xA03BC6BC8)   /* high-speed frame capture: 3 is C30, 4 is C120 */
 #define Z8_HS_RATE_DS_218C_VA     UINT64_C(0xA03D7C94C)   /* DS 0x0000218C: liveview photo/movie flag (0=photo) */

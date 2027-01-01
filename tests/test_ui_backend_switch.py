@@ -74,7 +74,8 @@ class UiBackendSwitchTests(unittest.TestCase):
         manifests = zone.load_manifests(REPO_ROOT)
         five = ['hs-rate', 'video-dual-card', 'dx-fx', 'gyroflow', 'dx-fx-sim']
         with self.assertRaises(ValueError):
-            features.generate_c(five, manifests)
+            features.generate_c(five, manifests, max_root_rows=4)
+        self.assertIn("z8_feature_menus = 5;", features.generate_c(five, manifests))
         src = features.generate_c(five, manifests, max_root_rows=20)
         self.assertIn('z8_feature_menus = 5;', src)
 

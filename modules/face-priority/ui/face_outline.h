@@ -13,95 +13,35 @@
 #define FACE_DRAW
 #endif
 
-typedef struct { int16_t area[32][32]; } FaceMask;
+/* A glyph is traced in bands of eight rows, so the mask fits on the drawing
+ * thread's stack at the full size of the stock popup text. */
+#define FACE_MAX_EM 40
+#define HIF_DRAW FACE_DRAW
+#define HIF_COLS FACE_MAX_EM
+#define HIF_ROWS 8
 #ifdef Z8_FACE_HIF
-typedef struct { int x,y; } FacePoint;
-static FacePoint face_mid(FacePoint a, FacePoint b) {
-    return (FacePoint){(a.x+b.x)/2,(a.y+b.y)/2};
-}
-
-/* Signed scanline differences. Four vertical samples per pixel with
- * fractional horizontal coverage. Horizontal edges do not contribute. */
-static FACE_DRAW void face_edge(FaceMask *m, FacePoint a, FacePoint b) {
-    int sign=1;
-    if(a.y>b.y) { FacePoint t=a; a=b; b=t; sign=-1; }
-    int dy=b.y-a.y;
-    if(!dy) return;
-    for(int y=((a.y+1)&~3)+2;y<b.y;y+=4) {
-        if((unsigned)y>=512) continue;
-        int x=a.x+(b.x-a.x)*(y-a.y)/dy;
-        if(x<0) x=0;
-        if(x>=512) continue;
-        int16_t *row=m->area[y>>4];
-        row[x>>4]+=sign*(16-(x&15));
-        if(x<496) row[(x>>4)+1]+=sign*(x&15);
-    }
-}
-
-static int face_delta(const uint8_t **p,int small) {
-    int v=*(*p)++;
-    return small ? (int8_t)v : (int16_t)(v+(*(*p)++ << 8));
-}
-
-static FACE_DRAW void face_trace(FaceMask *m,const uint8_t *data,unsigned count,int size) {
-    unsigned n=data[0],start=0,kind=0,left=0;
-    const uint8_t *ends=data+2,*on=ends+count-1,*runs=on+(n+7)/8;
-    const uint8_t *p=runs+2+runs[0]+256*runs[1];
-    runs+=2;
-    int x=0,y=0;
-    for(unsigned c=0;c<count;c++) {
-        unsigned end=c+1<count ? ends[c]+1u : n;
-        FacePoint first={0,0},last=first,ctrl=first;
-        int pending=0;
-        for(unsigned i=start;i<=end;i++) {
-            FacePoint q=first;
-            int curve=0;
-            if(i<end) {
-                if(!left) { kind=*runs++; left=(kind&63)+1; }
-                --left;
-                x+=face_delta(&p,kind&128);
-                y+=face_delta(&p,kind&64);
-                q.x=(x*size+64)/128;
-                q.y=((1680-y)*size+64)/128;
-                curve=!(on[i>>3]&(1u<<(i&7)));
-            }
-            if(i==start) { first=last=q; continue; }
-            FacePoint dest=curve ? face_mid(ctrl,q) : q;
-            if(pending) {
-                FacePoint a=last;
-                for(int k=1;k<=4;k++) {
-                    int u=4-k;
-                    FacePoint b={(last.x*u*u+2*ctrl.x*u*k+dest.x*k*k)/16,
-                                 (last.y*u*u+2*ctrl.y*u*k+dest.y*k*k)/16};
-                    face_edge(m,a,b);
-                    a=b;
-                }
-                last=dest;
-            } else if(!curve) {
-                face_edge(m,last,q);
-                last=q;
-            }
-            pending=curve;
-            ctrl=q;
-        }
-        start=end;
-    }
-}
+#include "../../../core/include/z8_hif_raster.h"
+typedef HifMask FaceMask;
+#else
+typedef struct { int16_t area[HIF_ROWS][HIF_COLS]; } FaceMask;
 #endif
 
-static FACE_DRAW void face_glyph(FaceMask *m,const Z8EnrollGlyph20 *g,int size) {
+static void face_dot(FaceMask *m,int size,int x,int y) {
+    if(x>=0 && x<size && (unsigned)y<HIF_ROWS) m->area[y][x]=255;
+}
+
+static FACE_DRAW void face_glyph(FaceMask *m,const Z8EnrollGlyph20 *g,int size,int top) {
     memset(m,0,sizeof(*m));
 #ifdef Z8_FACE_HIF
     unsigned idx=(unsigned)(g-k_z8_enroll_font20_table);
     unsigned count=face_index[idx].count;
     if(count) {
-        face_trace(m,FACE_RECORD(face_index[idx].at),count,size);
-        for(int y=0;y<size;y++) {
+        hif_trace(m,FACE_RECORD(face_index[idx].at),count,size,top);
+        for(int y=0;y<HIF_ROWS;y++) {
             int sum=0;
             for(int x=0;x<size;x++) {
                 sum+=m->area[y][x];
-                int a=sum<0?-sum:sum;
-                m->area[y][x]=a>=64 ? 255 : (a*4+(a*(64-a))/32);
+                m->area[y][x]=hif_alpha(sum);
             }
         }
         return;
@@ -114,14 +54,14 @@ static FACE_DRAW void face_glyph(FaceMask *m,const Z8EnrollGlyph20 *g,int size) 
         int x1=(size*42)/100, y1=(size*78)/100;
         int x2=(size*85)/100, y2=(size*22)/100;
         for(int t=0;t<=16;t++) {
-            int px=x0+((x1-x0)*t)/16, py=y0+((y1-y0)*t)/16;
-            if(px>=0 && px<size && py>=0 && py<size) m->area[py][px]=255;
-            if(px>=0 && px<size && py+1<size) m->area[py+1][px]=255;
+            int px=x0+((x1-x0)*t)/16, py=y0+((y1-y0)*t)/16-top;
+            face_dot(m,size,px,py);
+            face_dot(m,size,px,py+1);
         }
         for(int t=0;t<=24;t++) {
-            int px=x1+((x2-x1)*t)/24, py=y1+((y2-y1)*t)/24;
-            if(px>=0 && px<size && py>=0 && py<size) m->area[py][px]=255;
-            if(px>=0 && px<size && py+1<size) m->area[py+1][px]=255;
+            int px=x1+((x2-x1)*t)/24, py=y1+((y2-y1)*t)/24-top;
+            face_dot(m,size,px,py);
+            face_dot(m,size,px,py+1);
         }
         return;
     }
@@ -132,26 +72,31 @@ static FACE_DRAW void face_glyph(FaceMask *m,const Z8EnrollGlyph20 *g,int size) 
     if(x1>=size) x1=size-1;
     if(y1>=size) y1=size-1;
     for(int y=y0;y<=y1;y++) for(int x=x0;x<=x1;x++) {
-        if(x==x0 || x==x1 || y==y0 || y==y1) m->area[y][x]=255;
+        if(x==x0 || x==x1 || y==y0 || y==y1) face_dot(m,size,x,y-top);
     }
+}
+
+/* CJK glyphs take a full em, as in the stock menus. */
+static int face_advance(const Z8EnrollGlyph20 *gl,int size) {
+    return gl && gl->codepoint>=0x3000u ? size : ((gl?gl->advance:10)*size+10)/20;
 }
 
 static FACE_DRAW void face_text(uint8_t *rgba,uint32_t w,uint32_t h,int x,int y,int limit,
                                 const char *s,int track,uint8_t r,uint8_t g,uint8_t b,
                                 int size,int rotation) {
-    if(!rgba || !s || size<1 || size>32) return;
+    if(!rgba || !s || size<1 || size>FACE_MAX_EM) return;
     FaceMask m;
     while(*s) {
         const Z8EnrollGlyph20 *gl=font20_find(utf8_next_cp(&s));
-        int step=((gl?gl->advance:10)*size+10)/20;
+        int step=face_advance(gl,size);
         if(x+step>limit) break;
-        if(gl && gl->bw) {
-            face_glyph(&m,gl,size);
-            for(int j=0;j<size;j++) for(int i=0;i<size && x+i<limit;i++) {
+        for(int top=0;gl && gl->bw && top<size;top+=HIF_ROWS) {
+            face_glyph(&m,gl,size,top);
+            for(int j=0;j<HIF_ROWS && top+j<size;j++) for(int i=0;i<size && x+i<limit;i++) {
                 uint8_t a=(uint8_t)m.area[j][i];
                 if(!a) continue;
-                if(rotation>=0) hud_blend_px(rgba,rotation,x+i,y+j,r,g,b,a);
-                else font20_blend_buf_px(rgba,w,h,x+i,y+j,r,g,b,a);
+                if(rotation>=0) hud_blend_px(rgba,rotation,x+i,y+top+j,r,g,b,a);
+                else font20_blend_buf_px(rgba,w,h,x+i,y+top+j,r,g,b,a);
             }
         }
         x+=step+track<4 ? 4 : step+track;
@@ -172,7 +117,7 @@ FACE_DRAW int z8_face_width(const char *s,int size) {
     int width=0;
     while(*s) {
         const Z8EnrollGlyph20 *gl=font20_find(utf8_next_cp(&s));
-        width+=((gl?gl->advance:10)*size+10)/20;
+        width+=face_advance(gl,size);
     }
     return width;
 }
@@ -241,4 +186,149 @@ FACE_DRAW void z8_face_corners(uint8_t *rgba,int w,int h,int x,int y,int bw,int 
             }
         }
     }
+}
+
+/* ---- Stock popup parts -----------------------------------------------------
+ * Measured on the playback popups of firmware 3.11. One canvas pixel is one
+ * line of a 480 line screen. The key guides are not touch targets, so they are
+ * drawn without boxes, as the camera does in the viewfinder. */
+
+static void face_blend(uint8_t *rgba,uint32_t w,uint32_t h,int x,int y,uint32_t rgb,unsigned a) {
+    font20_blend_buf_px(rgba,w,h,x,y,(uint8_t)(rgb>>16),(uint8_t)(rgb>>8),(uint8_t)rgb,(uint8_t)a);
+}
+
+FACE_DRAW void z8_face_fill(uint8_t *rgba,uint32_t w,uint32_t h,int x,int y,int bw,int bh,uint32_t rgb) {
+    for(int j=0;j<bh;j++) for(int i=0;i<bw;i++) face_blend(rgba,w,h,x+i,y+j,rgb,255);
+}
+
+static int face_part(int v) { return v<0 ? 0 : v>16 ? 16 : v; }
+
+/* Black box with the soft grey outline of the stock popups. Radius 9, the line
+ * covers 4/8 to 19/8 pixels from the edge. Everything outside stays untouched. */
+FACE_DRAW void z8_face_box(uint8_t *rgba,uint32_t w,uint32_t h,int l,int t,int r,int b,unsigned alpha) {
+    for(int y=t;y<b;y++) for(int x=l;x<r;x++) {
+        int i=x-l<r-1-x ? x-l : r-1-x, j=y-t<b-1-y ? y-t : b-1-y;
+        int outer,inner,d=8*(i<j?i:j);
+        if(i<9 && j<9) {
+            outer=inner=0;
+            for(int sy=1;sy<8;sy+=2) for(int sx=1;sx<8;sx+=2) {
+                int u=(9-i)*8-sx, v=(9-j)*8-sy;
+                outer+=u*u+v*v<=68*68;
+                inner+=u*u+v*v<=53*53;
+            }
+        } else {
+            outer=face_part((d+4)*2);
+            inner=face_part((d-11)*2);
+        }
+        face_blend(rgba,w,h,x,y,0,alpha*(unsigned)outer/16u);
+        face_blend(rgba,w,h,x,y,0x787878,255u*(unsigned)(outer-inner)/16u);
+    }
+}
+
+FACE_DRAW void z8_face_line(uint8_t *rgba,uint32_t w,uint32_t h,int left,int right,int cy,
+                            const char *s,int size,uint32_t rgb) {
+    while(size>16 && z8_face_width(s,size)>right-left) --size;
+    face_text(rgba,w,h,left,cy-size/2,right,s,0,(uint8_t)(rgb>>16),(uint8_t)(rgb>>8),(uint8_t)rgb,size,-1);
+}
+
+static const char *face_key_name(unsigned id) {
+    return id==Z8_FACE_ICON_OK ? "OK" : id==Z8_FACE_ICON_DISP ? "DISP" :
+           id==Z8_FACE_ICON_TRASH ? "DEL" : "MENU";
+}
+
+/* Right aligned key guide. Returns the right edge for the next one. */
+FACE_DRAW int z8_face_hint(uint8_t *rgba,uint32_t w,uint32_t h,int right,int cy,unsigned icon,const char *text) {
+    int cap=z8_face_icon_width(icon), drawn=cap>0;
+    if(!drawn) cap=z8_face_width(face_key_name(icon),24);
+    int x=right-cap-4-z8_face_width(text,Z8_FACE_EM);
+    if(drawn) z8_face_icon(rgba,w,h,x,cy-16,icon,191,191,191);
+    else z8_face_line(rgba,w,h,x,right,cy,face_key_name(icon),24,0xbfbfbf);
+    z8_face_line(rgba,w,h,x+cap+4,right,cy,text,Z8_FACE_EM,0xbfbfbf);
+    return x-18;
+}
+
+/* One row of the stock list popup. */
+FACE_DRAW void z8_face_row(uint8_t *rgba,uint32_t w,uint32_t h,int l,int t,int r,const char *text,
+                           int selected,int next) {
+    uint32_t ink=selected ? 0 : 0xffffff;
+    z8_face_fill(rgba,w,h,l,t,r-l,56,selected ? 0xfbd624 : 0x222222);
+    z8_face_line(rgba,w,h,l+8,r-32,t+28,text,Z8_FACE_EM,ink);
+    if(next) {
+        uint8_t v=(uint8_t)ink;
+        z8_face_icon(rgba,w,h,r-14-z8_face_icon_width(Z8_FACE_ICON_NEXT)/2,t+19,Z8_FACE_ICON_NEXT,v,v,v);
+    }
+}
+
+/* A tick in the ring of the stock (!) icon, 47 pixels across. */
+static FACE_DRAW void face_tick(uint8_t *rgba,uint32_t w,uint32_t h,int cx,int cy) {
+    for(int j=-24;j<=24;j++) for(int i=-24;i<=24;i++) {
+        unsigned hits=0;
+        for(int sy=-3;sy<=3;sy+=2) for(int sx=-3;sx<=3;sx+=2) {
+            int x=i*8+sx, y=j*8+sy, d=x*x+y*y;
+            int u=x+80, v=y-8, p=x+24, q=y-64;
+            int left=(u-v)*(u-v)<=2*16*16 && u+v>=0 && u+v<=112;
+            int cross=p*120+q*104, along=p*104-q*120;
+            int right=cross>=-2540 && cross<=2540 && along>=0 && along<=25216;
+            hits+=(d>=170*170 && d<=190*190) || left || right || p*p+q*q<=256;
+        }
+        face_blend(rgba,w,h,cx+i,cy+j,0xbfbfbf,(hits*255u+8u)/16u);
+    }
+}
+
+/* The framed person of the live view icon in one colour. */
+static FACE_DRAW void face_mark(uint8_t *rgba,uint32_t w,uint32_t h,int cx,int cy) {
+    for(int j=0;j<52;j++) for(int i=0;i<52;i++) {
+        unsigned hits=0;
+        for(int sy=1;sy<8;sy+=2) for(int sx=1;sx<8;sx+=2)
+            hits+=z8_face_mark_at((i*8+sx)*240/416,(j*8+sy)*240/416)!=0u;
+        face_blend(rgba,w,h,cx-26+i,cy-26+j,0xbfbfbf,(hits*255u+8u)/16u);
+    }
+}
+
+/* Message box over the live view or photo. " · " in the text starts a new line.
+ * The first key guide is the rightmost one. An empty guide text omits it. */
+FACE_DRAW void z8_face_dialog(uint8_t *rgba,uint32_t w,uint32_t h,int icon,const char *text,const char *more,
+                              unsigned key,const char *hint,unsigned key2,const char *hint2) {
+    char first[64];
+    unsigned n=0;
+    while(text[n] && n<sizeof(first)-1 &&
+          !(text[n]==' ' && text[n+1]=='\xc2' && text[n+2]=='\xb7' && text[n+3]==' ')) {
+        first[n]=text[n];
+        ++n;
+    }
+    first[n]=0;
+    if(text[n]==' ' && !more[0]) more=text+n+4;
+    int lines=more[0] ? 2 : 1, bw=w>=504 ? 480 : (int)w-24, bh=117+48*lines;
+    int l=((int)w-bw)/2, t=(int)h/2-1-bh/2, cx=(int)w/2;
+    /* Stock boxes show the picture at one fifth. Over a list they are solid. */
+    int solid=rgba[4u*(w*(h/2u)+w/2u)+3u]==255u;
+    z8_face_box(rgba,w,h,l,t,l+bw,t+bh,solid ? 255 : 204);
+    if(icon==Z8_FACE_DLG_DONE) face_tick(rgba,w,h,cx,t+28);
+    else if(icon==Z8_FACE_DLG_FACE) face_mark(rgba,w,h,cx,t+28);
+    else {
+        uint32_t ink=icon==Z8_FACE_DLG_ERROR ? 0xf04749 : 0xbfbfbf;
+        if(!z8_face_icon(rgba,w,h,cx-z8_face_icon_width(Z8_FACE_ICON_WARN)/2,t+5,Z8_FACE_ICON_WARN,
+                         (uint8_t)(ink>>16),(uint8_t)(ink>>8),(uint8_t)ink))
+            z8_face_fill(rgba,w,h,cx-3,t+10,6,36,ink);
+    }
+    z8_face_line(rgba,w,h,l+22,l+bw-22,t+80,first,Z8_FACE_EM,0xffffff);
+    if(lines==2) z8_face_line(rgba,w,h,l+22,l+bw-22,t+128,more,Z8_FACE_EM,0xffffff);
+    int right=l+bw-12;
+    if(hint[0]) right=z8_face_hint(rgba,w,h,right,t+bh-26,key,hint);
+    if(hint2[0]) z8_face_hint(rgba,w,h,right,t+bh-26,key2,hint2);
+}
+
+/* One name on every page. The default labels of older galleries count people in
+ * the order they were added, which is not the order shown on screen. */
+FACE_DRAW const char *z8_face_person(char out[24],unsigned person,const char *label) {
+    unsigned n=0;
+    if(label && label[0] && !(label[0]=='V' && label[1]=='I' && label[2]=='P')) {
+        while(n<15 && label[n]) { out[n]=label[n]; ++n; }
+    } else {
+        const char *name="人物 ";
+        while(*name) out[n++]=*name++;
+        out[n++]=(char)('0'+person%10u);
+    }
+    out[n]=0;
+    return out;
 }

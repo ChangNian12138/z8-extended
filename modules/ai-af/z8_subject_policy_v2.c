@@ -17,7 +17,11 @@
  *      8-frame static live blink & spectacle-glare hold.
  */
 
+#include "z8_people_link.h"
 #include "z8_subject_policy_v2_abi.h"
+#ifdef Z8_WITH_POSE18
+#include "z8_pose18_abi.h"
+#endif
 
 /* ============================================================================
  * 1. Memory Access Abstraction (Bare-Metal Fixed DRAM vs Host Test Harness)
@@ -1407,6 +1411,7 @@ static __attribute__((noinline)) void pol_l2t_end_frame(
 
 static uint8_t pol_on_commit_core(z8_subject_policy_state_t *st, z8_commit_ctx_t *ctx) {
     if (!pol_nf_allowed(st)) {
+        z8_people_forget();
         st->bypass_disabled++;
         st->coast_active = 0u;
         return 0u;
@@ -1414,10 +1419,12 @@ static uint8_t pol_on_commit_core(z8_subject_policy_state_t *st, z8_commit_ctx_t
     volatile const z8_faceprio_state_t *en_fp = pol_fp_state();
     if (en_fp && en_fp->magic == Z8_FACEPRIO_STATE_MAGIC &&
         en_fp->reserved[Z8_FP_RES_ENROLL_ACTIVE_FLAG]) {
+        z8_people_forget();
         pol_reset_tracking_state(st);
         return 0u;
     }
     if (st->enabled == 0u || st->feature_mask == 0u) {
+        z8_people_forget();
         st->bypass_disabled++;
         st->coast_active = 0u;
         return 0u;
@@ -1458,6 +1465,18 @@ static uint8_t pol_on_commit_core(z8_subject_policy_state_t *st, z8_commit_ctx_t
                              ((af_w_q12 > 0 && af_w_q12 <= 1250 && af_h_q12 > 0 && af_h_q12 <= 1250) ||
                               pol_oct_dist(af_cx_q12 - 2048, af_cy_q12 - 2048) >= 240)) ? 1 : 0);
 
+    /* The person that was chosen when AF was pressed keeps the focus while people cross.
+     * A registered person comes first, and so does an AF area that the user points. */
+    const int known = (vip_gid >= 0);
+    int32_t keep_gid = KEEP_NO_OPINION;
+    if (custom || z8_setdb_af_area_is_point_only(setdb_area)) {
+        z8_people_forget();
+    } else {
+        keep_gid = z8_people_number(ctx->db);
+        if (vip_gid < 0 && keep_gid >= 0) vip_gid = keep_gid;
+    }
+    const int keep_nobody = (vip_gid < 0 && keep_gid == KEEP_NOBODY);
+
     z8_pol_v2_ext_t *v2_pre = pol_v2_ext(st);
     int active_db_ok = ((!af_unfocused || !has_bounded_af) &&
                         st->active_gid >= 0 && st->active_seen_frames >= 2u &&
@@ -1486,6 +1505,7 @@ static uint8_t pol_on_commit_core(z8_subject_policy_state_t *st, z8_commit_ctx_t
 
     if ((st->flags & Z8_POL_FLAG_RESPECT_MANUAL) != 0u &&
         (man_active != 0u || (man_ovr == 2u && man_reason == 2u) || (sw_cmd < 16u && (((1u << sw_cmd) & 0x24Cu) != 0u)))) {
+        z8_people_forget();
         pol_reset_tracking_state(st);
         st->last_frame_id = ctx->frame_id;
         st->bypass_manual++;
@@ -1953,6 +1973,9 @@ static uint8_t pol_on_commit_core(z8_subject_policy_state_t *st, z8_commit_ctx_t
         st->bypass_vip++;
         v2->vip_kin_armed  = 1u;
         vip_handled        = 1;
+    } else if (keep_nobody) {
+        suppress_primary = 1;                   /* he is hidden and the camera's number sits on somebody else */
+        if (stock_pri_ci >= 0) st->decoy_blocks++;
     } else if (st->active_gid >= 0 && !active_is_live && use_p2 &&
                st->track_valid != 0u &&
                (st->active_seen_frames >= 3u ||
@@ -2271,6 +2294,13 @@ static uint8_t pol_on_commit_core(z8_subject_policy_state_t *st, z8_commit_ctx_t
             chosen_ci = active_ci; st->pending_gid = -1; st->pending_streak = 0u;
             v2->reserved[0] &= ~POL_R0_REC_MASK;
             if (stock_pri_ci >= 0 && stock_pri_ci != active_ci) st->sticky_holds++;
+#ifdef Z8_WITH_POSE18
+            const pol_cand_t *cur_s = &cands[active_ci];
+            (void)z8_pose18_policy_certain_lock(
+                cur_s->gid, cur_s->family, st->active_seen_frames, cur_s->best_tier,
+                cur_s->conf_norm, 0u, ctx->frame_id, pol_now_us(), 0, 0, NULL, NULL, NULL
+            );
+#endif
         } else {
             const pol_cand_t *cur = &cands[active_ci];
             const pol_cand_t *chl = &cands[best_ci];
@@ -2423,7 +2453,18 @@ static uint8_t pol_on_commit_core(z8_subject_policy_state_t *st, z8_commit_ctx_t
                 int32_t pfloor = (int32_t)(v2->reserved[0] >> POL_R0_POSE_SHIFT);
                 if (pfloor > base_cur_score) base_cur_score = pfloor;
             }
-            int32_t eff_cur_score = base_cur_score + (anat_head_hold ? 340 : 0);
+            int32_t cert_bonus = 0;
+#ifdef Z8_WITH_POSE18
+            if (z8_pose18_policy_certain_lock(
+                    cur->gid, cur->family, st->active_seen_frames, cur->best_tier,
+                    cur->conf_norm, chl->family, ctx->frame_id, pol_now_us(),
+                    (anat_head_hold || cur->best_tier <= 1u) ? 1 : 0,
+                    (reframe_intent || in_af_preempt || prof_upgrade || fg_central_reacq) ? 1 : 0,
+                    &req_margin, &req_confirm, &cert_bonus)) {
+                is_bg_decoy = 1;
+            }
+#endif
+            int32_t eff_cur_score = base_cur_score + (anat_head_hold ? 340 : 0) + cert_bonus;
             int32_t cur_thresh = (eff_cur_score > 0) ? ((eff_cur_score * (int32_t)(100u + req_margin)) / 100) : 0;
             int beats = (in_af_preempt || fg_central_reacq ||
                          (prof_upgrade && cur->family == (uint32_t)Z8_POL_FAM_OTHER) ||
@@ -2503,6 +2544,26 @@ static uint8_t pol_on_commit_core(z8_subject_policy_state_t *st, z8_commit_ctx_t
         } else if (st->active_gid >= 0 || st->coast_active != 0u) {
             pol_reset_tracking_state(st);
         }
+#ifdef Z8_WITH_POSE18
+        if (!suppress_primary && chosen_ci >= 0 && cands[chosen_ci].all_expired == 0u) {
+            const pol_cand_t *cur_c = &cands[chosen_ci];
+            (void)z8_pose18_policy_certain_lock(
+                cur_c->gid, cur_c->family, st->active_seen_frames, cur_c->best_tier,
+                cur_c->conf_norm, 0u, ctx->frame_id, pol_now_us(), 0, 0, NULL, NULL, NULL
+            );
+        } else if (chosen_ci < 0) {
+            (void)z8_pose18_policy_certain_lock(
+                -1, 3u, 0u, 0u, 0, 3u, ctx->frame_id, pol_now_us(), 0, 0, NULL, NULL, NULL
+            );
+        }
+#endif
+    }
+
+    if (!suppress_primary && chosen_ci >= 0 && !custom && !z8_setdb_af_area_is_point_only(setdb_area) &&
+        !z8_people_decided(ctx->db, (cands[chosen_ci].family == (uint32_t)Z8_POL_FAM_PEOPLE) ? cands[chosen_ci].gid : -1,
+                           vip_ci >= 0 && cands[vip_ci].all_expired == 0u, known && vip_handled)) {
+        chosen_ci = -1;
+        suppress_primary = 1;
     }
 
     if (!suppress_primary && chosen_ci >= 0 && cands[chosen_ci].all_expired == 0u) {

@@ -8,7 +8,7 @@ BANKS = ((0x4019f020, 0x4019ff40), (0x401e2000, 0x401fcfb0),
          (0x401fd218, 0x401fe000))
 
 
-def patch(data, expected, symbols, guards):
+def patch(data, expected, symbols, guards, *, banks=BANKS):
     assert hashlib.sha256(data).hexdigest() == expected, 'input SHA mismatch'
     hooks = guards['hooks']
     required = {0x40e34eb0, 0x40e34ff4, 0x40e35060, 0x40e35138,
@@ -33,7 +33,7 @@ def patch(data, expected, symbols, guards):
             old_delta -= 1 << 26
         assert site + old_delta*4 == int(h['original_target'], 0)
         target = symbols[h['symbol']]
-        assert target % 4 == 0 and any(a <= target < b for a, b in BANKS)
+        assert target % 4 == 0 and any(a <= target < b for a, b in banks)
         assert any(data[target-BASE:target-BASE+16]), h['symbol']
         delta = target-site
         assert delta % 4 == 0 and -(1 << 27) <= delta < (1 << 27)

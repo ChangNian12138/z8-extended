@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Nikon Z8 C 4.71r2 — Track C P0 Face Registration & Management UX Prototype
- * Deliverable 1: Sony-style 2x4 Avatar Grid UI in Nikon Native Menu Aesthetic
+ * People list and person pages in the style of the stock playback popups
  *
  * Renders onto Z8's native 600x380 RGBA8888 canvas (reusing Z8FaceVault 64x64
  * RGB565 thumbnails & z8_font20_draw_utf8_buf with 0 duplicate font .rodata).
@@ -69,7 +69,7 @@ typedef enum p0_grid_quick_opt {
     P0_QACT_ADD_SAMPLE    = 0u, /* 补充样本 -> opens 3-source picker for cursor */
     P0_QACT_VIEW_SAMPLES  = 1u, /* 查看样本 -> launches 600x380 inspector wall */
     P0_QACT_PIN_OR_TOGGLE = 2u, /* 移至首位 (cursor>0) or 开关此人 (cursor==0) */
-    P0_QACT_DELETE        = 3u, /* 删除此人 (2-tap confirm) */
+    P0_QACT_DELETE        = 3u, /* 删除此人 (opens the delete dialog) */
     P0_QACT_COUNT         = 4u
 } P0GridQuickOpt;
 
@@ -78,7 +78,7 @@ typedef enum p0_grid_action {
     P0_GRID_ACT_PIN_TOP        = 1u, /* Fast-pin occupied slot 1..7 to #1 priority */
     P0_GRID_ACT_TOGGLE_ENABLE  = 2u, /* Toggle VIP enabled flag */
     P0_GRID_ACT_OPEN_INSPECTOR = 3u, /* Open 600x380 sample inspector wall */
-    P0_GRID_ACT_DELETE_PERSON  = 4u, /* Delete occupied VIP after 2-tap confirm */
+    P0_GRID_ACT_DELETE_PERSON  = 4u, /* Delete occupied VIP after the delete dialog */
     P0_GRID_ACT_START_ENROLL   = 5u, /* Start enrollment/supplement via enroll_source */
     P0_GRID_ACT_CLOSE          = 6u  /* Clean back / cancel out of grid */
 } P0GridAction;
@@ -120,7 +120,7 @@ typedef struct p0_grid_person_slot {
     uint8_t is_active_vip; /* 1 = currently matched live VIP (sky-blue highlight!) */
     uint8_t has_thumb;     /* 1 = valid RGB565 thumbnail present in vault */
     uint8_t _pad[2];
-    char    label[16];     /* Optional ASCII label; fallback "VIP N" if empty */
+    char    label[16];     /* Optional ASCII label; "VIP ..." or empty is shown by position */
 } P0GridPersonSlot;
 
 _Static_assert(sizeof(P0GridPersonSlot) == 24u, "P0GridPersonSlot must be 24 B");
@@ -142,7 +142,7 @@ typedef struct p0_face_grid_state {
     uint8_t  cursor;              /* 0..7 (row = cursor>>2, col = cursor&3) */
     uint8_t  action_cursor;       /* 0..3 inside P0_GRID_MODE_ACTIONS */
     uint8_t  source_cursor;       /* 0..1 inside P0_GRID_MODE_SOURCE_PICK */
-    uint8_t  del_armed;           /* 1 = waiting 2nd OK tap to delete in Actions */
+    uint8_t  del_armed;           /* Always 0. The delete dialog replaced the second tap */
     uint8_t  toast;               /* P0GridToast */
     uint8_t  source_replace_pose; /* 0 = auto free slot, 1..4 = explicit replace core slot 0..3 */
     uint16_t nav_prev;            /* 16-bit edge detector (0xFFFF on open = anti-leak!) */
@@ -180,8 +180,7 @@ P0_UX_P0_SEC int     p0_face_grid_handle_key_mask(P0FaceGridState        *st,
 /* Pure 600x380 RGBA8888 renderer (host-testable, 0 heap, 0 globals) */
 /* Display only. Prefer the anchor, then the first available core photo. */
 P0_UX_P0_SEC const uint16_t *p0_core_thumb(const Z8FaceVault *vault, uint32_t slot);
-P0_UX_FONT_SEC void p0_key_strip(uint8_t *rgba, uint32_t w, uint32_t h, int y, const char *labels);
-P0_UX_FONT_SEC void p0_draw_delete_confirm_overlay(uint8_t *rgba, uint32_t w, uint32_t h);
+P0_UX_FONT_SEC void p0_draw_delete_confirm_overlay(uint8_t *rgba, uint32_t w, uint32_t h, const char *text);
 P0_UX_P0_SEC void    p0_face_grid_render_rgba(const P0FaceGridState  *st,
                                  const Z8FaceVault      *vault,
                                  const P0GridPersonSlot  slots[P0_GRID_SLOTS],

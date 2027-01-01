@@ -1,0 +1,141 @@
+{
+  "schema": "z8-extended.module/v1",
+  "id": "pose18",
+  "units": [
+    "src/z8_pose18_decode.c",
+    "src/z8_pose18_anchor.c",
+    "src/z8_pose18_pupil.c",
+    "src/z8_pose18_pupil_hooks.S",
+    "src/z8_pose18_stick.c"
+  ],
+  "include": ["include"],
+  "exports": [
+    "z8_pose18_people_step",
+    "z8_pose18_b1_apply_head",
+    "z8_pose18_serial",
+    "z8_pose18_get_rc1_crop_hint",
+    "z8_pose18_b1_pupil_roi",
+    "z8_pose18_l4_inferior_eye_floor",
+    "z8_pose18_head_neck_depth_clamp",
+    "z8_pose18_cvt_turn_bridge",
+    "z8_pose18_policy_certain_lock",
+    "z8_pose18_note_sub_path",
+    "z8_pose18_get_overlay_snapshot",
+    "z8_pose18_note_protagonist_box",
+    "z8_pose18_note_protagonist_box_ex",
+    "z8_pose18_stick_set_fid_hz",
+    "z8_pose18_stick_seed_luma_y8",
+    "z8_pose18_stick_track_luma_y8",
+    "z8_pose18_stick_worker_luma_step",
+    "z8_pose18_stick_status",
+    "z8_pose18_stick_compose_scene",
+    "z8_pose18_zservo_lens_hook",
+    "z8_pose18_zservo_lens_place",
+    "z8_pose18_zservo_lens_leads"
+  ],
+  "absent": {
+    "z8_pose18_note_protagonist_box": 0,
+    "z8_pose18_note_protagonist_box_ex": 0,
+    "z8_pose18_stick_set_fid_hz": 0,
+    "z8_pose18_stick_seed_luma_y8": 0,
+    "z8_pose18_stick_track_luma_y8": 0,
+    "z8_pose18_stick_worker_luma_step": 0,
+    "z8_pose18_stick_status": 0,
+    "z8_pose18_stick_compose_scene": 0,
+    "z8_pose18_zservo_lens_hook": 0,
+    "z8_pose18_zservo_lens_place": 0,
+    "z8_pose18_zservo_lens_leads": 0
+  },
+  "config": {
+    "magic": "ZP18",
+    "apply": "z8_pose18_apply",
+    "values": [
+      {"key": "mode", "max": 1},
+      {"key": "overlay", "max": 2}
+    ]
+  },
+  "events": {
+    "start": "z8_pose18_on_start",
+    "resume": "z8_pose18_on_start",
+    "shutdown": "z8_pose18_on_shutdown"
+  },
+  "menu": {
+    "title": {
+      "en": "Human pose head AF",
+      "sc": "人体姿态头部对焦",
+      "tc": "人體姿態頭部對焦",
+      "ja": "人物姿勢頭部AF"
+    },
+    "help": {
+      "en": "Maintain a causal head AF box\nfrom neck and shoulders when\nthe tracked person turns away.\nRequires 8-reg FACE_C2.BIN.",
+      "sc": "当锁定人物背身或遮挡丢失人\n脸时，由颈肩几何维持因果头\n部对焦框。需 8 段版模型包。",
+      "tc": "當鎖定人物背身或遮擋丟失人\n臉時，由頸肩幾何維持因果頭\n部對焦框。需 8 段版模型包。",
+      "ja": "人物が後ろ向き等で顔を失っ\nた際、首と肩から頭部AF枠を\n維持します（8段モデル必要）。"
+    },
+    "rows": [
+      {
+        "key": "mode",
+        "title": {
+          "en": "Back-turn head anchor",
+          "sc": "背身头部锚点",
+          "tc": "背身頭部錨點",
+          "ja": "背面頭部アンカー"
+        },
+        "help": {
+          "en": "Off leaves stock body fallback.\nOn estimates head position from\nmeasured neck and shoulders\nwhile yielding to Eye/Face AF.",
+          "sc": "关闭保持原厂躯干回退；开启\n后在无眼部与人脸时由实测颈\n肩推断头部框，眼部始终优先。",
+          "tc": "關閉保持原廠軀幹回退；開啟\n後在無眼部與人臉時由實測頸\n肩推斷頭部框，眼部始終優先。",
+          "ja": "OFFは純正胴体枠。ONは顔・瞳\nが無い時のみ首と肩から頭部\n枠を推定（瞳AFが常に最優先）。"
+        }
+      },
+      {
+        "key": "overlay",
+        "title": {
+          "en": "Live overlay",
+          "sc": "实时取景显示",
+          "tc": "即時取景顯示",
+          "ja": "ライブ表示"
+        },
+        "choices": [
+          {"en": "Off", "sc": "关闭", "tc": "關閉", "ja": "OFF"},
+          {"en": "Dual-path box", "sc": "双路与锚点框", "tc": "雙路與錨點框", "ja": "二系統枠"},
+          {"en": "Skeleton + HUD", "sc": "骨骼与双路标", "tc": "骨骼與雙路標", "ja": "骨格+HUD"}
+        ],
+        "help": {
+          "en": "Off keeps stock focus box color.\nDual-path colors C2/Pose boxes.\nSkeleton + HUD adds joint nodes\nand the LiveView corner badge.",
+          "sc": "关闭保持原厂框色；双路框按识\n别路径着色；骨骼与双路标叠加\n实时关节节点与右上角状态标。",
+          "tc": "關閉保持原廠框色；雙路框按識\n別路徑著色；骨骼與雙路標疊加\n即時關節節點與右上角狀態標。",
+          "ja": "OFFは純正枠色。二系統枠は経\n路別に色分けし、骨格+HUDは関\n節枠と右上アイコンを表示。"
+        }
+      },
+      {
+        "show": "z8_pose18_show_status",
+        "title": {
+          "en": "Status",
+          "sc": "状态",
+          "tc": "狀態",
+          "ja": "状態"
+        },
+        "help": {
+          "en": "Read-only counters since boot:\nactive path, pose inferences,\nhead anchors applied, and last\nCore 2 execution time.",
+          "sc": "只读状态：显示当前双路状态、\n开机以来姿态推理次数、头部锚\n点生效数与最近 Core 2 耗时。",
+          "tc": "唯讀狀態：顯示目前雙路狀態、\n開機以來姿態推理次數、頭部錨\n點生效數與最近 Core 2 耗時。",
+          "ja": "現在の経路、起動後の姿勢推論\n回数、頭部アンカー適用数、直\n近Core 2実行時間を表示。"
+        }
+      }
+    ]
+  },
+  "hooks": [
+    {"va": "0x40E09160", "stock": "280c40b9", "kind": "B", "handler": "z8_p18_pupil_begin_entry", "why": "Capture camera + rec_ptr and latch People-mode D_fix pupil gate"},
+    {"va": "0x40E0A884", "stock": "7f110071", "kind": "B", "handler": "z8_p18_pupil_fcols_entry", "why": "Allow up to 8 horizontal strip columns for People eye in fast shutter"},
+    {"va": "0x40E0A8B0", "stock": "fb7b0032", "kind": "B", "handler": "z8_p18_pupil_f1_entry", "why": "Fast-shutter 96px primary People pupil strip selector (D_fix)"},
+    {"va": "0x40E0A96C", "stock": "0dbb4ea9", "kind": "B", "handler": "z8_p18_pupil_f2_entry", "why": "Fast-shutter 288px fallback People pupil strip selector (D_fix)"},
+    {"va": "0x40E0BEC8", "stock": "290c0036", "kind": "B", "handler": "z8_p18_pupil_sbias_entry", "why": "Bypass slow-shutter argmin |d-pred| front-bias when People pupil gate active"},
+    {"va": "0x40E0C2DC", "stock": "7f110071", "kind": "B", "handler": "z8_p18_pupil_scols_entry", "why": "Allow up to 8 horizontal strip columns for People eye in slow shutter"},
+    {"va": "0x40E0C314", "stock": "eb3b40f9", "kind": "B", "handler": "z8_p18_pupil_s1_entry", "why": "Slow-shutter 96px primary People pupil strip selector (D_fix)"},
+    {"va": "0x40E0C3C8", "stock": "e93b40f9", "kind": "B", "handler": "z8_p18_pupil_s2_entry", "why": "Slow-shutter 288px fallback People pupil strip selector (D_fix)"},
+    {"va": "0x40E09438", "stock": "025b00b9", "kind": "B", "handler": "z8_p18_pupil_ema1_entry", "why": "People-mode 160 um Face-to-Iris EMA step guard (site 1)"},
+    {"va": "0x40E09C54", "stock": "025b00b9", "kind": "B", "handler": "z8_p18_pupil_ema2_entry", "why": "People-mode 160 um Face-to-Iris EMA step guard (site 2)"},
+    {"va": "0x40E09E18", "stock": "025b00b9", "kind": "B", "handler": "z8_p18_pupil_ema3_entry", "why": "People-mode 160 um Face-to-Iris EMA step guard (site 3, preserving w10 eq)"}
+  ]
+}

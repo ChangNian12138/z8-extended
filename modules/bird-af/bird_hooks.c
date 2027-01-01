@@ -3,6 +3,7 @@
 #include "bird_camera.h"
 #include "bird_link.h"
 #include "z8_faceprio_abi.h"
+#include "z8_people_link.h"
 
 enum { FRAME_OF = 0x28, FRAME_W = 0x36, FRAME_H = 0x38, ASKED_W = 0x32, ASKED_H = 0x34, HITS_AT = 0x48, SLOT = 0x148, NUMBER = 0x140, HIT = 0x20, AF_ON = 0xFC, RESULT = 0x2D0, WINDOW = 0x2F0, OF_HITS = 0x310, SCORE = 990 };
 static const struct { uint8_t slot, name, cls; } NAMES[6] = { { 7, 6, 0 }, { 6, 7, 1 }, { 11, 8, 2 }, { 10, 9, 3 }, { 7, 10, 4 }, { 14, 11, 5 } };
@@ -67,6 +68,10 @@ uint64_t z8_bird_hits(uintptr_t in, uintptr_t b, OTHERS)
 {
     struct bird_memory *m = bird_mem();
 
+    if (bird_runs(m))
+        z8_people_forget();
+    else
+        z8_people_hits(in);
     if (m) {
         uintptr_t hits = (uintptr_t)wide(in + HITS_AT);
         const struct bird_frame frame = frame_of(in);

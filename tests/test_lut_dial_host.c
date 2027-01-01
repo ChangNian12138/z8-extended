@@ -4,9 +4,10 @@
  *
  *   clang -std=c11 -D_POSIX_C_SOURCE=200809L -O1 -g -fsanitize=address,undefined -Wall -Wextra \
  *     -include tests/test_lut_dial_host.h -Icore/include tests/test_lut_dial_host.c \
- *     modules/lut-dial/src/{catalog,dial,imenu,pages}.c -o test_lut_dial_host && ./test_lut_dial_host
+ *     core/runtime/features/z8_imenu.c modules/lut-dial/src/{catalog,dial,imenu,pages}.c -o test_lut_dial_host && ./test_lut_dial_host
  */
 #include <assert.h>
+#include "z8_imenu.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,7 +28,8 @@ void lut_dial_keys(uint32_t *words);
 uint32_t lut_dial_activate(void);
 uint32_t lut_dial_release(uint32_t type, uint32_t tile);
 uint32_t lut_dial_tile_disabled(uint32_t disabled, uint32_t mode, uint32_t tile);
-uint32_t lut_dial_tile_icon(uint32_t tile);
+uint32_t lut_dial_tile_icon(uint32_t tile, const uint32_t *row);
+const uint32_t af_tile_0_0 = 0x8110;
 uint32_t lut_dial_tile_title(void);
 uint32_t lut_dial_grid_title(uint32_t text, const uint32_t *page);
 uint32_t lut_dial_key_title(uint32_t text);
@@ -147,6 +149,7 @@ static Cell g_cells[CELLS];
 static List g_list = {CELLS, 0, MONO, 0, NULL, NULL, g_cells};
 static uint32_t g_dial_mode = 8, g_movie, g_record, g_imenu_mode = 79, g_imenu_tile;
 static uint16_t g_grid_tile;
+static uint32_t g_actions[12], g_subject;
 static uint64_t g_touched = 8, g_touched2;
 static uint32_t g_top_page = 0x5D80000;
 
@@ -157,6 +160,7 @@ void *host_variable(uint64_t address)
     case 0xA0283B278: return &g_dial_mode;
     case 0xA03BD062C: return &g_movie;
     case 0xA03D7C94C: return &g_record;
+    case 0xA032F84E0: return g_actions;
     case 0xA032F82A4: return &g_imenu_mode;
     case 0xA032F84D0: return &g_imenu_tile;
     case 0xA032FA108: return &g_grid_tile;
@@ -180,6 +184,8 @@ static uint32_t is_creative(uint32_t id) { return id == CREATIVE; }
 static void notify(uint32_t lane, int32_t delta) { assert(lane == 5 && delta); g_notified++; }
 static uint32_t get(uint32_t id)
 {
+    if (id == 0x0600069A)
+        return g_subject;
     if (id == 0x02001613)
         return g_bank;
     assert(id >= 0x1739 && id < 0x1739 + 12);
@@ -472,12 +478,43 @@ static void test_imenu(void)
     uint32_t words[6] = {0};
 
     lut_dial_apply(none);
+    const uint32_t areas[] = {0x996, 0x991, 0x98F, 0x15B8, 0x15BA, 0x14C2};
+    uint32_t row[] = {10, 1, 0x996};
+    g_actions[4] = g_actions[7] = 108;
+    for (unsigned i = 0; i < 6; i++) {
+        row[2] = areas[i];
+        for (g_subject = 0; g_subject < 7; g_subject++) {
+            assert(lut_dial_tile_icon(4, row) == 0x8110 + 7 * i + g_subject);
+            assert(lut_dial_tile_icon(7, row) == lut_dial_tile_icon(4, row));
+            assert(!lut_dial_tile_icon(6, row) && !lut_dial_tile_icon(12, row));
+        }
+        assert(!lut_dial_tile_icon(4, row));
+    }
+    g_subject = 1;
+    g_imenu_mode = 165;
+    assert(!lut_dial_tile_icon(4, row));
+    g_imenu_mode = 79;
+    row[1] = 3;
+    assert(!lut_dial_tile_icon(4, row));
+    row[1] = 1;
+    row[2] = 0x994;
+    assert(!lut_dial_tile_icon(4, row));
+    g_actions[4] = g_actions[7] = 0;
     g_function[0][3] = g_function[2][11] = 38;
-    assert(lut_dial_tile_disabled(1, 79, 3) == 1 && !lut_dial_tile_icon(3));
+    assert(lut_dial_tile_disabled(1, 79, 3) == 1 && !lut_dial_tile_icon(3, NULL));
     lut_dial_apply(some);
     g_imenu_tile = 3;
+    z8_imenu_set_overlay(0x3Fu, 0);
+    assert(lut_dial_tile_disabled(1, 79, 3) && !lut_dial_tile_icon(3, NULL) && !lut_dial_tile_title());
+    assert(!lut_dial_activate() && !lut_dial_release(0, 3));
+    words[1] = 1;
+    lut_dial_keys(words);
+    assert(words[1] == 1);
+    z8_imenu_set_overlay(0xfffu, 1u << 9);
+    assert(lut_dial_tile_icon(9, NULL) == lut_dial_icon_lut && !lut_dial_tile_icon(3, NULL));
+    z8_imenu_set_overlay(0, 0);
     assert(lut_dial_tile_disabled(1, 79, 3) == 0 && lut_dial_tile_disabled(1, 165, 3) == 1 && lut_dial_tile_disabled(0, 79, 4) == 0);
-    assert(lut_dial_tile_icon(3) == lut_dial_icon_lut && !lut_dial_tile_icon(4) && lut_dial_tile_title() == PHOTO_SERVICE_TEXT_TITLE);
+    assert(lut_dial_tile_icon(3, NULL) == lut_dial_icon_lut && !lut_dial_tile_icon(4, NULL) && lut_dial_tile_title() == PHOTO_SERVICE_TEXT_TITLE);
     g_dial_index = 0;
 
     words[0] = 0x8001; words[1] = 3;             /* OK counts once while it is down, and nobody else sees it */
@@ -511,23 +548,23 @@ static void test_imenu(void)
     lut_dial_keys(words); assert(words[0] && !lut_dial_activate() && !lut_dial_release(0, 3));
     g_top_page = 0x61F0000;
     g_imenu_mode = 165;
-    lut_dial_keys(words); assert(words[0] && !lut_dial_activate() && !lut_dial_tile_icon(3) && !lut_dial_tile_title());
+    lut_dial_keys(words); assert(words[0] && !lut_dial_activate() && !lut_dial_tile_icon(3, NULL) && !lut_dial_tile_title());
     g_imenu_mode = 79;
     g_imenu_tile = 4;
     lut_dial_keys(words); assert(words[0] && !lut_dial_activate());
     g_enabled = 0;
     g_imenu_tile = 3;
-    lut_dial_keys(words); assert(words[0] && !lut_dial_activate() && !lut_dial_tile_icon(3));
+    lut_dial_keys(words); assert(words[0] && !lut_dial_activate() && !lut_dial_tile_icon(3, NULL));
     g_enabled = 1;
 
     g_bank = 2;                                  /* each bank has its own tiles */
-    assert(!lut_dial_tile_icon(3) && lut_dial_tile_icon(11) == lut_dial_icon_lut);
+    assert(!lut_dial_tile_icon(3, NULL) && lut_dial_tile_icon(11, NULL) == lut_dial_icon_lut);
     g_bank = 0;
     g_stores = 0;
     g_function[0][3] = 5;                        /* a stock function was chosen for the tile */
-    assert(!lut_dial_tile_icon(3) && g_stores == 1 && g_stored[0] == 0 && g_stored[5] == 1u << 5);
+    assert(!lut_dial_tile_icon(3, NULL) && g_stores == 1 && g_stored[0] == 0 && g_stored[5] == 1u << 5);
     g_function[0][3] = 38;
-    assert(!lut_dial_tile_icon(3) && g_stores == 1);
+    assert(!lut_dial_tile_icon(3, NULL) && g_stores == 1);
 }
 
 static void test_pages(void)

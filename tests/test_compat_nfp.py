@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unittest
 
+from core.pipeline.zone import ZONE
 from core.pipeline.registry import (
     NFP_V052_UNRELOCATED_BANKS,
     REPO_ROOT,
@@ -13,7 +14,6 @@ from core.pipeline.registry import (
     load_nfp_manifest,
     load_registry,
 )
-from core.pipeline.zone import ZONE
 
 
 class CompatNfpTests(unittest.TestCase):
@@ -136,12 +136,22 @@ class CompatNfpTests(unittest.TestCase):
         reg = load_registry()
         man = load_nfp_manifest()
 
+        # The former 40 KiB range remains reserved beside SPAF.
+        self.assertTrue(next(b['retired'] for b in reg['core']['banks'] if b['name'] == 'bird_af'))
         for prof in ('full', 'core-no-lut', 'bird-only'):
             for with_nfp in (False, True):
                 plan = build_plan(profile=prof, with_nfp=with_nfp, with_spaf=True)
                 self.assertTrue(plan['bird_af_enabled'])
-                self.assertFalse([b for b in plan['banks'] if b['owner'] == 'module:bird-af'])
+                self.assertEqual(plan['placement']['bird-af'], 'linked')
+                self.assertFalse(any(b['owner'] == 'module:bird-af' for b in plan['banks']))
+                bird_spans = [
+                    (b['name'], int(b['lo'], 16), int(b['hi'], 16))
+                    for b in plan['banks']
+                    if b['owner'] == 'core' and b['name'] == 'bird_af'
+                ]
+                self.assertEqual(bird_spans, [('bird_af', 0x4093E000, 0x40948000)])
                 spaf = next(b for b in plan['banks'] if b['name'] == 'spaf_core')
+                self.assertEqual(bird_spans[0][2], int(spaf['lo'], 16))
                 self.assertEqual(int(spaf['hi'], 16) - int(spaf['lo'], 16), 12 * 1024)
                 for b in plan['banks']:
                     blo, bhi = int(b['lo'], 16), int(b['hi'], 16)
@@ -160,8 +170,8 @@ class CompatNfpTests(unittest.TestCase):
                                 f'{b["owner"]}/{b["name"]} overlaps NFP relocation {rel["id"]}',
                             )
 
-        # The feature zone, which holds bird-af, and SPAF are disjoint from hil_lab, z8area_geom, and diag_d1.
-        for bname, blo, bhi in (('feature_zone', *ZONE), ('spaf_core', 0x40948000, 0x4094B000)):
+        # Check the live feature zone, the retired range and the separate SPAF adapter.
+        for bname, blo, bhi in (('feature_zone', *ZONE), ('bird_af', 0x4093E000, 0x40948000), ('spaf_core', 0x40948000, 0x4094B000)):
             for rlabel, rlo, rhi in (
                 ('hil_lab',       0x40ADD000, 0x40AE6000),
                 ('z8area_geom',   0x40B7C000, 0x40B7E000),

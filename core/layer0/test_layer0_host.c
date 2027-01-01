@@ -104,7 +104,8 @@ typedef struct {
     int      pool_owned;
     uint32_t pool_lock_depth;
     uint32_t pool_last_tmout_ms;
-    uint32_t gui_release_mode; /* DS 0x2126: 0=S, 1=CL, 2=CH, 3=C30, 4=C120, 5=C60, 6=C15 */
+    uint32_t gui_drive;
+    uint32_t gui_release_mode; /* Remembered continuous submode, including while in Single. */
 
     /* Stock hook invocation telemetry */
     uint32_t stock_enqueue_calls;
@@ -979,6 +980,11 @@ int v71r7_host_pool_lock_timed(uint32_t tmout_ms)
     return 1;
 }
 
+uint32_t v71r7_host_gui_drive(void)
+{
+    return g_env.gui_drive;
+}
+
 uint32_t v71r7_host_gui_release_mode(void)
 {
     return g_env.gui_release_mode;
@@ -1763,9 +1769,17 @@ static void test_suite3_wysiwyg_pipeline_and_fences(void)
     assert(v71r7_layer0_metrics_ptr()->enqueue_skipped_busy >= 1U);
     g_env.pool_busy = 0;
 
-    /* Verify DS 0x2126 release mode gate: S(0), CL(1), CH(2) allowed; C30(3)..C15(6) bypassed! */
+    /* Selecting Single leaves the previous burst submode in DS 0x2126.
+     * Preview must resume without a LUT reload, then yield on re-entry. */
     for (uint32_t rel = 3U; rel <= 6U; ++rel) {
         g_env.gui_release_mode = rel;
+        g_env.gui_drive = 1U;
+        assert(v71r7_layer0_worker_step() == V71R7_L0_EMPTY);
+        assert(atomic_load(&v71r7_layer0_metrics_ptr()->mode_ok) == 0U);
+        g_env.gui_drive = 0U;
+        assert(v71r7_layer0_worker_step() == V71R7_L0_OK);
+        assert(atomic_load(&v71r7_layer0_metrics_ptr()->mode_ok) == 1U);
+        g_env.gui_drive = 1U;
         assert(v71r7_layer0_worker_step() == V71R7_L0_EMPTY);
         assert(atomic_load(&v71r7_layer0_metrics_ptr()->mode_ok) == 0U);
     }
@@ -1774,7 +1788,9 @@ static void test_suite3_wysiwyg_pipeline_and_fences(void)
         assert(v71r7_layer0_worker_step() == V71R7_L0_OK);
         assert(atomic_load(&v71r7_layer0_metrics_ptr()->mode_ok) == 1U);
     }
+    g_env.gui_drive = 0U;
     g_env.gui_release_mode = 0U;
+    printf("  PASS (Single resumes preview after all four high-speed modes, re-entry bypasses)\n");
 
     FxZ8RearFlightMetrics fm;
     v71r7_layer0_get_metrics(&fm);
@@ -4065,6 +4081,43 @@ static void test_suite15_r11_all_improvements(void)
         assert(atomic_load(&m->active_banks_mask) != 0U);
         g_env.build_4mib_force_rc = 0;
         g_s15_fs = NULL;
+    }
+
+    /* 15f. Restoring preview with the same loaded LUT must resume grading.
+     * A still or Live Photo user can keep the LUT generation alive while
+     * preview is off. Its last built table may no longer be published. */
+    {
+        env_reset();
+        env_set_route_lcd();
+        assert(v71r7_layer0_init() == 0);
+        g_env.lut_active = 1;
+        g_env.lut_gen = 55U;
+        v71r7_layer0_notify_lut_changed(55U, 1);
+        assert(step_bounded(1U) == V71R7_L0_OK);
+        const Layer0Metrics *m = v71r7_layer0_metrics_ptr();
+        uint32_t ready = 0U, built = 0U;
+        _Alignas(8) uint8_t pkt[0x40];
+        uint64_t rect = 0U, stamp = 15600U;
+        for (unsigned frame = 0U; frame < 4U; ++frame) {
+            if (frame == 2U) {
+                v71r7_layer0_notify_lut_changed(55U, 0);
+                v71r7_host_test_get_r11_state(NULL, NULL, NULL, NULL, NULL, NULL, &ready, &built);
+                assert(ready == 0U && built == 55U);
+                v71r7_layer0_notify_lut_changed(55U, 1);
+            }
+            env_advance_ms(20U);
+            uint8_t *src = (frame & 1U) ? src2 : src1;
+            build_enqueue_packet(pkt, &rect, 1024U, 682U, 0U, (uintptr_t)src, (uintptr_t)(src + 0x12C000U));
+            assert(v71r7_layer0_enqueue_hook(0U, pkt, &rect, &stamp, (void *)v71r7_host_stock_complete_cb()) == 1U);
+            ++stamp;
+            if (frame == 0U) continue; /* one frame of source history */
+            assert(step_bounded(1U) == V71R7_L0_OK);
+            v71r7_host_test_get_r11_state(NULL, NULL, NULL, NULL, NULL, NULL, &ready, &built);
+            assert(ready == 55U && built == 55U);
+            assert(g_env.build_4mib_calls == (frame == 1U ? 16U : 32U));
+            assert(atomic_load(&m->grades) == frame);
+        }
+        printf("  PASS (15f same-generation LUT preview resumes and reuses its rebuilt cache)\n");
     }
 
     g_s15_src1 = NULL;

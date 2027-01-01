@@ -4,9 +4,11 @@
 
 For the LVGL port or custom OpenVG effects, see the [direct paint API and owner loop](https://github.com/YCX81/z8-ui/blob/main/docs/ui-backend.md).
 
-This is the standard for changing the menu behind `Setup → Z8 Extensions`. A page is a table of rows. You write the table and small functions for what is special about your module; the framework counts the rows, draws them, greys and hides them, shows the `?` text, handles `OK` and `LEFT`, and keeps the cursor.
+The [native controller](../core/runtime/ext_menu/ext_menu_ui.c) runs Setup → Z8 Extensions. Define new module rows, choices and help in [module.json](modules.md). The generator orders the list. The native controller manages switches, choices, help and cursor restoration.
 
-You do not touch `ext_menu_ui.c`, native page or text IDs, ROM addresses or the linker script.
+This guide covers optional table presenters. They use settings snapshots for host previews, input mapping and plugin selection. The root, Live Photo, Film Sim and LUT tables are separate presentation models. Editing a table alone leaves the default firmware menu unchanged.
+
+IDs 14 through 16 belong to the native options, feature and More pages. The Live Photo format presenter uses 17. Tests with `Z8_UI_PLUGIN_MANAGER` add IDs 18 through 22. The manager appears on the root page when a row is available, otherwise under Diagnostics & Reset. Both paths hide the manager in no-card and SAFE.FLAG modes.
 
 | File | What it is |
 | :--- | :--- |
@@ -75,20 +77,21 @@ Extra members go at the end of any row:
    Z8UI_DEFINE_PAGE(example, ROOT, rows);   /* name, parent page, rows */
    ```
 
-2. Add one line to `core/ui/pages.def` with the next free number:
+2. Add the page at the end of the plugin block in `core/ui/pages.def`. This example runs in the plugin tests.
 
    ```c
-   Z8UI_PAGE(EXAMPLE, 15, example, "modules/<name>/ui/example_page.c")
+   Z8UI_PAGE(EXAMPLE, 23, example, "modules/<name>/ui/example_page.c")
    ```
 
-3. Add a `Z8UI_LINK(label, help, EXAMPLE, .state = when_awake)` row to the parent page, here `core/ui/root_page.c`.
+3. Add `Z8UI_LINK(label, help, EXAMPLE)` to a parent table under the same flag and test entry and return.
 
-The build, the tests and the glyph check find the file through `pages.def`. A page is linked in every profile. If your module can be disabled, its stub has to provide the `ext_cfg_apply_*` path as `modules/lut-3d/stub/` does.
+The table and glyph checks find the source through `pages.def`. Default firmware uses the native controller.
 
 ## Look at it and check it
 
 ```bash
-tests/ui/menu.sh show EXAMPLE
+tests/ui/menu.sh show OPTIONS
+tests/ui/menu.sh show MORE
 tests/ui/menu.sh check
 tests/ui/menu.sh update
 ```
@@ -105,7 +108,7 @@ The simulator runs the real menu code, but it draws no pixels: it cannot tell wh
 - **Row text** is cut after 62 characters. The visible width is less; stay near the length of the existing rows.
 - **`?` text**: break lines yourself with `\n`. The existing texts use at most 32 columns and 12 lines (28 columns in Chinese; a Chinese or Japanese character counts as two).
 - **Glyphs**: the camera only has the characters in its fonts. A build with the CJK font fails and names each new character that no font has.
-- **At most 14 visible rows** on a page. `check` fails if more can show. Split the page.
+- **At most 15 visible rows** on a page. `check` fails if more can show. Split the page.
 - **No writable globals and no floating point.** Firmware code has neither `.data` nor `.bss`.
 - **Never block.** The callbacks run on the GUI thread. Start card or codec work with `ext_cfg_request_action`.
 - **Fields** are 1 or 4 bytes, so `uint8_t` or `uint32_t`.
@@ -126,13 +129,8 @@ The Bird AF settings page (`VIEW_BIRD`, number 16) stays `Z8UI_LEGACY` on purpos
 
 | Surface | Where it lives |
 | :--- | :--- |
+| Native features, choices and More | `ext_menu_ui.c` and the generated module tables |
 | Extension pages marked `Z8UI_LEGACY` in `pages.def` (C64, diagnostics, S&Q, face priority, AF, Bird AF settings) | `ext_menu_ui.c`. Fix bugs there; move the page to a table before adding much to it |
 | LUT browser (`0x5D6`), S&Q page (`0x551`) and their native rows | the generators of `lut-3d` and `sq-video` |
 | Custom controls `f2` / `g1` / `g2` and the `i` menu | `modules/face-priority/ui`, `modules/sq-video` |
 | Anything drawn over the live view | the module that draws it |
-
-### Move a legacy page to a table
-
-1. Write the page file with the same texts and order, and change its line in `pages.def` from `Z8UI_LEGACY` to `Z8UI_PAGE` with the same number.
-2. Delete its cases in `ext_menu_ui.c` and its entries in `ext_help.h` and `ext_help.inc`.
-3. Run `tests/ui/menu.sh check` without `update`. An empty diff means that nothing changed for the user.

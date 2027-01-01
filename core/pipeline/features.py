@@ -11,16 +11,19 @@ import re
 from pathlib import Path
 
 LANGUAGES = ('en', 'sc', 'tc', 'ja')
-EVENTS = ('start', 'shutdown', 'resume', 'card', 'tick')
-MAX_VALUES, MAX_ROWS, MAX_ROOT_ROWS = 16, 13, 4
+EVENTS = ('start', 'shutdown', 'resume', 'card', 'tick', 'body_tick')
+MAX_VALUES, MAX_ROWS = 16, 13
+# 15 native rows. Up to six modules fit directly. With overflow,
+# keep five on the main page and link to a second page of up to 15.
+MAX_ROOT_ROWS = 5 + 15
 # The menu draws at most 62 characters in a row and 40 in a line of help.
 ROW_CHARS, HELP_LINE = 62, 40
-# Written on the card by other code, without the digit at the end.
-RESERVED_FILES = {'FLMSIM', 'FLMREC', 'FXLUT', 'FXPHOTO', 'SLTCARD', 'SCSEL', 'PORT', 'PORTRAI', 'SQ', 'FACECFG', 'AFOPT', 'M2SND'}
+# FWEXT settings owned by other code, without the digit at the end.
+RESERVED_FILES = {'FLMSIM', 'FLMREC', 'FXLUT', 'FXPHOTO', 'SLTCARD', 'SCSEL', 'PORT', 'PORTRAI', 'SQ', 'FACECFG', 'AFOPT', 'UISET', 'IMGRID', 'Z8SET', 'M2SND'}
 OFF_ON = [{'en': 'Off', 'sc': '关闭', 'tc': '關閉', 'ja': 'OFF'}, {'en': 'On', 'sc': '开启', 'tc': '開啟', 'ja': 'ON'}]
 STOCK_CUSTOM = [{'en': 'Stock', 'sc': '原厂', 'tc': '原廠', 'ja': '純正'}, {'en': 'Custom', 'sc': '自定义', 'tc': '自訂', 'ja': 'カスタム'}]
 # IDs of the stock resource tables that nothing else uses.
-TEXT_IDS, ICON_IDS = range(0x1F4B, 0x1F50), range(0x810E, 0x8120)
+TEXT_IDS, ICON_IDS = range(0x1F4B, 0x1F50), range(0x810E, 0x813A)
 KEY_RE = re.compile(r'[a-z][a-z0-9_]*')
 C_NAME_RE = re.compile(r'[A-Za-z_]\w*')
 
@@ -30,7 +33,7 @@ def is_c_name(value: object) -> bool:
 
 
 def file_stem(mid: str) -> str:
-    """The settings files of a module are <stem>0.CFG and <stem>1.CFG, with 8.3 names."""
+    """Logical settings keys and legacy inputs are <stem>0.CFG and <stem>1.CFG, with 8.3 names."""
     return mid.replace('-', '').upper()[:7]
 
 
@@ -54,7 +57,7 @@ def check(data: dict) -> list[str]:
     config, menu, events = data.get('config'), data.get('menu'), data.get('events', {})
     limits: dict[str, int] = {}
     if config is not None:
-        if not _keys(config, {'magic', 'apply', 'values'}) or not isinstance(config['values'], list) \
+        if not _keys(config, {'magic', 'apply', 'values'}, {'session_only'}) or not isinstance(config['values'], list) \
                 or not isinstance(config['magic'], str) or not re.fullmatch(r'[A-Z0-9]{4}', config['magic']) \
                 or not is_c_name(config['apply']):
             return ['config needs a magic of 4 characters, the function apply and the list values']
@@ -65,6 +68,10 @@ def check(data: dict) -> list[str]:
             limits[v['key']] = v['max']
         if len(limits) != len(config['values']) or not 1 <= len(limits) <= MAX_VALUES:
             problems.append(f'config needs 1 to {MAX_VALUES} values with different keys')
+        if type(config.get('session_only', False)) is not bool:
+            problems.append('config.session_only must be a boolean')
+        elif config.get('session_only') and next(iter(limits), None) != 'mode':
+            problems.append('a session-only config needs mode as its first value')
     if isinstance(menu, dict) and 'rows' in menu:
         rows = menu['rows']
         if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_ROWS:
@@ -176,6 +183,13 @@ def shown_characters(root: Path, manifests: dict[str, dict]) -> dict[str, str]:
     return {n: ''.join(sorted({c for row in rows for c in row[i] if ord(c) > 127})) for i, n in enumerate(LANGUAGES)}
 
 
+def settings_flags(selected: dict[str, dict]) -> list[str]:
+    """Only omit the session checks when every selected config is persistent."""
+    if any(m.get('config', {}).get('session_only') for m in selected.values()):
+        return []
+    return ['-DZ8_ALL_CONFIGS_PERSIST=1']
+
+
 def z8ui_shown_characters(root: Path, z8ui_repo: Path | None = None) -> dict[str, str]:
     """Non-ASCII characters used by Z8UI LVGL menu adapters and LiveView face overlays, per language.
 
@@ -267,7 +281,7 @@ def generate_c(modules: list[str], manifests: dict[str, dict], icons: dict[str, 
             choices = f'c{len(out)}'
             out.append(f'static const Z8Text {choices}[] = {{{", ".join(map(label, table))}}};')
             value, count = (keys.index(entry['key']), len(table)) if 'key' in entry else (255, 0)
-        return f'{{{label(entry["title"])}, {label(entry["help"])}, {choices}, {entry.get("show", "NULL")}, {value}, {count}}}'
+        return f'{{{label(entry["title"])}, {label(entry["help"])}, {choices}, {entry.get("show", "NULL")}, {value}, {count}, {int("key" in entry and entry.get("choices", OFF_ON) == OFF_ON)}}}'
 
     features, declared = [], []
     for mid in chosen:
@@ -276,7 +290,7 @@ def generate_c(modules: list[str], manifests: dict[str, dict], icons: dict[str, 
         keys = [v['key'] for v in config['values']] if config else []
         shows = {r['show'] for r in ((menu, *menu.get('rows', ())) if menu else ()) if 'show' in r}
         declared += [f'void {n}(const uint8_t *values, char out[Z8_FEATURE_TEXT]);' for n in sorted(shows)]
-        rows, root = 'NULL', '{{NULL, NULL, NULL, NULL}, {NULL, NULL, NULL, NULL}, NULL, NULL, 0, 0}'
+        rows, root = 'NULL', '{{NULL, NULL, NULL, NULL}, {NULL, NULL, NULL, NULL}, NULL, NULL, 0, 0, 0}'
         page = menu.get('rows', []) if menu else []
         if page:
             entries = [row(r, keys) for r in page]
@@ -287,6 +301,8 @@ def generate_c(modules: list[str], manifests: dict[str, dict], icons: dict[str, 
         apply, magic, stem, limits = 'NULL', 0, '', '0'
         if config:
             apply, stem, limits = config['apply'], file_stem(mid), ', '.join(str(v['max']) for v in config['values'])
+            if config.get('session_only'):
+                stem = ''
             magic = int.from_bytes(config['magic'].encode(), 'little')
             declared.append(f'void {apply}(const uint8_t *values);')
         features.append(f'    /* {mid} */ {{{apply}, {root}, {rows}, {len(page)}, {magic:#x}u, "{stem}", {len(keys)}, {{{limits}}}}},\n')

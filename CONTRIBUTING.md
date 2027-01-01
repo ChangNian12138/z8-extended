@@ -26,6 +26,7 @@ See [docs/architecture.md](docs/architecture.md) and [modules/registry.json](mod
   - Describe a new module in `modules/<name>/module.json`: sources, hooks, settings, menu rows and events. The build places code and state and generates the glue, so you do not choose an address, a menu position or a file name, and you do not write a stub. `modules/dx-fx/` is a small example, and [docs/modules.md](docs/modules.md) explains the format.
   - Register the module in `modules/registry.json`.
 - **Pages and rows in `Setup → Z8 Extensions`**
+  - Define new module rows in `module.json`. The native controller handles the list and navigation. See [optional presenters](docs/ui-framework.md) for custom layouts.
   - Follow [docs/ui-framework.md](docs/ui-framework.md). Pages are tables next to their module and need no address coordination.
 - **External third-party compatibility adapters (`compat/<name>/`)**
   - When integrating an external firmware patch or third-party project, follow the **non-fork external dynamic relocator** pattern used by `compat/nfp/` (e.g., `--with-<name> /path/to/upstream`).

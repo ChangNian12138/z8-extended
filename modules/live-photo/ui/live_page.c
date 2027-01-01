@@ -7,8 +7,6 @@ static const Z8UiText format = LABEL4("Live Format", "实况格式", "實況格�
 static const Z8UiText mute = LABEL4("Shutter Mute", "快门静音", "快門靜音", "シャッター静音");
 static const Z8UiText key = LABEL4("Playback Key", "回放按键", "重播按鍵", "再生ボタン");
 static const Z8UiText folder = LABEL4("Live Folder", "实况存储位置", "實況儲存位置", "保存先フォルダ");
-static const Z8UiText export_log = LABEL4("Export Live Log", "导出实况诊断日志", "匯出實況記錄檔", "ログを出力");
-static const Z8UiText stats = LABEL4("Stats", "统计", "統計", "回数");
 static const Z8UiText apple   = LABEL4("Apple Live Photo", "Apple Live Photo", "Apple Live Photo", "Apple Live Photo");
 static const Z8UiText android = LABEL4("Android Motion Photo", "Android Motion Photo", "Android Motion Photo", "Android Motion Photo");
 static const Z8UiText dual    = LABEL4("Dual output", "双格式输出", "雙格式輸出", "両形式で保存");
@@ -18,8 +16,6 @@ Z8UI_HELP(h_lp_fmt, "Choose Live Photo export\nformat: Apple Live Photo\n(JPG+MO
 Z8UI_HELP(h_mute, "Silence the simulated shutter\nsound while recording Live\nPhoto clips so the clip audio\nstays clean.", "实况拍照时自动关闭电子快\n门提示音，避免快门声录进\n实况视频里。", "實況拍照時自動關閉電子快\n門提示音，避免快門聲錄進\n實況影片裡。", "ライブフォト撮影時のシャッ\nター音を消し、動画への混入\nを防ぎます。");
 Z8UI_HELP(h_key, "Allow pressing the REC button\nduring photo playback to play\nthe attached Live Photo video\nclip.", "开启后，在回放照片界面按\n机顶红色 REC 键即可直接\n播放关联的实况短视频。", "開啟後，在重播照片介面按\n機頂紅色 REC 鍵即可直接\n播放關聯的實況短片。", "写真再生中に REC ボタンを\n押すと、関連するライブ動画\nを再生します。");
 Z8UI_HELP(h_store, "Choose whether Live Photo\nclips are stored in the main\ncard DCIM folder or the\nlegacy LIVE folder.", "选择实况视频的保存位置：\n主卡照片目录（推荐，方便\n随照片一起管理）或旧版\nLIVE 目录。", "選擇實況影片的儲存位置：\n主卡照片目錄（建議，方便\n隨照片一起管理）或舊版\nLIVE 目錄。", "ライブ動画の保存先をメイン\nフォルダー（推奨）または旧\nLIVE フォルダーから選びま\nす。");
-Z8UI_HELP(h_log, "Flush the in-memory Live\nPhoto diagnostic ring buffer\nto a log file on the card for\ntroubleshooting.", "将内存中的实况拍摄诊断日\n志立刻写入存储卡，用于排\n查录音、保存或回放异常。", "將記憶體中的實況拍攝診斷\n日誌立刻寫入記憶卡，用於\n排查錄音、儲存或重播異常。", "メモリ内のライブフォト診断\nログをカードへ書き出します。\n不具合調査用です。");
-Z8UI_HELP(h_lstat, "Read-only counters showing\ncompleted Live Photo\nrecordings, playback\nlaunches, and any dropped\nclips.", "只读状态项：显示本次开机\n以来实况视频的录制成功次\n数、回放次数及异常统计。", "唯讀狀態項：顯示本次開機\n以來實況影片的錄製成功次\n數、重播次數及異常統計。", "ライブ動画の記録回数、再生\n回数、エラー件数を表示しま\nす（表示専用）。");
 
 static const Z8UiOption formats[] = {
     { EXT_LP_FMT_APPLE, LABEL4("Apple Live Photo", "Apple Live Photo", "Apple Live Photo", "Apple Live Photo") },
@@ -38,16 +34,6 @@ static const Z8UiOption folders[] = {
 static void apply(ExtSnapshot *s)         { ext_cfg_apply_live(s->live_req, s->live_mute, s->live_pb_key); }
 static void apply_folder(ExtSnapshot *s)  { ext_cfg_apply_live_storage(s->live_storage); }
 static void apply_format(ExtSnapshot *s)  { ext_cfg_apply_live_format(s->live_format); }
-static void run_export(ExtSnapshot *s)    { (void)s; ext_cfg_request_action(Z8_NF_ACT_FLUSH_LP_LOG); }
-
-static void show_stats(const ExtSnapshot *s, Z8UiLine *l) {
-    static const char phases[][4] = { "OFF", "PRP", "WRM", "RDY", "BSY", "ERR", "CRD", "?" };
-    z8ui_put_ascii(l, phases[s->live_phase < 7u ? s->live_phase : 7u]);
-    z8ui_put_ascii(l, " TX "); z8ui_put_u32(l, s->live_tx);
-    if (s->live_tx_err) { z8ui_put_ascii(l, " E"); z8ui_put_u32(l, s->live_tx_err); }
-    z8ui_put_ascii(l, " ENC "); z8ui_put_u32(l, s->live_encoded);
-    z8ui_put_ascii(l, " PB "); z8ui_put_u32(l, s->live_pb_frames);
-}
 
 static const Z8UiRow rows[] = {
     Z8UI_BACK,
@@ -56,8 +42,6 @@ static const Z8UiRow rows[] = {
     Z8UI_TOGGLE(mute, h_mute, live_mute, apply),
     Z8UI_CHOICE(key, h_key, live_pb_key, apply, keys),
     Z8UI_CHOICE(folder, h_store, live_storage, apply_folder, folders),
-    Z8UI_ACTION(export_log, h_log, run_export),
-    Z8UI_INFO(stats, h_lstat, .value = show_stats),
 };
 Z8UI_DEFINE_PAGE(live, ROOT, rows);
 

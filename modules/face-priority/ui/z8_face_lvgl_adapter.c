@@ -17,6 +17,19 @@
 #include "p0_face_grid.h"
 #include "p0_ui_labels.h"
 
+/* The LVGL page uses text legends in place of native soft-key icons. */
+#define P0_F20_TOGGLED_OK          "✓ 已切换"
+#define P0_F20_ACT_DELETE_CFM      "再按 OK 确认删除"
+#define P0_F20_FOOT_OCC_OTHER      "OK 菜单   DISP 样本   DEL 删除   MENU 关闭"
+#define P0_F20_FOOT_OCC_TOP        "OK 菜单   DISP 样本   DEL 删除   MENU 关闭"
+#define P0_F20_FOOT_EMPTY          "OK 注册人脸   MENU 关闭"
+#define P0_F20_FOOT_MODAL          "OK 确认   MENU 取消"
+#define P0_F20_CFM_NEW_SUB         "确认保存此人脸"
+#define P0_F20_GUIDE_FOOTER        "MENU 取消"
+#define P0_F20_DIR_FOOTER_ALBUM    "OK 确定   MENU 取消"
+#define P0_F20_DIR_FOOTER_ALB_NEXT "OK 再选一张   MENU 完成"
+#define P0_F20_DIR_OK_CLOSE        "OK 关闭"
+
 static void fstr_copy(char *dst, size_t cap, const char *src) {
     if (!dst || cap == 0u) return;
     size_t n = 0u;

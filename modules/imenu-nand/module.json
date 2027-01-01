@@ -1,0 +1,9 @@
+{
+  "schema": "z8-extended.module/v1",
+  "id": "imenu-nand",
+  "units": ["store.c"],
+  "include": [],
+  "exports": [],
+  "events": {"body_tick": "imenu_nand_tick"},
+  "hooks": []
+}

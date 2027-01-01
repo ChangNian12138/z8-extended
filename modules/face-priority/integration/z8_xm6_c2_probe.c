@@ -54,9 +54,16 @@ void z8_m1_give_stock_data_back(void);     /* z8_m1_u384_arm64.c */
 
 #define C2P_FN(addr, type)         ((type)(uintptr_t)UINT64_C(addr))
 
+#ifdef Z8_INTERNAL_FWEXT
+#include "../../../core/include/fwext_store.h"
+#define C2P_FN_CARD_OPEN fx_open
+#define C2P_FN_CARD_CLOSE fx_close
+#define C2P_FN_CARD_READ fx_read
+#else
 #define C2P_FN_CARD_OPEN           C2P_FN(0x402DD4F8, int32_t  (*)(const char *, uint32_t, uint32_t))
 #define C2P_FN_CARD_CLOSE          C2P_FN(0x402DD558, uint32_t (*)(int32_t))
 #define C2P_FN_CARD_READ           C2P_FN(0x402DD6C8, uint32_t (*)(int32_t, void *, uint32_t, uint32_t *))
+#endif
 #define C2P_FN_SUBMIT_ASYNC        C2P_FN(0x40C909A8, void (*)(Z8Xm6Core2DspReq *))
 #define C2P_FN_CANCEL_ASYNC        C2P_FN(0x40C90BEC, void (*)(Z8Xm6Core2DspReq *))
 #define C2P_FN_IOMMU_WIN_BASE      C2P_FN(0x40CB6D50, uint64_t (*)(uint32_t))

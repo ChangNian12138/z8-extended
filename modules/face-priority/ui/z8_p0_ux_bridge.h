@@ -59,7 +59,7 @@ extern "C" {
 typedef enum z8_p0_direct_phase {
     Z8_P0_DIR_IDLE       = 0u,
     Z8_P0_DIR_EXTRACTING = 1u, /* Fast 1620x1080 decode + detect + CPU1 landmark/embed */
-    Z8_P0_DIR_CONFIRM    = 2u, /* Canon-style Dark Confirm Dialog: [ 取消 ] [ 确定 ] */
+    Z8_P0_DIR_CONFIRM    = 2u, /* Photo with the question: MENU leaves, OK registers */
     Z8_P0_DIR_SAVING     = 3u, /* Writing GalleryV2 + FaceVault */
     Z8_P0_DIR_DONE       = 4u, /* Brief 1.2s toast / OK dismiss -> LiveView */
     Z8_P0_DIR_ERROR      = 5u  /* Dark Error Dialog: [ 关闭 ] [ 重拍 ] */
@@ -213,7 +213,7 @@ typedef struct z8_p0_grid_line_c2 {
 typedef struct z8_p0_direct_line_c0 {
     uint32_t magic;            /* +0x00: 'P0CF' */
     uint32_t req_seq;          /* +0x04: matches sh->pb_req_seq */
-    uint32_t focus_btn;        /* +0x08: 0 = left ([取消]/[关闭]), 1 = right ([确定]/[重拍], default) */
+    uint32_t focus_btn;        /* +0x08: always 1, OK takes the action and MENU leaves */
     uint32_t btn_seq;          /* +0x0C: stlr published last on OK/MENU/Re-shoot button action */
     uint32_t btn_op;           /* +0x10: 1=CONFIRM_OK, 2=CANCEL_CLOSE, 3=RESHOOT_GUIDE */
     uint32_t nav_prev;         /* +0x14: edge detector (0xFF on confirm open = anti-leak) */
@@ -415,7 +415,7 @@ P0_UX_P0_SEC int      z8_p0_pb_draw_confirm(uint8_t           *rgba_600x380,
                                               uint16_t           preview_h,
                                               const Z8FaceVault *vault);
 
-/* r5 Zero-Playback Direct Confirm Dialog & Canon-Style Dimmed Guide APIs */
+/* r5 Zero-Playback Direct Confirm Dialog & Shooting Guide APIs */
 P0_UX_P0_SEC void     z8_p0_direct_arm_c0(uint32_t req_seq);
 P0_UX_P0_SEC void     z8_p0_direct_reset_dormant(void);
 P0_UX_P0_SEC int      z8_p0_direct_is_active(void);
@@ -456,7 +456,6 @@ P0_UX_AIEXT_SEC void  z8_p0_direct_confirm_render_rgba(uint8_t           *rgba,
                                                        uint32_t           err,
                                                        uint32_t           person_1based,
                                                        uint32_t           flags,
-                                                       uint32_t           focus_btn,
                                                        const uint16_t    *portrait,
                                                        uint16_t           pw,
                                                        uint16_t           ph,

@@ -4,11 +4,12 @@
 
 The [ui submodule](../ui) records one tested z8-ui commit. A normal firmware build and the stock table preview still work without it. Initialize the dependency for UI development and the full host test suite.
 
+Default firmware uses the native 15-row controller. The snapshot uses seven example modules and opens the options, feature and More views through their parents. Host tests cover 0, 5, 6, 7 and 20 modules and both bypass modes. The plugin picker lists 12 entries per page and stores LCD and EVF choices separately. The `--ui-direct-paint` flag builds the drawing interface. Plugin selection, card loading and LVGL each require separate runtime integration.
+
 ## Reproduce a pinned build
 
 ```sh
-git clone -b feat/ui-framework --recurse-submodules https://github.com/YCX81/z8-extended.git
-cd z8-extended
+git submodule update --init -- ui
 git submodule status -- ui
 bash tests/ui/paint.sh
 bash tests/ui/menu.sh check

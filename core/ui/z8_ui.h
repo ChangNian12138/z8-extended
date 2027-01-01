@@ -97,21 +97,7 @@ typedef struct {
     { .kind = Z8UI_KIND_PICK, .label = &(label_), .help = &(help_), Z8UI_FIELD(member_), .apply = (apply_), .arg = (value_), __VA_ARGS__ }
 
 /* ---- pages --------------------------------------------------------------- */
-enum Z8UiView {
-#define Z8UI_PAGE(id, number, name, source) VIEW_##id = number,
-#define Z8UI_LEGACY(id, number) VIEW_##id = number,
-#include "pages.def"
-#undef Z8UI_PAGE
-#undef Z8UI_LEGACY
-};
-enum {
-    Z8UI_VIEW_COUNT = 0
-#define Z8UI_PAGE(id, number, name, source) + 1
-#define Z8UI_LEGACY(id, number) + 1
-#include "pages.def"
-#undef Z8UI_PAGE
-#undef Z8UI_LEGACY
-};
+#include "z8_views.h"
 
 typedef struct {
     const Z8UiRow *rows;

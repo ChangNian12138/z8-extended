@@ -268,7 +268,9 @@ static int pool(struct bird_focus *f)
     for (;; c++) {
         int next = 0;
 
+#if defined(__clang__)
 #pragma clang loop unroll(full)
+#endif
         for (int r = 1; r < POOLED; r++)
             next = run[r]->d < run[next]->d ? r : next;
         *c = (struct bird_cell){ run[next]->d, in, out, seen };
@@ -599,7 +601,7 @@ static double surface(struct bird_focus *f, double *at, double *blind)
     return err / (all * all);
 }
 
-struct bird_cells *bird_next(struct bird_focus *f) { return &f->map[f->k % POOLED].at; }
+struct bird_cells *bird_next(struct bird_focus *f) { return &bird_next_map(f)->at; }
 
 static void unsaid(struct bird_focus *f) { f->heard = f->triples[0] = f->triples[1] = 0; }
 
@@ -619,7 +621,8 @@ static void opens(struct bird_focus *f, double more)
 
 static int take(struct bird_focus *f, double ms, int of, int by, const struct bird_box *b, const struct bird_box *aim)
 {
-    struct bird_map *now = f->last = f->map + f->k++ % POOLED;
+    struct bird_map *now = f->last = bird_next_map(f);
+    f->k++;
     const struct bird_point at = mid(*aim);
     const double way = hyp((f->aim.x - at.x) * SENSOR_W, (f->aim.y - at.y) * SENSOR_H) * PX;
     double head;

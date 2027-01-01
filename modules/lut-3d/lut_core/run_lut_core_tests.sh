@@ -7,7 +7,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 V71R7_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-FILMSIM_DIR="${V71R7_ROOT}/work/filmsim"
+FILMSIM_DIR="${V71R7_ROOT}/filmsim-hdf"
+CORE="${V71R7_ROOT}/../core"
+LUT="${CORE}/runtime/lut"
 
 CC="${CC:-clang}"
 TMP_DIR="$(mktemp -d /tmp/v71r7_lut_core_test.XXXXXX)"
@@ -20,8 +22,8 @@ HOST_CFLAGS=(
     -fsanitize=address,undefined -fno-omit-frame-pointer
     -pthread
     -DFILMSIM_HOST_TEST=1
-    -DV71R7_HOST_TEST=1
-    "-I${SCRIPT_DIR}"
+    -DV71R7_HOST_TEST=1 -DV71R7_TEST_HOLD_STRIPE=1
+    "-I${LUT}" "-I${CORE}/include" "-I${CORE}/layer0"
     "-I${FILMSIM_DIR}/src/include"
     "-I${FILMSIM_DIR}/src/xm6"
     "-I${FILMSIM_DIR}/src/photo"
@@ -30,17 +32,17 @@ HOST_CFLAGS=(
 
 HOST_SRCS=(
     "${SCRIPT_DIR}/test_lut_core_host.c"
-    "${SCRIPT_DIR}/cube.c"
-    "${SCRIPT_DIR}/cube_frame.c"
-    "${SCRIPT_DIR}/cube_frame_neon.c"
-    "${SCRIPT_DIR}/layer0_color.c"
-    "${SCRIPT_DIR}/layer0_color_neon.c"
-    "${SCRIPT_DIR}/neon_sentinel.c"
-    "${SCRIPT_DIR}/photo_flight.c"
-    "${SCRIPT_DIR}/smp.c"
-    "${SCRIPT_DIR}/lut_runtime.c"
-    "${FILMSIM_DIR}/src/xm6/z8_xm6_bridge.c"
-    "${FILMSIM_DIR}/src/photo/z8_native_photo_platform.c"
+    "${LUT}/cube.c"
+    "${LUT}/cube_frame.c"
+    "${LUT}/cube_frame_neon.c"
+    "${LUT}/layer0_color.c"
+    "${LUT}/layer0_color_neon.c"
+    "${CORE}/layer0/neon_sentinel.c"
+    "${CORE}/layer0/photo_flight.c"
+    "${CORE}/layer0/smp.c"
+    "${LUT}/lut_runtime.c"
+    "${CORE}/runtime/photo/z8_xm6_bridge.c"
+    "${CORE}/runtime/photo/z8_native_photo_platform.c"
 )
 
 "${CC}" "${HOST_CFLAGS[@]}" "${HOST_SRCS[@]}" -o "${TMP_DIR}/test_lut_core_host"
@@ -69,8 +71,8 @@ EL1_COMMON=(
     -mstrict-align
     -mno-outline-atomics
     -Wall -Wextra -Werror
-    "-I${SCRIPT_DIR}"
-    "-I${V71R7_ROOT}/work/src-fix37/codec/freestanding"
+    "-I${LUT}" "-I${CORE}/include" "-I${CORE}/layer0"
+    "-I${V71R7_ROOT}/live-photo/src/codec/freestanding"
     "-I${FILMSIM_DIR}/src/include"
     "-I${FILMSIM_DIR}/src/xm6"
     "-I${FILMSIM_DIR}/src/photo"
@@ -78,20 +80,20 @@ EL1_COMMON=(
 )
 
 SCALAR_UNITS=(
-    "${SCRIPT_DIR}/cube.c"
-    "${SCRIPT_DIR}/cube_frame.c"
-    "${SCRIPT_DIR}/layer0_color.c"
-    "${SCRIPT_DIR}/neon_sentinel.c"
-    "${SCRIPT_DIR}/photo_flight.c"
-    "${SCRIPT_DIR}/smp.c"
-    "${SCRIPT_DIR}/lut_runtime.c"
-    "${FILMSIM_DIR}/src/xm6/z8_xm6_bridge.c"
-    "${FILMSIM_DIR}/src/photo/z8_native_photo_platform.c"
+    "${LUT}/cube.c"
+    "${LUT}/cube_frame.c"
+    "${LUT}/layer0_color.c"
+    "${CORE}/layer0/neon_sentinel.c"
+    "${CORE}/layer0/photo_flight.c"
+    "${CORE}/layer0/smp.c"
+    "${LUT}/lut_runtime.c"
+    "${CORE}/runtime/photo/z8_xm6_bridge.c"
+    "${CORE}/runtime/photo/z8_native_photo_platform.c"
 )
 
 NEON_UNITS=(
-    "${SCRIPT_DIR}/cube_frame_neon.c"
-    "${SCRIPT_DIR}/layer0_color_neon.c"
+    "${LUT}/cube_frame_neon.c"
+    "${LUT}/layer0_color_neon.c"
 )
 
 for src in "${SCALAR_UNITS[@]}"; do

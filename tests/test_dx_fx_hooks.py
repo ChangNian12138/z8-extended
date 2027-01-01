@@ -117,11 +117,12 @@ class DxFxTests(unittest.TestCase):
         self.assertEqual(off.pc, PRED38_STOCK)
         self.assertNotIn(0, off.x)
 
-    def test_in_all_profiles_but_optional(self):
+    def test_optional_in_each_profile(self):
         for profile in load_registry()['profiles']:
             with self.subTest(profile):
                 plan = build_plan(profile=profile)
-                self.assertIn('dx-fx', plan['zone_modules'])
+                self.assertEqual('dx-fx' in plan['zone_modules'], profile != 'core')
+                plan = build_plan(profile=profile, enable=['dx-fx'])
                 self.assertIn(ASM, required_paths_for_plan(plan))
                 off = build_plan(profile=profile, disable=['dx-fx'])
                 self.assertNotIn('dx-fx', off['zone_modules'])
@@ -138,7 +139,7 @@ class DxFxSimTests(unittest.TestCase):
         module = registry['modules']['dx-fx-sim']
         self.assertTrue(module['optional'])
         self.assertFalse(module['default_enabled'])
-        self.assertEqual((module['depends'], module['banks']), (['core', 'dx-fx'], []))
+        self.assertEqual((module['depends'], module['banks']), (['core'], []))
         self.assertNotIn('stub_source', module)
         for profile in registry['profiles']:
             with self.subTest(profile):
@@ -155,8 +156,10 @@ class DxFxSimTests(unittest.TestCase):
         self.assertIn(SIM_ASM, required_paths_for_plan(plan))
         self.assertEqual(check_paths_for_plan(plan), [])
         self.assertEqual(plan['banks'], build_plan()['banks'])
-        with self.assertRaisesRegex(ValueError, 'dx-fx'):
-            build_plan(enable=['dx-fx-sim'], disable=['dx-fx'])
+        only = build_plan(profile='core', enable=['dx-fx-sim'], disable=['dx-fx'])
+        self.assertEqual(only['zone_modules'], ['dx-fx-sim'])
+        self.assertNotIn(ASM, required_paths_for_plan(only))
+        self.assertIn(SIM_ASM, required_paths_for_plan(only))
 
     def test_site(self):
         self.assertEqual(hooks('dx-fx-sim'), [(PROP_GET, PROP_GET_STOCK, 'B', SIM_ENTRY)])

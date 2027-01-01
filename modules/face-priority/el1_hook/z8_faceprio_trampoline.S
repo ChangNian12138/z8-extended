@@ -16,6 +16,7 @@
 
     .section .text.entry, "ax", @progbits
     .align 2
+#if !defined(Z8_NO_FACE_PRIORITY) || !defined(Z8_NO_AI_AF)
     .global z8_faceprio_a1_trampoline
     .type   z8_faceprio_a1_trampoline, %function
 
@@ -36,9 +37,13 @@ z8_faceprio_a1_trampoline:
     add     x29, sp,  #144
 
     /* x0 still holds z8_commit_ctx_t *ctx; call FacePrio then Subject Policy P1-P4 */
+#ifndef Z8_NO_FACE_PRIORITY
     bl      z8_faceprio_a1_pre_c
     ldr     x0, [sp, #0]
+#endif
+#ifndef Z8_NO_AI_AF
     bl      z8_subject_policy_on_commit
+#endif
 
     /* Restore all caller-saved GP registers + original LR (x30 -> 0x40FEAEC4) */
     ldr     x30,      [sp, #160]
@@ -71,6 +76,8 @@ z8_faceprio_a1_trampoline:
  *                Saves callee-saved x19, x20, x29, x30 (32 B = 16B-aligned) and returns to 0x40FEAE54.
  */
     .align 2
+#endif
+#ifndef Z8_NO_FACE_PRIORITY
     .global z8_faceprio_a0_trampoline
     .type   z8_faceprio_a0_trampoline, %function
 
@@ -135,6 +142,8 @@ z8_faceprio_a0_post_sync_trampoline:
  */
     .section .menu_aux.c2vid, "ax", @progbits
     .align 2
+#endif
+#if defined(Z8_AF_PEOPLE) || !defined(Z8_NO_FACE_PRIORITY)
     .global z8_c2_video_power_trampoline
     .type   z8_c2_video_power_trampoline, %function
 
@@ -207,3 +216,4 @@ z8_c2_video_pol_flg_trampoline:
     ret
 
     .size   z8_c2_video_pol_flg_trampoline, . - z8_c2_video_pol_flg_trampoline
+#endif

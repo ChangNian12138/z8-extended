@@ -740,27 +740,17 @@ def shorter_record(record, contours):
     )
 
 
-def compact(blob):
-    cmap, offs = parse_stock_hif_cmap_and_glyphs(blob)
-    records = {}
-    for cp, gid in cmap.items():
-        glyph, end = decode_hif_glyph(blob, offs[gid])
-        assert glyph["flags"] in (FULL_WIDTH, HALF_WIDTH) and glyph["contours"]
-        original = shorter_record(blob[offs[gid] : end], glyph["contours"])
-        rotated = rotate_closed(glyph["contours"])
-        encoded = encode_hif_glyph(
-            rotated, glyph["flags"], 2048 if glyph["flags"] == FULL_WIDTH else 1024
-        )
-        alternative = shorter_record(encoded, rotated)
-        records[cp] = min((original, alternative), key=len)
-    result = build_hif_blob(records, blob[offs[0] : offs[1]])
-    new, where = parse_stock_hif_cmap_and_glyphs(result[0])
-    assert new == cmap and set(where) == set(offs)
-    for gid in offs:
-        assert canonical(decode_hif_glyph(blob, offs[gid])[0]) == canonical(
-            decode_hif_glyph(result[0], where[gid])[0]
-        )
-    return result
+def compact_record(record):
+    glyph, _ = decode_hif_glyph(record, 0)
+    assert glyph["flags"] in (FULL_WIDTH, HALF_WIDTH) and glyph["contours"]
+    original = shorter_record(record, glyph["contours"])
+    rotated = rotate_closed(glyph["contours"])
+    encoded = encode_hif_glyph(
+        rotated, glyph["flags"], 2048 if glyph["flags"] == FULL_WIDTH else 1024
+    )
+    best = min((original, shorter_record(encoded, rotated)), key=len)
+    assert canonical(glyph) == canonical(decode_hif_glyph(best, 0)[0])
+    return best
 
 
 def main():
@@ -867,41 +857,34 @@ def main():
         tier_counts[tname] = added
     print("Candidate tiers available:", tier_counts)
 
-    # Greedily fill CJK_EXT_1 up to MAX_BLOB_1 (leaving ~4 KiB headroom for cmap/index overhead),
-    # then CJK_EXT_2 up to MAX_BLOB_2!
+    packed = {}
     def pack_into_budget(items, budget):
-        chosen = {}
-        est_rec_bytes = len(glyph0_bytes)
-        idx = 0
-        # Reserve overhead: 52 B header + ~8 B/cp for cmap+index worst case (actually ~4 B/cp)
-        while idx < len(items):
-            cp, tname, rec = items[idx]
-            # conservative estimate before exact build
-            if est_rec_bytes + len(rec) + (len(chosen) + 1) * 10 + 2048 > budget:
-                break
-            chosen[cp] = rec
-            est_rec_bytes += len(rec)
-            idx += 1
-        # Fine-tune: build exact blob and add more one-by-one while strictly <= budget - 64
-        while idx < len(items):
-            cp, tname, rec = items[idx]
-            chosen[cp] = rec
-            blob, _, _ = build_hif_blob(chosen, glyph0_bytes)
-            if len(blob) > budget - 64:
-                del chosen[cp]
-                break
-            idx += 1
-        blob, nruns, nranges = build_hif_blob(chosen, glyph0_bytes)
-        assert len(blob) <= budget
-        return chosen, blob, nruns, nranges, items[idx:]
+        # The linker stores compact HIFs. Measure that representation so the
+        # uncompressed index cannot displace mandatory glyphs from bank two.
+        def encode(count):
+            chosen = {}
+            for cp, _, rec in items[:count]:
+                if cp not in packed:
+                    packed[cp] = compact_record(rec)
+                chosen[cp] = packed[cp]
+            blob, runs, ranges = build_hif_blob(chosen, glyph0_bytes)
+            return chosen, blob, runs, ranges
+
+        lo, hi = 0, len(items)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if len(encode(mid)[1]) <= budget - 64:
+                lo = mid
+            else:
+                hi = mid - 1
+        chosen, blob, runs, ranges = encode(lo)
+        assert len(blob) <= budget - 64
+        return chosen, blob, runs, ranges, items[lo:]
 
     chosen1, blob_ext1, runs1, ranges1, rest = pack_into_budget(ordered_cps, MAX_BLOB_1)
     chosen2, blob_ext2, runs2, ranges2, leftover = pack_into_budget(rest, MAX_BLOB_2)
 
-    # Preserve the original glyph selection, including all optional characters.
-    blob_ext1, runs1, ranges1 = compact(blob_ext1)
-    blob_ext2, runs2, ranges2 = compact(blob_ext2)
-    limit1, limit2 = 0x4093E000 - 0x408C6000, 0x40BFB000 - 0x40B8A000
+    limit1, limit2 = MAX_BLOB_1, MAX_BLOB_2
     assert len(blob_ext1) <= limit1 and len(blob_ext2) <= limit2
     # Verify zero overlap between CJK_EXT_1 and CJK_EXT_2
     assert not (set(chosen1.keys()) & set(chosen2.keys()))

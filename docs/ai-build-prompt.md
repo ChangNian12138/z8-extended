@@ -117,7 +117,7 @@ git clone https://github.com/XinmiaoZhao/NikonFirmwarePatch.git /tmp/NikonFirmwa
 git -C /tmp/NikonFirmwarePatch log -1 --oneline
 ```
 
-Verify the combined catalog and ROM bank plan (zero byte/alias collisions across the `+118.75 KiB` 9-bank `reserve_*` expansion, all relocated NFP segments strictly `< 0x40B50000`, `.fp_f2_menu` at `0x40B6B000..0x40B70000`, `.auto_hd_aux` at `0x401E1000..0x401E2000` so the `0x40B0E000..0x40B10000` NFP Log workspace stays 100% zero/protected, and `About NFP` cleanly omitted so Setup Menu Row 0 remains `Z8 Extended Settings`):
+Verify the combined catalog and ROM bank plan (zero byte/alias collisions across the `+118.75 KiB` 9-bank `reserve_*` expansion, all relocated NFP segments strictly `< 0x40B50000`, `.fp_f2_menu` at `0x40B6B000..0x40B70000`, `.auto_hd_aux` at `0x401E1000..0x401E2000` so the `0x40B0E000..0x40B10000` NFP Log workspace stays 100% zero/protected, and `About NFP` cleanly omitted so Setup Menu Row 0 remains `Z8 Extensions`):
 
 ```bash
 python3 -B compat/nfp/packager.py --list --with-nfp /tmp/NikonFirmwarePatch
@@ -212,12 +212,13 @@ When reporting the completed build back to the user, include:
 3. Memory card steps:
    - Copy `Z_8_0471.bin` to the **root** of a camera-formatted CFexpress Type B or SD card, update via **Setup Menu -> Firmware version** (battery >= 70%), then **delete `Z_8_0471.bin`** from the card after reboot.
    - Create an **empty `FWEXT/` folder** at the card root to activate Pure-EL1 extensions.
-   - *(Optional — Core 2 HD Sub-NPU & VIP Face Priority models)* Core 2 HD Sub-NPU defaults to **`On (Auto)`** under **Setup Menu -> Z8 Extended Settings -> AI AF Optimization** (Row 8 `Core 2 HD Sub-NPU`: `On (Auto)` / `People Only` / `Auto HD 480` / `Off`). Press the physical `?` key (`Page 0x7`) on any of the 91 extended menu items for wrapped 4-language (`EN/zh-CN/zh-TW/JA`) help. Download open-weight EXPEED 7 NeuPro-S `.BIN` models from [`YCX81/expeed7-models`](https://github.com/YCX81/expeed7-models) and copy the runtime filenames into `FWEXT/`:
+   - Under `Setup Menu → Z8 Extensions → AF Strategy`, `HD detection` defaults to `Auto`. With Bird AF boost active in photo mode, only its switch is shown. Press `?` for help on a setting. Optional AF and face models from [YCX81/expeed7-models](https://github.com/YCX81/expeed7-models) use these names on the card.
      - **`FWEXT/M1U480.BIN`** — Core 2 `Auto HD 480` full-frame detector (Photo mode, 30 Hz full-frame HD)
      - **`FWEXT/FACE_C2.BIN`** — Core 2 distant/small-face/RC1/crossing HD zoom (Photo & Video People; 24 Hz cadence in Video with automatic `16:9` letterbox vs Open Gate `3:2` alignment)
      - **`FWEXT/BODYNP.BIN`** — Body ReID continuity (Photo & Video People)
      - **`FWEXT/BIRDFIND.BIN`** + **`FWEXT/BIRDEXAM.BIN`** — Finder and examiner of `modules/bird-af` (Photo Birds); both or neither
-     - **`FWEXT/FACENP.BIN`** (`FACENP_V3_PCS16`), **`FWEXT/FACEA1A.BIN`** (`FACEMDL_A1A`), **`FWEXT/LAND5.BIN`** (`LAND5MDL`) — VIP Face Priority (3-tier dual-model VIP verification, `Z8FaceVault` zero-reenroll automatic feature migration, and fixed album photo face registration; see [Complete Usage Manual](features-and-usage.md#5-ai-af-strategy-af-strategy-75-menu-rg45-guard-hook-b1-cvt1--expeed-7-models) for full details)
+     - **`FWEXT/FACENP.BIN`** (`FACENP_V3_PCS16`), **`FWEXT/FACEA1A.BIN`** (`FACEMDL_A1A`), **`FWEXT/LAND5.BIN`** (`LAND5MDL`) — VIP Face Priority (3-tier dual-model VIP verification, `Z8FaceVault` zero-reenroll automatic feature migration, and fixed album photo face registration; see [Complete Usage Manual](features-and-usage.md#5-af-strategy) for full details)
    - *(Optional — 3D LUT / Custom Grain Override)* Film Grain already works out of the box via built-in clean-room procedural maps (no external file needed); optionally place `.cube` LUT files in `FWEXT/LUTS/<Category>/`, or a custom `27,588`-byte `ZFG1` override at `FWEXT/ZF_GRAIN.BIN`.
-   - **Safe Bypass**: Booting without `FWEXT/` or placing an empty `SAFE.FLAG` in the card root or `FWEXT/` enters 0-byte Safe Bypass (stock behavior).
+   - [AirDrop](features-and-usage.md#17-airdrop) starts off and requires a trusted `FWEXT/AIRDROP.BIN` supplied separately. Open it by tapping AirDrop on the rear monitor during still playback.
+   - For safe bypass, remove both `FWEXT/` and `FENESTRA/` from all cards or place `SAFE.FLAG` at a card root or in either directory. Restart the camera.
    - **Mandatory Rollback Reminder (if built with `--with-nfp`)**: Before ever flashing stock `Z_8_0311.bin` again, set **Photo Shooting Menu -> Choose image area** back to **`FX`**.

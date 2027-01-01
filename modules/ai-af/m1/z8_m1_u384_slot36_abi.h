@@ -29,6 +29,9 @@ extern "C" {
 #define Z8_M1_REQ_FLAG_INIT_RT          (1u << 0)   /* Construct+set+initDevice at runtime_obj_dsp_va */
 #define Z8_M1_REQ_FLAG_PING             (1u << 1)   /* Liveness echo only (no NeuPro/postproc)        */
 #define Z8_M1_REQ_FLAG_CHECK_VTABLE     (1u << 2)   /* Verify vtable == 0x4221C918                    */
+#ifdef Z8_WITH_POSE18
+#define Z8_M1_REQ_FLAG_POSE_PATH        (1u << 3)   /* Run Reg0 + Reg5..7 V4 Pose path on BC2U v7     */
+#endif
 
 /* Compact 12-byte OutBox (matches Z8Elf2OutBox & ARM64 parsers 0x40FE76A8 / 0x40FE7E68) */
 #ifndef Z8_M1_U384_XM6_RUNTIME_H

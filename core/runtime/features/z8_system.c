@@ -6,7 +6,7 @@
 #include "z8_features.h"
 
 /* At +0x20 of a message. */
-enum { SHUTDOWN = 7, POWER_DOWN_CANCELLED = 15, UP = 19, CARD_CHANGE = 24 };
+enum { SHUTDOWN = 7, POWER_DOWN_CANCELLED = 15, UP = 19, CARD_INSERT = 22, CARD_REMOVE = 23, CARD_CHANGE = 24 };
 
 extern uint64_t live_ui_system_dispatch(void *message, uint32_t sync);
 
@@ -17,6 +17,10 @@ uint64_t z8_system_dispatch(void *message, uint32_t sync)
 
     if (code == SHUTDOWN)
         z8_features_event(Z8_EVENT_SHUTDOWN);
+#ifndef Z8_ALL_CONFIGS_PERSIST
+    if (code == CARD_INSERT || code == CARD_REMOVE)
+        z8_features_revoke_session();
+#endif
     result = live_ui_system_dispatch(message, sync);
     if (code == POWER_DOWN_CANCELLED)
         z8_features_event(Z8_EVENT_RESUME);

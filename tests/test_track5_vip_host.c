@@ -1077,6 +1077,52 @@ static void test_suite3_tier1_and_tier2_fsm_matrix(void) {
         }
     }
 
+#ifndef TRACK5_TEST_PURE_FACE_FSM
+    /* ---------- THE PERSON TURNED AWAY, THE HEAD IS STILL FOLLOWED ----------
+     * A neighbour's unrecognized face next to that head must not inherit the lock; the recognized person still
+     * gets it back at once, and a track that got a new number still continues once the old head is gone. */
+    for (uint32_t ci = 0u; ci < 4u; ++ci) {
+        for (uint32_t after = 0u; after < 2u; ++after) {
+            p0_reid_fsm_ctx_t ctx;
+            uint32_t fid = 300u;
+            uint64_t ts  = 3000000ULL;
+            lock_vip0_initially(&ctx, &fid, &ts, 96u);
+            p0_tick_out_t out;
+            p0_tick_in_t in;
+            for (uint32_t c = 0u; c < coast_lens[ci]; ++c) {
+                fid++; ts += 33333ULL;
+                p0_face_obs_t next_to = make_face(
+                    2, 20, 194, 128, 36, 96u, 0u, 0u, 0ULL, -1,
+                    P0_REID_SIM_INVALID, P0_REID_SIM_INVALID, P0_REID_SIM_INVALID, 0u, 0u);
+                memset(&in, 0, sizeof(in));
+                in.now_us = ts; in.frame_id = fid;
+                in.lv_frame_w = 1024u; in.cv_frame_w = 384u;
+                in.face_count = 1u; in.faces = &next_to;
+                in.tick_flags = P0_TICK_FLAG_VIP_HEAD_TRACKED;
+                T5_FSM_STEP(&ctx, &in, &out);
+                assert(out.state == P0_STATE_COASTING);
+                assert(out.active_gid != 2);
+                assert(out.blue_box_authorized == 0u);
+            }
+            fid++; ts += 33333ULL;
+            p0_face_obs_t f = after == 0u
+                ? make_face(1, 10, 192, 128, 36, 96u, 1u, fid, ts, 0, 22500, 23000, 22800, 1u, 0u)
+                : make_face(3, 30, 193, 129, 36, 96u, 0u, 0u, 0ULL, -1,
+                            P0_REID_SIM_INVALID, P0_REID_SIM_INVALID, P0_REID_SIM_INVALID, 0u, 0u);
+            memset(&in, 0, sizeof(in));
+            in.now_us = ts; in.frame_id = fid;
+            in.lv_frame_w = 1024u; in.cv_frame_w = 384u;
+            in.face_count = 1u; in.faces = &f;
+            in.tick_flags = after == 0u ? P0_TICK_FLAG_VIP_HEAD_TRACKED : 0u;
+            T5_FSM_STEP(&ctx, &in, &out);
+            assert(out.state == P0_STATE_LOCKED);
+            assert(out.active_gid == (after == 0u ? 1 : 3));
+            assert(out.blue_box_authorized == (after == 0u ? 1u : 0u));
+        }
+    }
+    printf("  [PASS] Turned away with the head still followed: no hand-over to a neighbour, 8 scenarios\n");
+#endif
+
     printf("  [PASS] Tier 1: %u scenarios (%u unprobed frames), SCHED_BOOST=%u/%u, false_blue=%u, false_writes=%u, revoked=%u/%u\n",
            g_m.tier1_scenarios, g_m.tier1_unprobed_frames,
            g_m.tier1_sched_boost_hits, g_m.tier1_unprobed_frames,

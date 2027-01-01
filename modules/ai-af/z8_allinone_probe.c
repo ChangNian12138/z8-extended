@@ -103,9 +103,11 @@ void z8_allinone_set_host_env(const z8_aio_host_env_t *env) {
 static inline volatile Z8AiHubState *aio_hub(void) {
     return (volatile Z8AiHubState *)g_aio_host_env.hub;
 }
+#ifndef Z8_NO_AI_AF
 static inline volatile z8_subject_policy_state_t *aio_pol(void) {
     return (volatile z8_subject_policy_state_t *)g_aio_host_env.pol;
 }
+#endif
 static inline volatile z8_l2_ring_trace_t *aio_l2t(void) {
     return (volatile z8_l2_ring_trace_t *)g_aio_host_env.l2t;
 }
@@ -159,9 +161,11 @@ static inline volatile Z8AiHubState *aio_hub(void) {
     return (volatile Z8AiHubState *)(uintptr_t)Z8_AI_HUB_STATE_VA;
 }
 
+#ifndef Z8_NO_AI_AF
 static inline volatile z8_subject_policy_state_t *aio_pol(void) {
     return (volatile z8_subject_policy_state_t *)(uintptr_t)Z8_SUBJ_POLICY_STATE_VA;
 }
+#endif
 
 static inline volatile z8_l2_ring_trace_t *aio_l2t(void) {
     return (volatile z8_l2_ring_trace_t *)(uintptr_t)Z8_L2_TRACE_VA;
@@ -248,12 +252,14 @@ static const z8_subject_db_t *aio_get_subject_db(void) {
 
 #endif /* Z8_AI_HUB_HOST_TEST */
 
+#ifndef Z8_NO_AI_AF
 static uint32_t aio_rd_u32_le(const uint8_t *p) {
     return ((uint32_t)p[0]) |
            ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) |
            ((uint32_t)p[3] << 24);
 }
+#endif
 
 /* ============================================================================
  * 2. Opt-In SUBJPOL.CFG Parser (Binary 'ZSP1' 32B OR Plain ASCII key=value)
@@ -297,6 +303,7 @@ static int aio_match_key(const uint8_t *line, uint32_t len, const char *key, uin
     return 1;
 }
 
+#ifndef Z8_NO_AI_AF
 static void aio_apply_subjpol_cfg(
     volatile z8_subject_policy_state_t *pol,
     volatile Z8AfB1State               *afb1,
@@ -406,6 +413,7 @@ static void aio_apply_subjpol_cfg(
     __atomic_store_n(&pol->enabled, enabled_set ? enabled_val : 1u, __ATOMIC_RELEASE);
 }
 
+#endif
 static void aio_arm_aft1_from_cfg(
     volatile Z8AfB1State *afb1,
     const uint8_t        *buf,
@@ -642,6 +650,18 @@ static uint32_t aio_try_start_next_queued(
         (uint8_t)Z8_AI_SLOT_VEHICLE750
     };
     const z8_ai_loader_ops_t *ops = aio_loader_ops();
+#ifdef Z8_NO_AI_AF
+    qmask &= (1u << Z8_AI_SLOT_BIRD744) | (1u << Z8_AI_SLOT_FACENP) |
+             (1u << Z8_AI_SLOT_FACE_A1A) | (1u << Z8_AI_SLOT_FACE_LAND5);
+#endif
+#if defined(Z8_AF_RUNTIME) && !defined(Z8_WITH_BIRD_AF)
+    qmask &= ~(1u << Z8_AI_SLOT_BIRD744);
+#endif
+#ifdef Z8_NO_FACE_PRIORITY
+    /* A retained queue from a previous boot cannot revive a missing consumer. */
+    qmask &= ~((1u << Z8_AI_SLOT_FACENP) | (1u << Z8_AI_SLOT_FACE_A1A) |
+               (1u << Z8_AI_SLOT_FACE_LAND5));
+#endif
     for (uint32_t i = 0u; i < (uint32_t)Z8_AI_SLOT_COUNT; ++i) {
         uint32_t sid = (uint32_t)k_load_order[i];
         if ((qmask & (1u << sid)) == 0u) {
@@ -736,6 +756,7 @@ void z8_allinone_ensure_init(void) {
         z8_af_b1_init_defaults(afb1); /* enabled = 0u opt-in default */
     }
 
+#ifndef Z8_NO_AI_AF
     volatile z8_subject_policy_state_t *pol = aio_pol();
     if (__atomic_load_n(&pol->magic, __ATOMIC_ACQUIRE) != Z8_SUBJ_POLICY_MAGIC) {
         z8_subject_policy_init_defaults(pol); /* enabled = 0u opt-in default */
@@ -746,6 +767,7 @@ void z8_allinone_ensure_init(void) {
         pol->reserved[1] = (uint32_t)(anchor >> 32);
     }
 
+#endif
     volatile z8_l2_ring_trace_t *l2t = aio_l2t();
     if (__atomic_load_n(&l2t->hdr.magic, __ATOMIC_ACQUIRE) != Z8_L2_TRACE_MAGIC) {
         z8_l2_trace_init_defaults(l2t); /* armed = 0u opt-in default */
@@ -760,11 +782,13 @@ void z8_allinone_on_safe_or_eject(void) {
         z8_l2_trace_disarm(l2t);
     }
 
+#ifndef Z8_NO_AI_AF
     volatile z8_subject_policy_state_t *pol = aio_pol();
     if (pol->magic == Z8_SUBJ_POLICY_MAGIC) {
         __atomic_store_n(&pol->enabled, 0u, __ATOMIC_RELEASE);
     }
 
+#endif
     volatile Z8AfB1State *afb1 = aio_afb1();
     if (afb1 && afb1->magic == Z8_AF_B1_MAGIC) {
         __atomic_store_n(&afb1->enabled, 0u, __ATOMIC_RELEASE);
@@ -794,6 +818,7 @@ void z8_allinone_on_safe_or_eject(void) {
 #endif
 }
 
+#ifndef Z8_NO_AI_AF
 void z8_allinone_apply_af_ui(
     uint32_t master_on,
     uint32_t preset,
@@ -857,6 +882,7 @@ void z8_allinone_apply_af_ui(
 #endif
 }
 
+#endif
 void z8_allinone_cfg_load(char drive_letter, z8_aio_read_small_fn read_small_file_fn) {
     z8_allinone_ensure_init();
 
@@ -870,6 +896,7 @@ void z8_allinone_cfg_load(char drive_letter, z8_aio_read_small_fn read_small_fil
         Z8_B1_SLOT3_RES(afb1)[Z8_B1_RES_SLOT3_MAGIC] = prev_s3_magic;
     }
 
+#ifndef Z8_NO_AI_AF
     /* 1. Opt-in Subject Policy v2 + Hook B1 (\FENESTRA\SUBJPOL.CFG); default disabled (0) */
     volatile z8_subject_policy_state_t *pol = aio_pol();
     z8_subject_policy_init_defaults(pol);
@@ -912,6 +939,7 @@ void z8_allinone_cfg_load(char drive_letter, z8_aio_read_small_fn read_small_fil
         }
     }
 
+#endif
     /* 1b. Opt-in Stage 6c-1 L2 Ring Trace (\FENESTRA\L2TRACE.REQ); default disarmed (0) */
     volatile z8_l2_ring_trace_t *l2t = aio_l2t();
     if (aio_file_exists(drive_letter, "L2TRACE.REQ")) {
@@ -938,10 +966,14 @@ void z8_allinone_cfg_load(char drive_letter, z8_aio_read_small_fn read_small_fil
         hub->safe_rollback_latched = 0u;
     }
 
+#ifdef Z8_NO_FACE_PRIORITY
+    int has_facenp = 0, has_a1a = 0, has_land5 = 0;
+#else
     int has_facenp = aio_file_exists(drive_letter, "FACENP.BIN");
     int has_a1a    = aio_file_exists(drive_letter, "FACEMDL_A1A.BIN") ||
                      aio_file_exists(drive_letter, "FACEA1A.BIN");
     int has_land5  = aio_file_exists(drive_letter, "LAND5MDL.BIN");
+#endif
     if (afb1) {
         uint32_t meta = Z8_B1_SLOT3_RES(afb1)[Z8_B1_RES_SWAP_META] &
                         ~(Z8_B1_SWAP_META_HAS_FACENP |
@@ -1005,6 +1037,9 @@ void z8_allinone_cfg_load(char drive_letter, z8_aio_read_small_fn read_small_fil
         }
     }
 
+#ifdef Z8_NO_AI_AF
+    const int allow_pcnnp = 0;
+#else
     int allow_pcnnp = 1;
 #ifndef Z8_AI_HUB_HOST_TEST
     {
@@ -1016,6 +1051,8 @@ void z8_allinone_cfg_load(char drive_letter, z8_aio_read_small_fn read_small_fil
     }
 #endif
 
+#endif
+#if defined(Z8_WITH_BIRD_AF) || !defined(Z8_AF_RUNTIME)
     /* The finder comes only with its examiner (check active drive first, then A/B dual-card fallback); a new card gets a new try. */
     volatile uint32_t *bird = &hub->slots[Z8_AI_SLOT_BIRD744].state;
     if (*bird == Z8_AI_SLOT_EMPTY || *bird == Z8_AI_SLOT_ROLLED_BACK || *bird == Z8_AI_SLOT_ERROR) {
@@ -1025,6 +1062,7 @@ void z8_allinone_cfg_load(char drive_letter, z8_aio_read_small_fn read_small_fil
         *bird = has_exam ? Z8_AI_SLOT_EMPTY : Z8_AI_SLOT_ERROR;
     }
 
+#endif
     uint32_t present_mask = 0u;
     if (has_facenp) present_mask |= (1u << Z8_AI_SLOT_FACENP);
     if (has_a1a)   present_mask |= (1u << Z8_AI_SLOT_FACE_A1A);
@@ -1113,7 +1151,7 @@ void z8_allinone_worker_step(void) {
     }
 
     /* 0. Poll opt-in Core 2 HD Hybrid AF request (zero-cost when unarmed / absent) */
-#if !defined(Z8_AI_HUB_HOST_TEST) && !defined(Z8_CONC_HOST_TEST) && !defined(V71R7_HOST_TEST)
+#if (defined(Z8_AF_PEOPLE) || !defined(Z8_NO_FACE_PRIORITY)) && !defined(Z8_AI_HUB_HOST_TEST) && !defined(Z8_CONC_HOST_TEST) && !defined(V71R7_HOST_TEST)
     {
         extern void z8_bhaf_poll_hil_arm(void);
         z8_bhaf_poll_hil_arm();
@@ -1252,7 +1290,7 @@ void z8_allinone_worker_step(void) {
 
     z8_subject_detect_mode_t subj_mode = (auto_hold > 0u) ? Z8_SUBJ_MODE_AUTO : Z8_SUBJ_MODE_PEOPLE;
 
-#ifndef Z8_AI_HUB_HOST_TEST
+#if !defined(Z8_NO_FACE_PRIORITY) && !defined(Z8_AI_HUB_HOST_TEST)
     /* r7 P0-2 fix: While photo/album face enrollment is active (or FACE_A1A/LAND5 were
      * rolled back after a prior card-change/rollback while card is now ACTIVE), automatically
      * recover CPU face models and prioritize FACENP in Core 2 Slot 3 even in Birds mode! */

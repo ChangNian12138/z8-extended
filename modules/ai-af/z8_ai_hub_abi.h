@@ -157,9 +157,16 @@ extern "C" {
 #define Z8_ROM_FN_FW_CLEAN_VA            0x40D2B8B8ULL   /* FW_CLEAN(p, n) (<= 0x88000)    */
 #define Z8_ROM_FN_DCACHE_CIVAC_VA        0x40D2B9C8ULL   /* DCache_CleanInvalidate(p, n)   */
 #define Z8_DCACHE_MAX_CHUNK_BYTES        0x00080000u     /* <= 512 KiB (native assert cap) */
+#ifdef Z8_INTERNAL_FWEXT
+#include "../../core/include/fwext_store.h"
+#define Z8_ROM_FN_CARD_OPEN_VA ((uintptr_t)fx_open)
+#define Z8_ROM_FN_CARD_CLOSE_VA ((uintptr_t)fx_close)
+#define Z8_ROM_FN_CARD_READ_VA ((uintptr_t)fx_read)
+#else
 #define Z8_ROM_FN_CARD_OPEN_VA           0x402DD4F8ULL   /* int32_t open(path, flg, attr)  */
 #define Z8_ROM_FN_CARD_CLOSE_VA          0x402DD558ULL   /* uint32_t close(fd)             */
 #define Z8_ROM_FN_CARD_READ_VA           0x402DD6C8ULL   /* uint32_t read(fd, p, n, &got)  */
+#endif
 #define Z8_ROM_FN_HEAP_ALLOC_VA          0x40D2C408ULL   /* void *alloc(bytes, flags)      */
 #define Z8_ROM_FN_HEAP_FREE_VA           0x40D2C448ULL   /* void free(ptr)                 */
 
@@ -249,7 +256,9 @@ typedef struct z8_l0_tap_sync {
     uint32_t seq;
     uint32_t magic;
     uint32_t cv_frame_id;
+    uint32_t reserved[13];
 } z8_l0_tap_sync_t;
+_Static_assert(sizeof(z8_l0_tap_sync_t) == 64u, "frame sync reservation");
 
 /* r139: Zero-LL/SC Dekker Slot-3/Core2 quiesce words in Z8AiHubState.router_reserved[0..3] */
 #define Z8_AI_ROUTER_RES_WORKER_LEASE    0u /* written by CPU1 worker (0/1)  */

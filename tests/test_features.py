@@ -101,7 +101,7 @@ class CheckTests(unittest.TestCase):
             self.refused('^row 1: a line of the help is longer than 40 characters$', self.rows({**EXTRA, 'help': {**FOUR, language: 'a\n' + '字' * 41}}))
 
     def test_events(self):
-        self.refused('^events are start, shutdown, resume, card, tick, each with one function$', *({'events': e} for e in (
+        self.refused('^events are start, shutdown, resume, card, tick, body_tick, each with one function$', *({'events': e} for e in (
             {'boot': 'f'}, {'card': 'f', 'Card': 'f'}, {'card': 'a b'}, {'card': ['f', 'g']}, ['card'])))
         self.assertEqual(features.check({'events': dict.fromkeys(features.EVENTS, 'f')}), [])
 
@@ -184,8 +184,8 @@ class GenerateTests(unittest.TestCase):
         show_only = {'menu': {**STATUS, 'show': 'show_status', 'title': 'a "b" \\ c'}}
         events_only = {'events': {'tick': 'ev_tick', 'start': 'ev_start'}}
         extra = {'demo': GOOD, 'settings': settings_only, 'show': show_only, 'events': events_only, 'nothing': {}}
-        shipped = [m for m in MANIFESTS if m != 'dx-fx-sim']      # a test module; the list has no row left for it
-        cases = [([], MANIFESTS, (0, 0, 0)), (['burst-precapture'], MANIFESTS, (0, 0, 0)), (['dx-fx'], MANIFESTS, (1, 1, 0)), (shipped, MANIFESTS, (5, 4, 6)),
+        shipped = [m for m in MANIFESTS if m != 'dx-fx-sim']      # verification builds only
+        cases = [([], MANIFESTS, (0, 0, 0)), (['burst-precapture'], MANIFESTS, (0, 0, 0)), (['dx-fx'], MANIFESTS, (1, 1, 0)), (shipped, MANIFESTS, (7, 6, 15)), (list(MANIFESTS), MANIFESTS, (8, 7, 15)),
                  (['demo'], extra, (1, 1, 2)), (['settings'], extra, (1, 0, 0)), (['events'], extra, (0, 0, 2)), (list(extra), extra, (3, 2, 4))]
         texts = [self.tables(modules, manifests) for modules, manifests, _ in cases]
         self.assertEqual([self.numbers(t) for t in texts], [n for _, _, n in cases])
@@ -204,11 +204,11 @@ class GenerateTests(unittest.TestCase):
         self.assertTrue(entry.startswith('{demo_apply, '), entry)
         self.assertTrue(entry.endswith(f', 3, {magic:#x}u, "DEMO", 2, {{2, 1}}}},'), entry)
         # A page without `show` tells whether any setting differs from stock.
-        self.assertIn(', NULL, 255, 0}, ', entry)
+        self.assertIn(', NULL, 255, 0, 0}, ', entry)
         self.assertIn('u"one\\ntwo"', text)
         rows = re.findall(r'^    \{\{t.*\}', text, re.MULTILINE)
-        self.assertEqual([r.rsplit('}, ', 1)[1] for r in rows], [f'{c}, NULL, {v}, {n}}}' for c, v, n in (('c0', 0, 3), ('c1', 1, 2))]
-                         + ['NULL, demo_status, 0, 0}'])
+        self.assertEqual([r.rsplit('}, ', 1)[1] for r in rows], [f'{c}, NULL, {v}, {n}, {switch}}}' for c, v, n, switch in (('c0', 0, 3, 0), ('c1', 1, 2, 1))]
+                         + ['NULL, demo_status, 0, 0, 0}'])
         self.assertEqual(re.findall(r'\{Z8_EVENT_(\w+), (\w+)\}', text), [('CARD', 'demo_card'), ('TICK', 'demo_tick')])
 
     def test_events_follow_the_order_of_the_modules(self):
@@ -217,9 +217,10 @@ class GenerateTests(unittest.TestCase):
         self.assertEqual(re.findall(r'\{Z8_EVENT_\w+, (\w+)\}', text), ['two_start', 'two_tick', 'one_start', 'one_tick'])
 
     def test_main_list_is_full(self):
-        manifests = {f'm{i}': {'menu': STATUS} for i in range(5)}
-        self.assertEqual(self.numbers(self.tables(list(manifests)[:4], manifests)), (4, 4, 0))
-        with self.assertRaisesRegex(ValueError, 'room for 4 modules, but 5 are selected: m0, m1, m2, m3, m4'):
+        manifests = {f'm{i}': {'menu': STATUS} for i in range(21)}
+        for n in (5, 6, 7, 8, 20):
+            self.assertEqual(self.numbers(self.tables(list(manifests)[:n], manifests)), (n, n, 0))
+        with self.assertRaisesRegex(ValueError, 'room for 20 modules, but 21 are selected'):
             self.tables(list(manifests), manifests)
 
     def test_functions(self):
@@ -398,35 +399,70 @@ class SharedSiteTests(unittest.TestCase):
 class SelectionTests(unittest.TestCase):
     """Every choice of the modules with a manifest is a build without a clash."""
 
-    CHOICE = ('hs-rate', 'burst-precapture', 'c-burst', 'video-dual-card', 'dx-fx', 'lut-dial', 'gyroflow')
+    CHOICE = ('hs-rate', 'burst-precapture', 'c-burst', 'video-dual-card', 'dx-fx', 'lut-dial', 'imenu-rows', 'gyroflow', 'airdrop')
 
     def test_all_selections(self):
         for nfp in (False, True):
             for chosen in itertools.chain.from_iterable(itertools.combinations(self.CHOICE, n) for n in range(len(self.CHOICE) + 1)):
                 with self.subTest(nfp=nfp, chosen=chosen):
                     plan = build_plan(with_nfp=nfp, enable=list(chosen), disable=[m for m in self.CHOICE if m not in chosen])
-                    modules = [m for m in chosen if m not in ('hs-rate', 'c-burst') or nfp]       # need the pre-capture and the C-mode RAW of NFP
+                    modules = [m for m in chosen if m not in ('hs-rate', 'c-burst') or nfp]       # needs the pre-capture of NFP
                     self.assertEqual(plan['zone_modules'], modules)
                     areas = areas_for_plan(plan)
                     self.assertEqual(audit_areas(areas), [])
                     self.assertEqual(audit_bank_overlaps(collect_banks(load_registry(), plan['enabled_modules'], include_nfp=nfp)), [])
-                    self.assertEqual({a.owner for a in areas if a.owner.removeprefix('module:') in MANIFESTS}, {f'module:{m}' for m in modules})
+                    # Only the first handler owns a shared address. Check every link,
+                    # including the final handoff to the handler in the core.
+                    first = {}
+                    links = {}
+                    last = {}
                     for m in modules:
                         for h in MANIFESTS[m]['hooks']:
-                            self.assertIn((int(h['va'], 16), h['handler'], f'module:{m}'), {(a.lo, a.symbol, a.owner) for a in areas if a.symbol})
-                    self.assertEqual(bool(zone.next_symbols(modules, MANIFESTS)), bool({'burst-precapture', 'lut-dial'} & set(modules)))
+                            va = int(h['va'], 16)
+                            first.setdefault(va, (h['handler'], f'module:{m}'))
+                            if 'before' in h:
+                                if va in last:
+                                    self.assertEqual(last[va]['before'], h['before'])
+                                    self.assertEqual(last[va]['stock'], h['stock'])
+                                    links[last[va]['handler'] + '_next'] = h['handler']
+                                links[h['handler'] + '_next'] = h['before']
+                                last[va] = h
+                    actual = {a.lo: (a.symbol, a.owner) for a in areas if a.symbol and a.owner.removeprefix('module:') in MANIFESTS}
+                    self.assertEqual(actual, first)
+                    self.assertEqual(zone.next_symbols(modules, MANIFESTS), links)
                     self.assertEqual(('hs-rate' in modules), 'z8_hs_rate_frame_engaged' not in zone.absent_source(modules, MANIFESTS))
-                    self.assertEqual(features.generate_c(modules, MANIFESTS, ICONS).count('*/ {'), len(set(modules) - {'burst-precapture', 'c-burst'}))
+                    self.assertEqual(features.generate_c(modules, MANIFESTS, ICONS).count('*/ {'), len(set(modules) - {'burst-precapture', 'c-burst', 'imenu-rows'}))
+
+    def test_body_storage_is_opt_in(self):
+        for extra in ([], ['imenu-nand']):
+            modules = build_plan(with_nfp=True, enable=['imenu-rows', *extra])['zone_modules']
+            table = features.generate_c(modules, MANIFESTS, ICONS)
+            self.assertEqual('Z8_EVENT_BODY_TICK, imenu_nand_tick' in table, bool(extra))
+            self.assertEqual(table.count('Z8_EVENT_TICK, imenu_tick'), 1)
+            if extra:
+                self.assertLess(table.index('Z8_EVENT_BODY_TICK, imenu_bind_storage'),
+                                table.index('Z8_EVENT_BODY_TICK, imenu_nand_tick'))
+
+    def test_pose_is_opt_in_and_requires_core2(self):
+        for profile in ('full', 'core-no-lut', 'bird-only'):
+            self.assertNotIn('pose18', build_plan(profile=profile)['zone_modules'])
+        plan = build_plan(enable=['pose18'])
+        self.assertIn('pose18', plan['zone_modules'])
+        self.assertTrue(plan['xm6_dsp_enabled'])
+        with self.assertRaisesRegex(ValueError, 'pose18 requires XM6 Core 2'):
+            build_plan(enable=['pose18'], no_xm6=True)
 
     def test_every_hook_is_written_and_guarded(self):
-        plan = build_plan(with_nfp=True, enable=['burst-precapture', 'c-burst', 'dx-fx-sim', 'gyroflow', 'card-wav'])
+        plan = build_plan(with_nfp=True, enable=['fwext-internal', 'burst-precapture', 'c-burst', 'dx-fx-sim', 'gyroflow', 'pose18', 'imenu-rows', 'imenu-nand', 'card-wav'])
         self.assertEqual(set(plan['zone_modules']), set(MANIFESTS))
-        # Shared (before) sites install only the head handler in ROM; the rest chain via <handler>_next.
-        shared = zone.shared_hooks(plan['zone_modules'], MANIFESTS)
-        listed = [
-            *((m, h) for m in plan['zone_modules'] for h in MANIFESTS[m]['hooks'] if 'before' not in h),
-            *(chain[0] for chain in shared.values()),
-        ]
+        seen: set[int] = set()
+        listed = []
+        for m in plan['zone_modules']:
+            for h in MANIFESTS[m]['hooks']:
+                va = int(h['va'], 16)
+                if va not in seen:
+                    seen.add(va)
+                    listed.append((m, h))
         image = bytearray(max(int(h['va'], 16) for _, h in listed) + 8 - BASE)
         for _, h in listed:
             stock = bytes.fromhex(h['stock'])

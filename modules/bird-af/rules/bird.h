@@ -237,6 +237,10 @@ int bird_rests(unsigned char *t, unsigned char *room, const struct bird_plane *v
 void bird_scene_cut(struct bird_scene *p, const struct bird_plane *v);
 int bird_scene_find(const struct bird_scene *was, const struct bird_scene *is, struct bird_box bird, struct bird_box frame, struct bird_point *by);
 
+/* Only the lens task owns the phase-map ring. Stage one complete
+ * reading here immediately before bird_read advances the ring. */
+static inline struct bird_map *bird_next_map(struct bird_focus *f) { return f->map + f->k % POOLED; }
+
 void bird_focus_start(struct bird_focus *f);
 struct bird_cells *bird_next(struct bird_focus *f);
 struct bird_span bird_near(const struct bird_cells *at, const struct bird_box *body, const struct bird_box *aim);

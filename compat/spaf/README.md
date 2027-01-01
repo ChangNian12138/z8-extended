@@ -1,15 +1,14 @@
 # `compat/spaf` — Single-Point AF Subject Detection (v36-lite) external adapter
 
-> **Experimental / optional.** This adapter composes the South-Bridge single-point AF
-> subject detection layer onto a built z8-extended C 4.71 (`04.71.p3`) package. It is
-> off by default and is enabled explicitly with `--with-spaf <checkout>`. Flash only
-> after reading the safety notes below.
+> **Experimental / optional.** Pass `--with-spaf <checkout>` to build this
+> single-point AF extension from stock firmware with the selected modules.
+> The standard builder handles placement, ownership, identity and packaging.
 
 ## What it adds
 
 - Subject detection in **Photo Single-point AF**, with the AF point box and the
   detection box coexisting.
-- Native menu **A → “a Active subject detection options”** after a16, with
+- Extension entry **Custom Settings → a Focus → Active subject detection options** at the end of the group, with
   per-mode checkboxes and immediate redraw on toggle.
 - Mask persistence in the stock setting-save gap (the same technique as the
   upstream project and the real-camera-verified K5 port).
@@ -24,7 +23,7 @@
   `spaf_core` bank (`0x40948000..0x4094B000`, declared in
   `modules/registry.json` and covered by `scan_physical_aliases_dual`), rewrites all
   branches/ADR/ADRP into the old unit ranges, moves the title message id from 3137
-  to `0xFAD`, dynamically chains the current `live_ui_menu_text` handler, and gates
+  to `0xFAD`, dynamically chains the current menu text handler, and gates
   the menu-text, producer-S1 and dual-box-S2 entries on z8-extended safe bypass.
 - **No upstream source tree, firmware, keys, models or prebuilt byte diffs are
   checked into this repository.** The adapter reads only the unmodified external
@@ -54,19 +53,29 @@ package verifier accept it.
 
 Menu path:
 
-**Photo A (focus) → a16 → “a Active subject detection options” → Single-point AF**
+**Custom Settings → a Focus → Active subject detection options → Single-point AF**
 
-## Alternate bank (`D9` / usb-diag)
+This unnumbered extension row is a sibling of a16, not an item inside the
+focus limiter. The Z8 C 3.11 [stock subject type setting](https://onlinemanual.nikonimglib.com/z8/zh-cn/focus_31.html)
+remains authoritative. A disabled subject type stays off.
 
-`apply_spaf(..., bank_lo=..., bank_hi=...)` accepts an explicit 12 KiB
-page-aligned bank.  The current default is `0x40948000..0x4094B000`; in D9
-Unified Diag (which used the earlier default `0x40ADD000..0x40AE0000`),
-usb-diag's `hil_lab` bank occupies `0x40ADD000..0x40AE6000`.  The D9
-composition in [`../d9/`](../d9/README.md) therefore relocates SPAF to the
-verified free, executable code-region bank `0x409aa000..0x409ad000` (core
-`0x409aa000`, arena `0x409ab000`, shim `0x409acdd0`, gates
-`0x409ace00`/`0x409ace70`/`0x409acf00`).  The chosen bank is checked for zero
-content and `scan_physical_aliases_dual` hits before use.
+### First use and upgrades
+
+The adapter treats a zero saved word as an uninitialized page. The AF decision,
+checkbox list and first toggle all start with the same v36-lite defaults:
+photo `0x5F0` or movie `0x6F0`. This covers the wide areas, Auto-area and
+the corresponding 3D-tracking or subject-tracking mode. Single-point and
+dynamic-area modes remain opt-in. Reading settings performs no initialization
+writes. Existing nonzero selections are retained independently per page.
+
+Clearing the last checkbox writes `0x80000000` in the same word using the
+existing save path. No mode uses this bit. Older all-off choices encoded as
+zero cannot be distinguished from unused settings and must be cleared once
+after upgrading. A failed settings transaction may revert on reload. Cold
+boot, bank changes and high-bit persistence still need hardware tests.
+
+Run the synthetic instruction checks with Unicorn installed using
+`Z8_SPAF_ARM64=1 python3 -B -m unittest discover -s tests -p test_spaf_defaults.py`.
 
 ## Dynamic compatibility
 
@@ -74,9 +83,12 @@ content and `scan_physical_aliases_dual` hits before use.
   including calls/returns to stock addresses (e.g. the S2 stub's
   `b 0x403852C8`).  Leaving external branches unchanged biases them by the
   relocation delta and breaks menu/AF paths when SPAF is active.
-- The text handler target is decoded from the build's actual `0x4032E130` branch
-  (`live_ui_menu_text`), then the SPAF miss block is chained to it; nothing is pinned
-  to `0x401EE070`.
+- The adapter reads the handler at `0x4032E130` after the other selected
+  modules and WAV. The miss path and safe-mode path both return to that
+  handler. The build manifest records it as `compat_spaf.text_chain_target`.
+- The registry pins four input digests for v36-lite. The builder normalizes
+  CRLF in JSON files, checks their schemas, stock preimages and offsets,
+  then verifies the relocated entry points and continuations in the final MAIN.
 - The NFP Q3 site/stub are detected from the built image (not hardcoded to
   `0x40951534`); the relocation happens only when the hook is present.
 - Title message id 3137 (claimed elsewhere) is moved to `0xFAD`, which is free in
@@ -124,14 +136,12 @@ python3 -B build.py --stock /path/to/Z_8_0311.bin \
   --version 04.71 --tag p3
 ```
 
+- 「活动拍摄对象侦测选项」是扩展在 a 对焦组末尾追加的同级项目。a16 仍是对焦限制器。
+- 照片与视频分别读取保存值。空白页采用扩展默认值，读取不写设置。单点和动态区域需主动勾选。机身主体类型为关闭时仍维持关闭。
+- 取消最后一项会在原设置字中保留全关标志。旧版主动清空与未初始化都为零，升级后需要重新清空一次。真实断电、设置库切换和保存失败后的行为需实机确认。
 - core/arena 重定位放进注册过的 `spaf_core` bank `0x40948000..0x4094B000`，经过
   `registry` 重叠检查和 `scan_physical_aliases_dual` 物理别名门禁。
-- `apply_spaf` 也支持显式 `bank_lo`/`bank_hi`。在旧版 D9 Unified Diag 中，
-  usb-diag `hil_lab` 占用了早期默认 bank `0x40ADD000..0x40AE0000`，
-  `compat/d9` 组合因此把 SPAF 重定位到 `0x409aa000..0x409ad000`（core
-  `0x409aa000`、arena `0x409ab000`、shim `0x409acdd0`、gates
-  `0x409ace00/0x409ace70/0x409acf00`）。
-- 动态读取当前 `0x4032E130` 的 `live_ui_menu_text` 目标并串联；动态检测 NFP
+- 动态读取当前 `0x4032E130` 的菜单处理器并串联。启用 WAV 时先交给 WAV。检测 NFP
   `Q3_CODE` 钩子并重定位；标题 message id 从 3137 改到 `0xFAD`。
 - 菜单文本、S1 producer、S2 双框入口加入 safe-bypass 门控；但上游原地改写的
   工厂表/AF 代码不会在 safe bypass 下逐字节恢复（限制）。

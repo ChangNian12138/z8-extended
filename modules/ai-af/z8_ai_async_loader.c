@@ -974,10 +974,14 @@ static int ldr_validate_staged_payload(
         }
         if (!hub->has_manifest || hub->cur_manifest.payload_magic == 0u ||
             hub->cur_manifest.payload_magic == Z8_AI_MAGIC_FACENP) {
+#ifdef Z8_NO_FACE_PRIORITY
+            return (int)Z8_AI_ERR_BAD_ARG;
+#else
             if (ai_rd_u32_le(buf) != Z8_AI_MAGIC_FACENP ||
                 z8_facenp_validate_container(buf, n) != Z8_FACENP_OK) {
                 return (int)Z8_AI_ERR_BAD_MAGIC;
             }
+#endif
         } else if (hub->cur_manifest.payload_magic == Z8_AI_MAGIC_NEUPRO_REG) {
             if (ai_rd_u32_le(buf + 0x3Cu) != Z8_AI_MAGIC_NEUPRO_REG ||
                 ai_rd_u32_le(buf + 0x34u) != n) {
@@ -1109,6 +1113,17 @@ int z8_ai_loader_start_slot(
     if (!hub || hub->magic != Z8_AI_HUB_MAGIC || !ai_slot_is_valid_id((uint32_t)slot_id)) {
         return -(int)Z8_AI_ERR_BAD_ARG;
     }
+    /* Direct requests and queued requests obey the same build selection. */
+#if defined(Z8_AF_RUNTIME) && !defined(Z8_WITH_BIRD_AF)
+    if (slot_id == Z8_AI_SLOT_BIRD744) return -(int)Z8_AI_ERR_BAD_ARG;
+#endif
+#ifdef Z8_NO_FACE_PRIORITY
+    if (slot_id == Z8_AI_SLOT_FACENP || slot_id == Z8_AI_SLOT_FACE_A1A ||
+        slot_id == Z8_AI_SLOT_FACE_LAND5) return -(int)Z8_AI_ERR_BAD_ARG;
+#endif
+#ifdef Z8_NO_AI_AF
+    if (slot_id >= Z8_AI_SLOT_LEGACY_COUNT) return -(int)Z8_AI_ERR_BAD_ARG;
+#endif
     if (hub->bounce_buf_va == 0ULL || (hub->bounce_buf_va & 63ULL) != 0ULL) {
         return -(int)Z8_AI_ERR_BOUNCE_UNALIGNED;
     }

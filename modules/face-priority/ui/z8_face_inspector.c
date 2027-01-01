@@ -20,14 +20,12 @@
  * 1. Pure-Integer RGBA8 Drawing Primitives (600x380 Canvas)
  * ============================================================================ */
 
-#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 static inline void insp_set_px(uint8_t *rgba, int32_t x, int32_t y,
                                uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     if (x < 0 || y < 0 || x >= (int32_t)Z8_FACE_INSP_W || y >= (int32_t)Z8_FACE_INSP_H) return;
     uint8_t *p = rgba + ((uint32_t)y * Z8_FACE_INSP_W + (uint32_t)x) * 4u;
     p[0] = r; p[1] = g; p[2] = b; p[3] = a;
 }
-#endif /* !Z8_UI_LVGL */
 
 static void insp_fill_rect(uint8_t *rgba, int32_t x0, int32_t y0, int32_t w, int32_t h,
                            uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
@@ -64,7 +62,6 @@ static inline void rgb565_to_rgb8(uint16_t px, uint8_t *r, uint8_t *g, uint8_t *
     *b = (uint8_t)((b5 << 3u) | (b5 >> 2u));
 }
 
-#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 /* Native 1:1 64x64 RGB565 -> RGBA8 blit (razor sharp for grid tiles) */
 static void insp_blit_thumb_1x(uint8_t *rgba, int32_t x0, int32_t y0,
                                const uint16_t rgb565[Z8_FACE_THUMB_PIXELS]) {
@@ -128,36 +125,14 @@ static void istr_u32(InspStr *s, uint32_t v) {
     while (n > 0u && s->len + 1u < sizeof(s->buf)) s->buf[s->len++] = tmp[--n];
     s->buf[s->len] = '\0';
 }
-static void istr_i32_signed(InspStr *s, int32_t v) {
-    if (v > 0) { istr_cat(s, "+"); istr_u32(s, (uint32_t)v); }
-    else if (v < 0) { istr_cat(s, "-"); istr_u32(s, (uint32_t)(-v)); }
-    else { istr_cat(s, "0"); }
-}
-
-#endif /* !Z8_UI_LVGL */
-
-static void insp_draw_text(uint8_t *rgba, int32_t x, int32_t y, int32_t max_x,
-                           const char *s, int32_t track,
-                           uint8_t r, uint8_t g, uint8_t b) {
-    z8_font20_draw_utf8_buf(rgba, Z8_FACE_INSP_W, Z8_FACE_INSP_H,
-                            x, y, max_x, s, track, r, g, b);
-}
-
-#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
+/* Pose of a stored photo. Learned samples show their number. */
 static const char *insp_slot_label(uint32_t s, int has_photo, uint8_t src) {
-    static const char k_lbl[13][8] = {
-        "正面", "左脸", "右脸", "补充", "空槽",
-        "学习1", "学习2", "学习3", "学习4",
-        "学1", "学2", "学3", "学4"
+    static const char k_lbl[8][10] = {
+        P0_F20_POSE_FRONT, P0_F20_POSE_LEFT, P0_F20_POSE_RIGHT, P0_F20_POSE_EXTRA, "1", "2", "3", "4"
     };
-    uint32_t idx;
-    if (s < 4u) {
-        if (has_photo) idx = (src <= Z8_FSRC_RIGHT) ? (uint32_t)src : 3u;
-        else           idx = (s == 0u) ? 0u : 4u;
-    } else {
-        idx = (has_photo ? 9u : 5u) + (s - 4u);
-    }
-    return k_lbl[idx];
+    if (s >= 4u) return k_lbl[s];
+    if (!has_photo) return s ? "补拍" : k_lbl[0];
+    return k_lbl[src <= Z8_FSRC_RIGHT ? src : 3u];
 }
 
 /* ============================================================================
@@ -181,12 +156,7 @@ void z8_face_insp_render_rgba(
     const int32_t W = (int32_t)Z8_FACE_INSP_W;
     const int32_t H = (int32_t)Z8_FACE_INSP_H;
 
-    /* Match the native menu header, background and rules. */
-    insp_fill_rect(rgba_out, 0, 0, W, H, 0,0,0,255);
-    insp_fill_rect(rgba_out, 0, 0, W, 43, 43,43,43,255);
-    insp_fill_rect(rgba_out, 0, 43, W, 2, 0,0,0,255);
-    insp_fill_rect(rgba_out, 356, 52, 2, 278, 43,43,43,255);
-    insp_fill_rect(rgba_out, 0, 346, W, H-346, 43,43,43,255);
+    z8_face_box(rgba_out, Z8_FACE_INSP_W, Z8_FACE_INSP_H, 0, 0, W, H, 255u);
 
     /* Count photo-backed samples & gallery summary */
     uint32_t core_cnt = 0u, adapt_cnt = 0u;
@@ -200,192 +170,87 @@ void z8_face_insp_render_rgba(
     uint32_t gal_adapt = (pinfo && pinfo->adaptive_count > adapt_cnt) ? (uint32_t)pinfo->adaptive_count : adapt_cnt;
     int has_unmatched_legacy = (pinfo && pinfo->angle_count > core_cnt) ? 1 : 0;
 
-    InspStr title;
-    istr_init(&title);
-    istr_cat(&title, "#");
-    istr_u32(&title, person_slot + 1u);
-    istr_cat(&title, " ");
-    if (pinfo && pinfo->label[0]) {
-        for (size_t i=0; i<sizeof(pinfo->label) && pinfo->label[i]; ++i) {
-            char ch[2] = {pinfo->label[i],0};
-            istr_cat(&title, ch);
-        }
-    } else {
-        istr_cat(&title, "VIP ");
-        istr_u32(&title, person_slot + 1u);
-    }
+    char name[24];
+    z8_face_line(rgba_out,W,H,14,400,28,z8_face_person(name,person_slot+1u,pinfo ? pinfo->label : (const char *)0),
+                 Z8_FACE_EM,0xffffff);
     volatile Z8EnrollSharedBlock *sh=z8_enroll_shared_state();
     uint32_t result=sh->check_person==person_slot ? sh->check_result : 0;
-    istr_cat(&title, result==2 ? "    已匹配" : result==3 ? "    未确认" : "    样本照片");
+    if (result==2u || result==3u) {
+        const char *match = result==2u ? "已匹配" : "未确认";
+        z8_face_line(rgba_out,W,H,584-z8_face_width(match,Z8_FACE_EM),590,28,match,Z8_FACE_EM,0xbfbfbf);
+    }
 
-
-    InspStr stat;
-    istr_init(&stat);
-    istr_cat(&stat, "核心 ");
-    istr_u32(&stat, gal_core);
-    istr_cat(&stat, "/4   学习 ");
-    istr_u32(&stat, gal_adapt);
-    istr_cat(&stat, "/4");
-    int sx=W-14-z8_face_width(stat.buf,22);
-    int size=26;
-    while(size>18 && z8_face_width(title.buf,size)>sx-30) size-=2;
-    z8_face_text(rgba_out,W,H,14,(44-size)/2,sx-12,title.buf,size,255);
-    z8_face_text(rgba_out,W,H,sx,11,W-6,stat.buf,22,224);
-
-    z8_face_text(rgba_out,W,H,14,48,350,"核心样本",24,255);
-    z8_face_text(rgba_out,W,H,14,196,350,"自动学习样本",24,255);
-    insp_fill_rect(rgba_out,14,189,330,1,43,43,43,255);
+    for (uint32_t row = 0u; row < 2u; ++row) {
+        InspStr head;
+        istr_init(&head);
+        istr_cat(&head, row ? "自动学习 " : "注册样本 ");
+        istr_u32(&head, row ? gal_adapt : gal_core);
+        istr_cat(&head, "/4");
+        z8_face_line(rgba_out,W,H,14,350,row ? 204 : 66,head.buf,26,0xbfbfbf);
+    }
 
     for (uint32_t s = 0u; s < Z8_FACE_VAULT_SLOTS; ++s) {
-        uint32_t row = (s < 4u) ? 0u : 1u;
-        uint32_t col = s & 3u;
-        int32_t tx = 14 + (int32_t)col * 84;
-        int32_t ty = (row == 0u) ? 78 : 226;
-        const int32_t tw = 78;
-        const int32_t th = 104;
-
+        const int32_t tw = 81, th = 104;
+        int32_t tx = 14 + (int32_t)(s & 3u) * 84, ty = s < 4u ? 82 : 220;
         const Z8FaceSampleEntry *se = (vault && vault->hdr.magic == Z8_FACE_VAULT_MAGIC)
                                     ? &vault->entries[person_slot][s] : (const Z8FaceSampleEntry *)0;
         int has_photo = (se && se->meta.valid) ? 1 : 0;
-        int is_legacy_nophoto = (!has_photo && has_unmatched_legacy && row == 0u && pinfo && col < pinfo->angle_count) ? 1 : 0;
+        int is_legacy_nophoto = (!has_photo && has_unmatched_legacy && s < 4u && s < pinfo->angle_count) ? 1 : 0;
         int is_sel = (s == sel_sample) ? 1 : 0;
 
-        /* One yellow selection, with the image itself unobstructed. */
-        insp_fill_rect(rgba_out,tx+7,ty+6,64,64,18,18,18,255);
-        if (has_photo) {
-            insp_blit_thumb_1x(rgba_out,tx+7,ty+6,se->rgb565);
-        } else if (is_legacy_nophoto) {
-            insp_draw_text(rgba_out,tx+21,ty+28,tx+tw,"无图",-1,204,204,204);
-        } else {
-            insp_fill_rect(rgba_out,tx+33,ty+37,12,2,112,112,112,255);
-        }
-        z8_face_corners(rgba_out,W,H,tx+7,ty+6,64,64,7,0,255);
+        /* The same tile as in the people list. */
+        z8_face_fill(rgba_out,W,H,tx,ty,tw,th,is_sel ? 0xfbd624 : has_photo ? 0x222222 : 0x111111);
+        if (is_sel) z8_face_fill(rgba_out,W,H,tx+3,ty+3,tw-6,th-33,0x222222);
+        if (has_photo) insp_blit_thumb_1x(rgba_out,tx+8,ty+6,se->rgb565);
+        else if (is_legacy_nophoto)
+            z8_face_line(rgba_out,W,H,tx+16,tx+tw,ty+38,P0_F20_NO_PHOTO,24,0x888888);
         const char *label = insp_slot_label(s,has_photo,has_photo ? se->meta.source : 0u);
-        int32_t x = tx+(tw-(int32_t)z8_font20_measure_utf8(label,0))/2;
-        if (is_sel) {
-            insp_stroke_rect(rgba_out,tx,ty,tw,th,2,251,214,36,255);
-            insp_fill_rect(rgba_out,tx,ty+76,tw,th-76,251,214,36,255);
-            z8_face_corners(rgba_out,W,H,tx,ty,tw,th,9,2,0xfbd624ffu);
-            insp_draw_text(rgba_out,x,ty+80,tx+tw,label,0,0,0,0);
-        } else {
-            uint8_t ink = has_photo ? 255 : 172;
-            insp_draw_text(rgba_out,x,ty+80,tx+tw,label,0,ink,ink,ink);
-        }
+        z8_face_line(rgba_out,W,H,tx+(tw-z8_face_width(label,24))/2,tx+tw,ty+th-15,label,24,
+                     is_sel ? 0 : has_photo ? 0xffffff : 0x888888);
     }
 
-    /* 4. Right Detail Inspection Pane (x=368..588) */
+    /* Selected photo and what the photographer can act on. */
     const Z8FaceSampleEntry *cur = (vault && vault->hdr.magic == Z8_FACE_VAULT_MAGIC)
                                  ? &vault->entries[person_slot][sel_sample] : (const Z8FaceSampleEntry *)0;
     int cur_has_photo = (cur && cur->meta.valid) ? 1 : 0;
-    int cur_is_legacy = (!cur_has_photo && has_unmatched_legacy && sel_sample < 4u && pinfo && sel_sample < pinfo->angle_count) ? 1 : 0;
-
-    const int32_t px0 = 414, py0 = 54; /* 128x128 centered inside right pane x=368..588 */
+    int cur_is_legacy = (!cur_has_photo && has_unmatched_legacy && sel_sample < pinfo->angle_count) ? 1 : 0;
+    const char *lines[3] = {"", "", ""};
+    InspStr match;
+    istr_init(&match);
     if (cur_has_photo) {
-        insp_blit_thumb_2x(rgba_out, px0, py0, cur->rgb565);
-        z8_face_corners(rgba_out,W,H,px0,py0,128,128,14,0,255);
-        /* Line 1: Pose & yaw degrees */
-        InspStr l1;
-        istr_init(&l1);
-        if (sel_sample >= 4u || cur->meta.source == Z8_FSRC_AUTO_LEARN) istr_cat(&l1, "自动学习");
-        else if (cur->meta.source == Z8_FSRC_FRONT) istr_cat(&l1, "正面");
-        else if (cur->meta.source == Z8_FSRC_LEFT)  istr_cat(&l1, "左脸");
-        else if (cur->meta.source == Z8_FSRC_RIGHT) istr_cat(&l1, "右脸");
-        else istr_cat(&l1, "补充角度");
-        istr_cat(&l1, "   偏角 ");
-        istr_i32_signed(&l1, (int32_t)cur->meta.yaw_deg);
-        istr_cat(&l1, "°");
-        insp_draw_text(rgba_out, 368, 190, 588, l1.buf, 0, 255u, 255u, 255u);
-
-        /* Line 2: Focus lock & sharpness score */
-        InspStr l2;
-        istr_init(&l2);
-        if ((cur->meta.focus_flags & Z8_FSF_BOTH_EYES) != 0u || cur->meta.hw_eye_cnt >= 2u) {
-            istr_cat(&l2, "双眼检测   锐度 ");
-        } else if ((cur->meta.focus_flags & Z8_FSF_HW_EYE_LOCK) != 0u || cur->meta.hw_eye_cnt == 1u) {
-            istr_cat(&l2, "单眼检测   锐度 ");
-        } else {
-            istr_cat(&l2, "脸部锁定   锐度 ");
-        }
-        istr_u32(&l2, (uint32_t)cur->meta.sharpness);
-        insp_draw_text(rgba_out, 368, 214, 588, l2.buf, 0, 255,255,255);
-
-        /* Line 3: Face pixel size & occlusion pass */
-        InspStr l3;
-        istr_init(&l3);
-        istr_cat(&l3, "脸宽 ");
-        istr_u32(&l3, (uint32_t)cur->meta.face_px);
-        istr_cat(&l3, "px   ");
-        if ((cur->meta.focus_flags & Z8_FSF_OCCL_PASS) != 0u) {
-            istr_cat(&l3, "无遮挡");
-        } else {
-            istr_cat(&l3, "遮挡高");
-        }
-        insp_draw_text(rgba_out, 368, 238, 588, l3.buf, 0, 225u, 225u, 225u);
-
-        /* Line 4: Neural backend validity */
-        const char *l4 = "旧模板 (建议重录)";
-        uint8_t ff = cur->meta.focus_flags;
-        if ((ff & Z8_FSF_HAS_FACENP) && (ff & Z8_FSF_HAS_A1A)) {
-            l4 = "双引擎 FN+A1 有效";
-        } else if (ff & Z8_FSF_HAS_FACENP) {
-            l4 = "仅 FN 引擎有效";
-        } else if (ff & Z8_FSF_HAS_A1A) {
-            l4 = "仅 A1 引擎有效";
-        }
-        insp_draw_text(rgba_out, 368, 262, 588, l4, 0, 224,224,224);
-
-        /* Line 5: Anchor similarity */
-        if (sel_sample == 0u ||
-            (cur->meta.source == Z8_FSRC_FRONT && cur->meta.anchor_sim_q15 >= 32000)) {
-            insp_draw_text(rgba_out, 368, 286, 588, "正面基准", 0, 200u, 200u, 200u);
-        } else {
-            InspStr l5;
-            istr_init(&l5);
-            int is_side = (cur->meta.source == Z8_FSRC_LEFT || cur->meta.source == Z8_FSRC_RIGHT ||
-                           cur->meta.yaw_deg <= -16 || cur->meta.yaw_deg >= 16) ? 1 : 0;
-            int32_t ok_pct = is_side ? 34 : 42;
+        insp_blit_thumb_2x(rgba_out, 412, 60, cur->rgb565);
+        lines[0] = cur->meta.quality_grade == Z8_FGRADE_EXCELLENT ? "样本质量优" :
+                   cur->meta.quality_grade == Z8_FGRADE_GOOD ? "样本质量良" : "样本偏弱";
+        if (sel_sample != 0u && !(cur->meta.source == Z8_FSRC_FRONT && cur->meta.anchor_sim_q15 >= 32000)) {
             int32_t pct = ((int32_t)cur->meta.anchor_sim_q15 * 100 + 16384) / 32768;
-            if (pct < 0) pct = 0;
-            if (pct > 100) pct = 100;
-            int ok = (pct >= ok_pct) ? 1 : 0;
-            istr_cat(&l5, "同人匹配 ");
-            istr_u32(&l5, (uint32_t)pct);
-            istr_cat(&l5, ok ? "% · 有效" : "% · 偏低");
-            insp_draw_text(rgba_out, 368, 286, 588, l5.buf, 0,
-                           ok ? 224 : 251, ok ? 224 : 214, ok ? 224 : 36);
-        }
-    } else if (cur_is_legacy) {
-        insp_draw_text(rgba_out, 450, 146, 586, "旧模板", 0, 255,255,255);
-        insp_draw_text(rgba_out, 431, 178, 586, "无样本照片", 0, 204,204,204);
+            istr_cat(&match, "同人匹配 ");
+            istr_u32(&match, (uint32_t)(pct < 0 ? 0 : pct > 100 ? 100 : pct));
+            istr_cat(&match, "%");
+            lines[1] = match.buf;
+        } else lines[1] = "正面基准";
+        if (!(cur->meta.focus_flags & (Z8_FSF_HAS_FACENP | Z8_FSF_HAS_A1A))) lines[2] = "建议重拍";
+        else if (cur->meta.quality_grade != Z8_FGRADE_EXCELLENT && cur->meta.quality_grade != Z8_FGRADE_GOOD)
+            lines[2] = "建议重拍";
     } else {
-        const char *caption = (sel_sample >= 1u && sel_sample < 4u) ?
-                              "补充角度" : insp_slot_label(sel_sample, 0, 0u);
-        int32_t x = 478 - (int32_t)z8_font20_measure_utf8(caption,0)/2;
-        insp_draw_text(rgba_out,x,146,588,caption,0,255,255,255);
-        insp_draw_text(rgba_out,431,178,588,"无样本照片",0,204,204,204);
+        insp_fill_rect(rgba_out, 412, 60, 128, 128, 34, 34, 34, 255);
+        lines[0] = "无样本照片";
+        if (sel_sample >= Z8_FACE_VAULT_CORE_SLOTS) lines[1] = "待自动学习";
+        else if (cur_is_legacy) lines[1] = "旧模板";
     }
-    const char *note;
-    if (del_err) note = "仅剩1张样本";
-    else if (!cur_has_photo && sel_sample>=4) note = "待自动学习";
-    else if (!cur_has_photo) note = cur_is_legacy ? "按 OK 重录" : "按 OK 补拍";
-    else if (cur->meta.quality_grade == Z8_FGRADE_EXCELLENT) note = "样本质量   优";
-    else if (cur->meta.quality_grade == Z8_FGRADE_GOOD) note = "样本质量   良";
-    else note = "样本偏弱  建议重拍";
-    insp_draw_text(rgba_out,368,315,590,note,0,251,214,36);
-    const char *keys =
-        del_err ? "方向键选图    OK 补拍    MENU 关闭" :
-        cur_has_photo ? "方向键选图    OK 重拍    DEL 删除    MENU 关闭" :
-        cur_is_legacy ? "方向键选图    OK 重录    DEL 删除    MENU 关闭" :
-                        "方向键选图    OK 补拍    MENU 关闭";
-    if (sel_sample>=Z8_FACE_VAULT_CORE_SLOTS)
-        keys=cur_has_photo ? "方向键选图    DEL 删除    MENU 关闭" : "方向键选图    MENU 关闭";
-    p0_key_strip(rgba_out,600,380,353,keys);
+    if (del_err) { lines[1] = "仅剩1张样本"; lines[2] = "不可删除"; }
+    for (unsigned i = 0u; i < 3u; ++i)
+        z8_face_line(rgba_out,W,H,372,588,212+(int)i*38,lines[i],30,i ? 0xbfbfbf : 0xffffff);
+
+    int right = 588;
+    if (sel_sample < Z8_FACE_VAULT_CORE_SLOTS)
+        right = z8_face_hint(rgba_out,W,H,right,348,Z8_FACE_ICON_OK,cur_has_photo ? P0_F20_DIR_BTN_RESHOOT : "补拍");
+    if (!del_err && (cur_has_photo || cur_is_legacy))
+        right = z8_face_hint(rgba_out,W,H,right,348,Z8_FACE_ICON_TRASH,P0_F20_KEY_DELETE);
+    z8_face_hint(rgba_out,W,H,right,348,Z8_FACE_ICON_MENU,P0_F20_DIR_BTN_CLOSE);
     if (del_armed) {
-        p0_draw_delete_confirm_overlay(rgba_out, Z8_FACE_INSP_W, Z8_FACE_INSP_H);
+        p0_draw_delete_confirm_overlay(rgba_out, Z8_FACE_INSP_W, Z8_FACE_INSP_H, P0_F20_DEL_CONFIRM_Q);
     }
 }
-
-#endif /* !Z8_UI_LVGL */
 
 /* Playback only. Caller pins an upright NV12 snapshot for this call.
  * No storage, task scheduling, keys or retained frame pointers here. */
@@ -454,18 +319,23 @@ static void pb_blit_rgb565(uint8_t *rgba,const uint16_t *src,uint32_t sw,uint32_
         }
     }
 }
-static void pb_text(uint8_t *r,int x,int y,const char *s) {
-    if(x<0)x=(600-(int)z8_font20_measure_utf8(s,0))/2;
-    insp_draw_text(r,x,y,590,s,0,255,255,255);
+/* Photo pages keep the picture between two plain bars. */
+static void pb_bars(uint8_t *r,const char *title,const char *right,const char *help,const char *ok) {
+    int edge=584;
+    if(right[0]) {
+        edge-=z8_face_width(right,34);
+        z8_face_line(r,600,380,edge,590,22,right,34,0xbfbfbf);
+    }
+    z8_face_line(r,600,380,14,edge-10,22,title,34,0xffffff);
+    int x=z8_face_hint(r,600,380,588,362,Z8_FACE_ICON_OK,ok);
+    x=z8_face_hint(r,600,380,x,362,Z8_FACE_ICON_MENU,P0_F20_DIR_BTN_CANCEL);
+    z8_face_line(r,600,380,14,x,362,help,26,0xbfbfbf);
 }
 PBF_462 void z8_pbface_draw(uint8_t *r,const Z8PbfView *v) {
     if(!r)return;
     insp_fill_rect(r,0,0,600,380,0,0,0,255);
-    insp_fill_rect(r,0,0,600,43,43,43,43,255);
     unsigned phase=v?v->phase:PBF_ERROR;
     unsigned err=v?v->error:PBF_SOURCE;
-    const char *title="照片    人脸";
-    const char *foot="MENU  关闭";
     const char *status=0;
     int move=phase==PBF_MOVE;
     int has_preview=(phase==PBF_CONFIRM && v && v->preview &&
@@ -477,8 +347,8 @@ PBF_462 void z8_pbface_draw(uint8_t *r,const Z8PbfView *v) {
             return;
         }
         if (v->fixed && phase == PBF_SAVING) {
-            insp_fill_rect(r, 0, 0, 600, 380, 12, 12, 12, 255);
-            pb_text(r, -1, 180, "正在保存");
+            memset(r, 0, 600u * 380u * 4u);
+            z8_face_dialog(r, 600, 380, Z8_FACE_DLG_FACE, P0_F20_DIR_SAVING, "", 0, "", 0, "");
             return;
         }
         const Z8FaceVault *vault = (const Z8FaceVault *)(uintptr_t)
@@ -509,19 +379,12 @@ PBF_462 void z8_pbface_draw(uint8_t *r,const Z8PbfView *v) {
             }
         }
         if(phase!=PBF_CONFIRM){
-            if(move){
-                title=v->error==PBF_SOURCE?"照片    此区域不可放大":"照片    移动选框";
-                foot="方向  移动    拨盘  大小    OK  检测    MENU  取消";
-            } else if(v->detail==2u){
-                title="照片    未检测到人脸    请确认选框";
-                foot="拨盘  选区    OK  确认    MENU  取消";
-            } else {
-                title=v->detail?"照片    放大    选择人脸":"照片    选择人脸";
-                foot=v->detail?"◀▶  选择    拨盘  选区    OK  确认    MENU  取消":
-                      "◀▶  选择    拨盘  选区    OK  确认    MENU  关闭";
-                char number[]="1/1";number[0]+=(char)selected;number[2]+=(char)(count-1u);
-                pb_text(r,553,12,number);
-            }
+            char number[]="1/1";
+            number[0]+=(char)selected;
+            number[2]+=(char)(count-1u);
+            if(move) pb_bars(r,v->error==PBF_SOURCE?"此区域不可放大":"移动选框","","方向 移动  拨盘 大小","检测");
+            else if(v->detail==2u) pb_bars(r,"未检测到人脸 · 请确认选框","","拨盘 选区",P0_F20_DIR_BTN_CONFIRM);
+            else pb_bars(r,"选择人脸",number,"◀▶ 选择  拨盘 选区",P0_F20_DIR_BTN_CONFIRM);
             Z8PbfBox b=boxes[selected];
             if(!move && v->detail!=2u){
                 /* Four face widths by two face heights at a uniform scale.
@@ -542,49 +405,51 @@ PBF_462 void z8_pbface_draw(uint8_t *r,const Z8PbfView *v) {
                 insp_stroke_rect(r,d.x+x,d.y+y,fw,fh,fw>=6 && fh>=6?3:1,251,214,36,255);
             }
         }else{
-            title=v->hi_res?"照片    高清确认":"照片    确认人脸";
-            foot="OK 保存   MENU 取消";
-            insp_fill_rect(r,0,45,600,300,34,34,34,255);
-            if(has_preview){
-                pb_blit_rgb565(r,v->preview,v->preview_w,v->preview_h,(Z8PbfBox){22,67,256,256});
-            }else{
-                Z8PbfBox b=v->boxes[v->sel];
-                /* Mirror the registration tile extent, center and border replication. */
-                int side=(b.w>b.h?b.w:b.h)*4/3;
-                int x=b.x+(b.w-side)/2,y=b.y+(b.h-side)/2;
-                pb_photo(r,im,(Z8PbfBox){x,y,side,side},(Z8PbfBox){22,67,256,256},0);
-            }
-            char target[]="VIP 1";
-            if(v->target && v->target<=8u) {
-                target[4]+=(char)(v->target-1u);
-                pb_text(r,312,68,target);
-            }
-            pb_text(r,312,108,v->target?"补充此人脸样本":"保存此人脸");
-            insp_fill_rect(r,300,160,288,42,251,214,36,255);
-            insp_draw_text(r,312,171,586,"保存",0,0,0,0);
-            pb_text(r,312,221,"请确认人脸清晰");
+            const char *who="";
+            char name[24];
+            if(v->target && v->target<=8u) who=z8_face_person(name,v->target,0);
+            pb_bars(r,v->target?P0_F20_ACT_ADD_SAMPLE:P0_F20_DIR_ASK_NEW,who,"",
+                    v->target?P0_F20_DIR_BTN_ADD:P0_F20_DIR_TITLE_NEW);
+            Z8PbfBox b=v->boxes[v->sel];
+            /* Mirror the registration tile extent, center and border replication. */
+            int side=(b.w>b.h?b.w:b.h)*4/3;
+            int x=b.x+(b.w-side)/2,y=b.y+(b.h-side)/2;
+            if(has_preview) pb_blit_rgb565(r,v->preview,v->preview_w,v->preview_h,(Z8PbfBox){172,67,256,256});
+            else pb_photo(r,im,(Z8PbfBox){x,y,side,side},(Z8PbfBox){172,67,256,256},0);
         }
     } else {
+        char name[24];
+        const char *who=v && v->person>0 && v->person<=8u ? z8_face_person(name,(unsigned)v->person,0) : "";
+        const char *ok="";
+        int icon=Z8_FACE_DLG_FACE;
+        const char *menu=P0_F20_DIR_BTN_CANCEL;
         if(phase==PBF_LOADING || phase==PBF_READING || phase==PBF_ANALYZE) {
             status=phase==PBF_READING?"正在放大检测":phase==PBF_ANALYZE?"正在核对人脸":"正在检测人脸";
-            foot="MENU  取消";
+            who="";
         } else if(phase==PBF_SAVING) {
-            status="正在保存";foot="请勿关机";
+            status="正在保存 · 请勿关机";
+            menu=who="";
         } else if(phase==PBF_DONE) {
+            icon=Z8_FACE_DLG_DONE;
             status="人脸已保存";
+            menu=P0_F20_DIR_BTN_CLOSE;
         } else {
 bad:
+            icon=Z8_FACE_DLG_ERROR;
+            ok="";
+            menu=P0_F20_DIR_BTN_CLOSE;
+            who=err==PBF_DUP && v && v->person>0 && v->person<=8u ? z8_face_person(name,(unsigned)v->person,0) : "";
             switch(err){
                 case PBF_SOURCE: status="高清照片不可用";break;
                 case PBF_NOFACE: status="未检测到人脸";break;
                 case PBF_MULTI_FACE: status="检测到多人 · 请单人重拍";break;
-                case PBF_Q_BLUR: status="画面偏模糊    请选清晰照片";break;
-                case PBF_Q_POSE: status="角度偏大    请换照片";break;
-                case PBF_Q_EYE: status="未看清眼睛    请换清晰照片";break;
-                case PBF_Q_LM: status="人脸特征定位失败    请重选";break;
-                case PBF_Q_VERIFY: status="未确认有效人脸    请重选";break;
-                case PBF_Q_SMALL: status="人脸偏小    请放大选区";break;
-                case PBF_Q_CROP: status="选框偏离人脸    请重选";break;
+                case PBF_Q_BLUR: status="画面偏模糊 · 请选清晰照片";break;
+                case PBF_Q_POSE: status="角度偏大 · 请换照片";break;
+                case PBF_Q_EYE: status="未看清眼睛 · 请换清晰照片";break;
+                case PBF_Q_LM: status="人脸特征定位失败 · 请重选";break;
+                case PBF_Q_VERIFY: status="未确认有效人脸 · 请重选";break;
+                case PBF_Q_SMALL: status="人脸偏小 · 请放大选区";break;
+                case PBF_Q_CROP: status="选框偏离人脸 · 请重选";break;
                 case PBF_QUALITY: status="请选择清晰照片";break;
                 case PBF_DUP:status="检测到重复人脸";break;
                 case PBF_DUP_CONFLICT:status="双模型不匹配 · 请重拍";break;
@@ -593,25 +458,17 @@ bad:
                 case PBF_UNTRUSTED:status="请重新注册人脸";break;
                 case PBF_FULL:status="人物已满";break;
                 case PBF_MODEL:status="模型未加载";break;
-                case PBF_SAVE:status="保存失败    请检查存储卡";break;
+                case PBF_SAVE:status="保存失败 · 请检查存储卡";break;
                 case PBF_CHANGED:status="照片已切换";break;
                 case PBF_BUSY:status="请重试";break;
                 default:status="此照片不可用";break;
             }
-            if(PBF_IS_QUALITY_ERR(err)) foot="OK/拨盘  选区    MENU  关闭";
+            if(PBF_IS_QUALITY_ERR(err)) ok="选区";
         }
-        insp_fill_rect(r,0,45,600,300,34,34,34,255);
-        int numbered=v && (phase==PBF_DONE || (phase==PBF_ERROR && err==PBF_DUP))
-                     && v->person>0 && v->person<=8u;
-        pb_text(r,-1,numbered?159:185,status);
-        if(numbered) {
-            char label[]="人物 #0";
-            label[sizeof(label)-2]+=(char)v->person;
-            pb_text(r,-1,207,label);
-        }
+        memset(r,0,600u*380u*4u);
+        if(ok[0]) z8_face_dialog(r,600,380,icon,status,who,Z8_FACE_ICON_OK,ok,Z8_FACE_ICON_MENU,menu);
+        else z8_face_dialog(r,600,380,icon,status,who,Z8_FACE_ICON_MENU,menu,0,"");
     }
-    z8_face_text(r,600,380,16,8,544,title,28,255);
-    p0_key_strip(r,600,380,353,foot);
 }
 
 /* ============================================================================
@@ -749,13 +606,13 @@ int z8_face_insp_handle_keys(
  * 4. Bare-Metal live_ui.c 600x380 Scene Image Bridge (0 Heap When Closed!)
  * ============================================================================ */
 
-#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 #if defined(__aarch64__) && !defined(V71R7_HOST_TEST) && !defined(Z8_FACEPRIO_HOST_TEST) && !defined(Z8_ENROLL_HOST_TEST)
 typedef struct {
     uint32_t width, height, stride, format, pixels, reserved;
 } Z8InspSceneImage;
 
 _Static_assert(sizeof(Z8InspSceneImage) == 24u, "FxSceneImage header must be 24 B");
+
 /* The grid and guide may alternate without releasing the shared allocation. */
 #define P0_CANVAS_BYTES (720u * 480u * 4u)
 _Static_assert(P0_CANVAS_BYTES >= Z8_FACE_INSP_BYTES, "inspector backing");
@@ -850,10 +707,9 @@ int z8_face_insp_compose_scene_img(uint32_t status, uint8_t **d, uint32_t *c, ui
 }
 void z8_face_insp_release_heap_buf(void) {}
 #endif
-#endif /* !Z8_UI_LVGL */
 
 /* ============================================================================
- * 5. r5 Canon-Style Dimmed Outer Scrim Guide & Full-Screen Dark Confirm Dialog
+ * 5. Shooting guide and the pages after the shot
  *    STRICTLY placed in .face_ux.text.p0dir / .face_ux.rodata.p0dir (5,056 B free!)
  *    -> 0 B added to tight .face_ux_grid (664 B free)!
  * ============================================================================ */
@@ -888,30 +744,6 @@ static void p0_cfill(uint8_t *rgba, uint32_t cw, uint32_t ch,
             p += 4u;
         }
     }
-}
-
-static void p0_cstroke(uint8_t *rgba, uint32_t cw, uint32_t ch,
-                       int32_t x0, int32_t y0, int32_t w, int32_t h, int32_t thick,
-                       uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
-    if (w <= 0 || h <= 0 || thick <= 0) return;
-    if (thick * 2 > w) thick = w / 2;
-    if (thick * 2 > h) thick = h / 2;
-    if (thick <= 0) thick = 1;
-    p0_cfill(rgba, cw, ch, x0, y0, w, thick, r, g, b, a);
-    p0_cfill(rgba, cw, ch, x0, y0 + h - thick, w, thick, r, g, b, a);
-    p0_cfill(rgba, cw, ch, x0, y0 + thick, thick, h - thick * 2, r, g, b, a);
-    p0_cfill(rgba, cw, ch, x0 + w - thick, y0 + thick, thick, h - thick * 2, r, g, b, a);
-}
-
-static void p0_ctext_center(uint8_t *rgba, uint32_t cw, uint32_t ch,
-                            int32_t cx, int32_t y, int32_t max_w,
-                            const char *s, uint8_t r, uint8_t g, uint8_t b) {
-    if (!s || !*s) return;
-    int size=26;
-    while(size>18 && z8_face_width(s,size)>max_w) size-=2;
-    int x=cx-z8_face_width(s,size)/2;
-    /* Keep the center on the original 20 px baseline grid. */
-    z8_face_text_rgb(rgba,cw,ch,x,y+(20-size)/2,cw-4,s,size,r,g,b);
 }
 
 static P0_UX_AIEXT_SEC void p0_cblit_rgb565(uint8_t *rgba, uint32_t cw, uint32_t ch,
@@ -964,12 +796,6 @@ static P0_UX_AIEXT_SEC void p0_cblit_rgb565(uint8_t *rgba, uint32_t cw, uint32_t
     }
 }
 
-static void p0_dir_str_cat(char *dst, uint32_t cap, uint32_t *len, const char *src) {
-    if (!dst || !len || !src) return;
-    while (*src && *len + 1u < cap) dst[(*len)++] = *src++;
-    dst[*len] = '\0';
-}
-
 static P0_UX_AIEXT_SEC const char *p0_dir_err_text(uint32_t err) {
     switch (err) {
         case PBF_NOFACE:       return P0_F20_ERR_NOFACE;
@@ -992,16 +818,6 @@ static P0_UX_AIEXT_SEC const char *p0_dir_err_text(uint32_t err) {
     }
 }
 
-static P0_UX_AIEXT_SEC void p0_dir_draw_btn(uint8_t *rgba, uint32_t cw, uint32_t ch,
-                            int32_t x, int32_t y, int32_t bw, int32_t bh,
-                            const char *label, int focused) {
-    uint8_t ink = focused ? 0 : 236;
-    p0_cfill(rgba,cw,ch,x,y,bw,bh,focused?251:38,focused?214:38,focused?36:38,255);
-    z8_face_corners(rgba,cw,ch,x,y,bw,bh,8,0,255);
-    z8_face_text(rgba,cw,ch,x+(bw-z8_face_width(label,28))/2,y+(bh-28)/2,x+bw,label,28,ink);
-}
-
-#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 /* Photo registration guide */
 P0_UX_P0_SEC void z8_p0_guide_render_rgba(uint8_t *rgba, uint32_t cw, uint32_t ch,
                                            uint32_t cue, uint32_t target_1based) {
@@ -1021,35 +837,39 @@ P0_UX_P0_SEC void z8_p0_guide_render_rgba(uint8_t *rgba, uint32_t cw, uint32_t c
         p0_cfill(rgba,cw,ch,i&1?bx+side-4:bx,y,4,arm,fr,fg,fb,255);
     }
     z8_face_corners(rgba,cw,ch,bx,by,side,side,radius,4,ready?0x28ec7060u:0xffffff60u);
-    char hdr[48];
-    uint32_t hlen = 0u;
-    hdr[0] = '\0';
-    if (target_1based >= 1u && target_1based <= 8u) {
-        char dig[4] = { ' ', 'P', (char)('0' + target_1based), '\0' };
-        p0_dir_str_cat(hdr, sizeof(hdr), &hlen, P0_F20_ACT_ADD_SAMPLE);
-        p0_dir_str_cat(hdr, sizeof(hdr), &hlen, dig);
-    } else {
-        p0_dir_str_cat(hdr, sizeof(hdr), &hlen, P0_F20_AIM_TITLE);
-    }
-    int32_t cx = (int32_t)(cw / 2u);
-    p0_cfill(rgba,cw,ch,0,0,cw,54,43,43,43,255);
-    z8_face_text(rgba,cw,ch,18,11,cw-12,hdr,32,255);
     const char *hint = ready ? P0_F20_GUIDE_HINT_READY :
         cue==P0_MULTI ? P0_F20_AIM_MULTI : cue==P0_SMALL ? P0_F20_AIM_SMALL :
         cue==P0_LARGE ? P0_F20_AIM_LARGE : cue==P0_STEADY ? P0_F20_AIM_HOLD : P0_F20_GUIDE_HINT_AIM;
-    int size=z8_face_width(hint,28)+32>(int)cw?22:28;
-    int hw=z8_face_width(hint,size);
-    int hint_y=(by+side+(int)ch-48-size)/2;
-    p0_cfill(rgba,cw,ch,cx-hw/2-14,hint_y-7,hw+28,size+14,0,0,0,218);
-    z8_face_corners(rgba,cw,ch,cx-hw/2-14,hint_y-7,hw+28,size+14,10,0,96);
-    z8_face_text(rgba,cw,ch,cx-hw/2,hint_y,cw-4,hint,size,255);
-    p0_cfill(rgba,cw,ch,0,ch-46,cw,46,43,43,43,255);
-    p0_key_strip(rgba,cw,ch,(int)ch-33,P0_F20_GUIDE_FOOTER);
+    /* What is being registered, the next step and the way out in one stock box
+     * below the frame. The key guide needs its own line on a narrow canvas. */
+    int bw=(int)cw-24<648 ? (int)cw-24 : 648, l=((int)cw-bw)/2, r=l+bw;
+    int titled=ch>=440, narrow=cw<ch, bh=56+48*(titled+narrow), t=(int)ch-8-bh, y=t+28;
+    z8_face_box(rgba,cw,ch,l,t,r,t+bh,204);
+    if(titled) {
+        if(target_1based>=1u && target_1based<=8u) {
+            char name[24];
+            z8_face_person(name,target_1based,0);
+            z8_face_line(rgba,cw,ch,r-22-z8_face_width(name,Z8_FACE_EM),r,y,name,Z8_FACE_EM,0xbfbfbf);
+            z8_face_line(rgba,cw,ch,l+22,r-22,y,P0_F20_ACT_ADD_SAMPLE,Z8_FACE_EM,0xbfbfbf);
+        } else z8_face_line(rgba,cw,ch,l+22,r-22,y,P0_F20_AIM_TITLE,Z8_FACE_EM,0xbfbfbf);
+        y+=48;
+    }
+    int right=z8_face_hint(rgba,cw,ch,r-12,t+bh-28,Z8_FACE_ICON_MENU,P0_F20_DIR_BTN_CANCEL);
+    z8_face_line(rgba,cw,ch,l+22,narrow ? r-22 : right,y,hint,Z8_FACE_EM,0xffffff);
 }
 
-#endif /* !Z8_UI_LVGL */
+/* Square photo with an optional caption below. */
+static P0_UX_AIEXT_SEC void p0_dir_photo(uint8_t *rgba,uint32_t cw,uint32_t ch,int x,int y,int side,
+                                         const uint16_t *photo,uint32_t pw,uint32_t ph,const char *caption) {
+    z8_face_fill(rgba,cw,ch,x,y,side,side,0x222222);
+    if(photo) p0_cblit_rgb565(rgba,cw,ch,photo,pw,ph,x,y,side,side);
+    else z8_face_line(rgba,cw,ch,x+(side-z8_face_width(P0_F20_NO_PHOTO,30))/2,x+side,y+side/2,P0_F20_NO_PHOTO,30,0x888888);
+    z8_face_line(rgba,cw,ch,x+(side-z8_face_width(caption,30))/2,x+side,y+side+22,caption,30,0xbfbfbf);
+}
 
-/* R6 full-screen confirmation (all 5 phases + From-Album unified) */
+/* Every step after the shot, for the camera and the album. The question with the
+ * photos is the stock list popup. The other steps are the stock message box.
+ * OK takes the action on the right, MENU leaves. Nothing outside is painted. */
 P0_UX_AIEXT_SEC void z8_p0_direct_confirm_render_rgba(uint8_t           *rgba,
                                                     uint32_t           cw,
                                                     uint32_t           ch,
@@ -1057,208 +877,86 @@ P0_UX_AIEXT_SEC void z8_p0_direct_confirm_render_rgba(uint8_t           *rgba,
                                                     uint32_t           err,
                                                     uint32_t           person_1based,
                                                     uint32_t           flags,
-                                                    uint32_t           focus_btn,
                                                     const uint16_t    *portrait,
                                                     uint16_t           pw,
                                                     uint16_t           ph,
                                                     const Z8FaceVault *vault) {
-    if (!rgba || cw < 128u || ch < 128u) return;
+    if (!rgba || cw < 240u || ch < 240u) return;
+    memset(rgba, 0, cw * ch * 4u);
 
-    p0_cfill(rgba,cw,ch,0,0,cw,ch,0,0,0,255);
-    p0_cfill(rgba,cw,ch,0,ch-46,cw,46,43,43,43,255);
     uint32_t target=(flags>>4u)&15u;
     uint32_t pnum=(target>=1 && target<=8) ? target : person_1based;
-    int supplement=(flags & Z8_P0_DIR_FLAG_AUTO_SUPP) || (target>=1 && target<=8);
-    if (phase==Z8_P0_DIR_CONFIRM || phase==Z8_P0_DIR_ERROR) {
-        p0_cfill(rgba,cw,ch,0,0,cw,54,43,43,43,255);
-        z8_face_text(rgba,cw,ch,18,11,cw-8,
-            (flags & Z8_P0_DIR_FLAG_AUTO_SUPP) && cw>=440 ? P0_F20_CFM_AUTO_TITLE :
-            supplement ? P0_F20_ACT_ADD_SAMPLE : P0_F20_AIM_TITLE,32,255);
-        if(supplement && pnum>=1 && pnum<=8 && cw>=240) {
-            char id[]="#0";
-            id[1]+=(char)pnum;
-            z8_face_text(rgba,cw,ch,cw-64,11,cw-4,id,32,255);
-        }
+    int from_album=(flags & Z8_P0_DIR_FLAG_FROM_ALBUM)!=0u;
+    char name[24]="";
+    if(pnum>=1u && pnum<=8u) z8_face_person(name,pnum,0);
+
+    if (phase==Z8_P0_DIR_EXTRACTING) {
+        z8_face_dialog(rgba,cw,ch,Z8_FACE_DLG_FACE,P0_F20_DIR_EXTRACTING,"",
+                       Z8_FACE_ICON_MENU,P0_F20_DIR_BTN_CANCEL,0,"");
+        return;
     }
-    int32_t cx = (int32_t)(cw / 2u);
-    int32_t top_pad = (ch > 420u) ? ((int32_t)(ch - 384u) / 2) : 0;
-    int32_t foot_y = (int32_t)ch - 34;
-    int32_t btn_y = (int32_t)ch-120;
-    if (btn_y + 52 > foot_y) btn_y = foot_y - 54;
-    const int32_t bw = cw>=410 ? 188 : 164, bh = 52, gap = 10;
-    int32_t lbx = cx - (gap / 2) - bw;
-    int32_t rbx = cx + (gap / 2);
-
-    int has_port = (portrait && pw >= 16u && pw <= 160u && ph >= 16u && ph <= 160u) ? 1 : 0;
-    int from_album = ((flags & Z8_P0_DIR_FLAG_FROM_ALBUM) != 0u) ? 1 : 0;
-
-
-    if (phase == (uint32_t)Z8_P0_DIR_EXTRACTING) {
-        int32_t card_w = ((int32_t)cw >= 360) ? 312 : ((int32_t)cw - 32);
-        int32_t card_y = top_pad + 114;
-        p0_cfill(rgba, cw, ch, cx - card_w / 2, card_y, card_w, 132, 34, 34, 34, 255);
-        z8_face_corners(rgba,cw,ch,cx-card_w/2,card_y,card_w,132,12,0,255);
-        p0_ctext_center(rgba, cw, ch, cx, card_y + 42, card_w - 20,
-                        P0_F20_DIR_EXTRACTING, 255u, 255u, 255u);
-        /* 3 subtle Nikon amber progress pips */
-        p0_cfill(rgba, cw, ch, cx - 22, card_y + 84, 8, 8, 247u, 215u, 35u, 255u);
-        p0_cfill(rgba, cw, ch, cx - 4,  card_y + 84, 8, 8, 168u, 150u, 52u, 255u);
-        p0_cfill(rgba, cw, ch, cx + 14, card_y + 84, 8, 8, 88u,  93u,  104u, 255u);
-        p0_key_strip(rgba,cw,ch,foot_y,P0_F20_GUIDE_FOOTER);
+    if (phase==Z8_P0_DIR_SAVING) {
+        z8_face_dialog(rgba,cw,ch,Z8_FACE_DLG_FACE,P0_F20_DIR_SAVING,"",0,"",0,"");
+        return;
+    }
+    if (phase==Z8_P0_DIR_DONE) {
+        int more=(flags & Z8_P0_DIR_FLAG_BATCH_CONT)!=0u;
+        uint32_t count=(flags>>1u)&7u;
+        InspStr saved;
+        istr_init(&saved);
+        istr_cat(&saved,P0_F20_DIR_SAVED_TO);
+        istr_cat(&saved,name);
+        char samples[]=P0_F20_SAMPLES " 0/4";
+        samples[sizeof(samples)-4]+=(char)(count>4u?4u:count);
+        z8_face_dialog(rgba,cw,ch,Z8_FACE_DLG_DONE,saved.buf,count ? samples : "",Z8_FACE_ICON_OK,
+                       !more ? P0_F20_DIR_BTN_CLOSE : from_album ? P0_F20_DIR_BTN_NEXT_ALBUM : P0_F20_DIR_BTN_NEXT_SHOT,
+                       Z8_FACE_ICON_MENU,more ? P0_F20_DIR_BTN_FINISH : "");
+        return;
+    }
+    if (phase!=Z8_P0_DIR_CONFIRM) {
+        /* The album has no retake action. */
+        z8_face_dialog(rgba,cw,ch,Z8_FACE_DLG_ERROR,p0_dir_err_text(err),
+                       err==PBF_DUP ? name : !from_album && err==PBF_NOFACE ? P0_F20_RETRY : "",Z8_FACE_ICON_OK,
+                       from_album ? P0_F20_DIR_BTN_CLOSE : P0_F20_DIR_BTN_RESHOOT,
+                       Z8_FACE_ICON_MENU,from_album ? "" : P0_F20_DIR_BTN_CLOSE);
         return;
     }
 
-    if (phase == (uint32_t)Z8_P0_DIR_CONFIRM) {
-        int is_supp = supplement;
-
-        if (!is_supp) {
-            /* New person registration confirm: clean centered 160x160 portrait */
-            p0_ctext_center(rgba,cw,ch,cx,btn_y-42,cw-24,P0_F20_CFM_NEW_SUB,255,255,255);
-            const int32_t ps = ch>=460 ? 180 : 136;
-            int32_t px = cx - ps / 2, py = (btn_y-42+54-ps)/2;
-            p0_cfill(rgba, cw, ch, px, py, ps, ps, 24u, 25u, 30u, 255u);
-            if (has_port) {
-                p0_cblit_rgb565(rgba, cw, ch, portrait, pw, ph, px, py, ps, ps);
-            }
-            z8_face_corners(rgba,cw,ch,px,py,ps,ps,16,0,255);
-        } else {
-            /* One comparison layout for manual additions and auto matches. */
-            int p2=ch>=460 ? 158 : 122;
-            if (p2>(int)cw/2-36) p2=(int)cw/2-36;
-            int lx=cx-30-p2, rx=cx+30;
-            int py=(54+btn_y-p2-40)/2;
-            const uint16_t *base_px = (const uint16_t *)0;
-            uint32_t pose_idx = (flags >> 8u) & 3u;
-            if (vault && vault->hdr.magic == Z8_FACE_VAULT_MAGIC &&
-                pnum >= 1u && pnum <= 8u && vault->entries[pnum - 1u][pose_idx].meta.valid) {
-                base_px = vault->entries[pnum - 1u][pose_idx].rgb565;
-            }
-            if (!base_px) base_px = p0_core_thumb(vault, pnum - 1u);
-            p0_cfill(rgba,cw,ch,lx,py,p2,p2,34,34,34,255);
-            if(base_px)
-                p0_cblit_rgb565(rgba,cw,ch,base_px,Z8_FACE_THUMB_W,Z8_FACE_THUMB_H,lx,py,p2,p2);
-            else
-                p0_ctext_center(rgba,cw,ch,lx+p2/2,py+p2/2-10,p2-8,P0_F20_NO_PHOTO,180,180,180);
-            z8_face_corners(rgba,cw,ch,lx,py,p2,p2,14,0,255);
-            p0_ctext_center(rgba,cw,ch,lx+p2/2,py+p2+12,p2+16,P0_F20_DIR_CAP_BASE,230,230,230);
-            p0_ctext_center(rgba,cw,ch,cx,py+p2/2-10,40,"▶",215,215,215);
-
-            /* Right: new captured portrait */
-            p0_cfill(rgba, cw, ch, rx, py, p2, p2, 24u, 25u, 30u, 255u);
-            if (has_port) {
-                p0_cblit_rgb565(rgba, cw, ch, portrait, pw, ph, rx, py, p2, p2);
-            }
-            p0_cstroke(rgba,cw,ch,rx-2,py-2,p2+4,p2+4,2,251,214,36,255);
-            z8_face_corners(rgba,cw,ch,rx-2,py-2,p2+4,p2+4,14,2,0xfbd624ffu);
-            p0_ctext_center(rgba, cw, ch, rx + p2 / 2, py + p2 + 12, p2 + 24,
-                            P0_F20_DIR_CAP_NEW, 247u, 215u, 35u);
-        }
-
-        int foc_r = (focus_btn != 0u) ? 1 : 0;
-        /* Album confirmation handles only OK and MENU, no focus selection. */
-        if (!from_album)
-            p0_dir_draw_btn(rgba, cw, ch, lbx, btn_y, bw, bh, P0_F20_DIR_BTN_CANCEL, !foc_r);
-        p0_dir_draw_btn(rgba, cw, ch, from_album ? cx - bw / 2 : rbx, btn_y, bw, bh,
-                        is_supp ? P0_F20_ACT_ADD_SAMPLE : P0_F20_DIR_TITLE_NEW,
-                        from_album ? 1 : foc_r);
-        p0_key_strip(rgba,cw,ch,foot_y,from_album ? P0_F20_DIR_FOOTER_ALBUM : P0_F20_DIR_FOOTER_CFM);
-        return;
+    int known=(flags & Z8_P0_DIR_FLAG_AUTO_SUPP)!=0u, adding=known || (target>=1u && target<=8u);
+    int bw=cw>=608u ? (cw>=648u ? 648 : (int)cw) : (int)cw-8, bh=cw<ch ? 472 : ch>=472u ? 472 : (int)ch;
+    int l=((int)cw-bw)/2, t=((int)ch-bh)/2, r=l+bw, foot=t+bh-32;
+    z8_face_box(rgba,cw,ch,l,t,r,t+bh,255);
+    int edge=r-16;
+    if(adding) {
+        edge-=z8_face_width(name,Z8_FACE_EM);
+        z8_face_line(rgba,cw,ch,edge,r,t+28,name,Z8_FACE_EM,0xbfbfbf);
     }
-
-    if (phase == (uint32_t)Z8_P0_DIR_SAVING) {
-        if (has_port) {
-            const int32_t ps = 128;
-            int32_t px = cx - ps / 2, py = top_pad + 76;
-            p0_cblit_rgb565(rgba, cw, ch, portrait, pw, ph, px, py, ps, ps);
-            z8_face_corners(rgba,cw,ch,px,py,ps,ps,16,0,255);
-            p0_ctext_center(rgba, cw, ch, cx, py + ps + 28, (int32_t)cw - 24,
-                            P0_F20_DIR_SAVING, 255u, 255u, 255u);
-        } else {
-            p0_ctext_center(rgba, cw, ch, cx, top_pad + 172, (int32_t)cw - 24,
-                            P0_F20_DIR_SAVING, 255u, 255u, 255u);
-        }
-        return;
-    }
-
-    if (phase == (uint32_t)Z8_P0_DIR_DONE) {
-        int batch_cont = ((flags & Z8_P0_DIR_FLAG_BATCH_CONT) != 0u) ? 1 : 0;
-        uint32_t core_cnt = (flags >> 1u) & 7u;
-        uint32_t pose_idx = (flags >> 8u) & 3u;
-        const uint16_t *show_port = has_port ? portrait : (const uint16_t *)0;
-        uint16_t spw = has_port ? pw : 0u, sph = has_port ? ph : 0u;
-        if (!show_port && vault && vault->hdr.magic == Z8_FACE_VAULT_MAGIC &&
-            pnum >= 1u && pnum <= 8u) {
-            if (vault->entries[pnum - 1u][pose_idx].meta.valid) {
-                show_port = vault->entries[pnum - 1u][pose_idx].rgb565;
-            } else {
-                show_port = p0_core_thumb(vault, pnum - 1u);
-            }
-            if (show_port) { spw = Z8_FACE_THUMB_W; sph = Z8_FACE_THUMB_H; }
-        }
-        int32_t title_y = batch_cont ? (top_pad + 16) : (top_pad + 24);
-        p0_ctext_center(rgba, cw, ch, cx, title_y, (int32_t)cw - 24,
-                        P0_F20_CFM_SAVED, 40u, 236u, 112u);
-        int32_t sub_y = top_pad + 172;
-        if (show_port) {
-            int32_t ps = batch_cont ? ((ch >= 460u) ? 140 : 112) : ((ch >= 460u) ? 160 : 136);
-            int32_t px = cx - ps / 2;
-            int32_t py = batch_cont ? (title_y + 38) : (top_pad + 72);
-            p0_cblit_rgb565(rgba, cw, ch, show_port, spw, sph, px, py, ps, ps);
-            p0_cstroke(rgba,cw,ch,px-2,py-2,ps+4,ps+4,2,251,214,36,255);
-            z8_face_corners(rgba,cw,ch,px-2,py-2,ps+4,ps+4,14,2,0xfbd624ffu);
-            sub_y = py + ps + (batch_cont ? 18 : 24);
-        }
-        char sub[40];
-        uint32_t sl = 0u;
-        char dig[2] = { (char)('0' + (pnum>=1 && pnum<=8?pnum:1)), '\0' };
-        sub[0] = '\0';
-        p0_dir_str_cat(sub, sizeof(sub), &sl, P0_F20_DIR_SAVED_TO);
-        p0_dir_str_cat(sub, sizeof(sub), &sl, dig);
-        if (core_cnt >= 1u && core_cnt <= 4u) {
-            char cnt_s[8] = { ' ', ' ', '(', (char)('0' + core_cnt), '/', '4', ')', '\0' };
-            p0_dir_str_cat(sub, sizeof(sub), &sl, cnt_s);
-        }
-        p0_ctext_center(rgba, cw, ch, cx, sub_y, (int32_t)cw - 24, sub, 255u, 255u, 255u);
-        if (batch_cont) {
-            if (from_album) {
-                p0_dir_draw_btn(rgba, cw, ch, cx - bw / 2, btn_y, bw, bh, P0_F20_DIR_BTN_NEXT_ALBUM, 1);
-                p0_key_strip(rgba, cw, ch, foot_y, P0_F20_DIR_FOOTER_ALB_NEXT);
-            } else {
-                int foc_r = (focus_btn != 0u) ? 1 : 0;
-                p0_dir_draw_btn(rgba, cw, ch, lbx, btn_y, bw, bh, P0_F20_DIR_BTN_FINISH, !foc_r);
-                p0_dir_draw_btn(rgba, cw, ch, rbx, btn_y, bw, bh, P0_F20_DIR_BTN_NEXT_SHOT, foc_r);
-                p0_key_strip(rgba, cw, ch, foot_y, P0_F20_DIR_FOOTER_BATCH);
-            }
-        } else {
-            p0_key_strip(rgba,cw,ch,foot_y,P0_F20_DIR_OK_CLOSE);
-        }
-        return;
-    }
-
-    /* Z8_P0_DIR_ERROR: High-contrast dark error card + [ 关闭 ] [ 重拍 ] */
-    /* Non-fatal capture failure. The album has no retake action. */
-    for (int k=0;k<24;++k) {
-        int dx=k*3/5;
-        p0_cfill(rgba,cw,ch,cx-dx-1,top_pad+78+k,2*dx+3,1,251,214,36,255);
-    }
-    p0_cfill(rgba,cw,ch,cx-1,top_pad+85,3,9,0,0,0,255);
-    p0_cfill(rgba,cw,ch,cx-1,top_pad+96,3,3,0,0,0,255);
-    p0_ctext_center(rgba,cw,ch,cx,top_pad+127,cw-24,p0_dir_err_text(err),255,255,255);
-    if (!from_album && err==PBF_NOFACE)
-        p0_ctext_center(rgba,cw,ch,cx,top_pad+170,cw-24,P0_F20_RETRY,204,204,204);
-
-    if (from_album) {
-        p0_dir_draw_btn(rgba, cw, ch, cx - bw / 2, btn_y, bw, bh, P0_F20_DIR_BTN_CLOSE, 1);
-        p0_key_strip(rgba,cw,ch,foot_y,P0_F20_DIR_OK_CLOSE);
+    z8_face_line(rgba,cw,ch,l+14,edge-10,t+28,known ? P0_F20_DIR_KNOWN : adding ? P0_F20_ACT_ADD_SAMPLE : P0_F20_DIR_ASK_NEW,
+                 Z8_FACE_EM,0xffffff);
+    int top=t+60, space=foot-28-top;
+    if(!(portrait && pw>=16u && pw<=160u && ph>=16u && ph<=160u)) portrait=0;
+    if(!adding) {
+        int side=space>280 ? 280 : space;
+        p0_dir_photo(rgba,cw,ch,(int)(cw-(uint32_t)side)/2,top+(space-side)/2,side,portrait,pw,ph,"");
     } else {
-        int foc_r = (focus_btn != 0u) ? 1 : 0;
-        p0_dir_draw_btn(rgba, cw, ch, lbx, btn_y, bw, bh, P0_F20_DIR_BTN_CLOSE, !foc_r);
-        p0_dir_draw_btn(rgba, cw, ch, rbx, btn_y, bw, bh, P0_F20_DIR_BTN_RESHOOT, foc_r);
-        p0_key_strip(rgba,cw,ch,foot_y,"◀▶ 选择   OK 确定   MENU 关闭");
+        /* The stored photo beside the new one, for manual and automatic matches. */
+        int side=space-44, gap=24;
+        if(side>(bw-28-gap)/2) side=(bw-28-gap)/2;
+        if(side>240) side=240;
+        int y=top+(space-44-side)/2, x=((int)cw-gap)/2-side;
+        const uint16_t *base=0;
+        uint32_t pose=(flags>>8u)&3u;
+        if(vault && vault->hdr.magic==Z8_FACE_VAULT_MAGIC && pnum>=1u && pnum<=8u) {
+            base=vault->entries[pnum-1u][pose].meta.valid ? vault->entries[pnum-1u][pose].rgb565
+                                                         : p0_core_thumb(vault,pnum-1u);
+        }
+        p0_dir_photo(rgba,cw,ch,x,y,side,base,Z8_FACE_THUMB_W,Z8_FACE_THUMB_H,P0_F20_DIR_CAP_BASE);
+        p0_dir_photo(rgba,cw,ch,x+side+gap,y,side,portrait,pw,ph,P0_F20_DIR_CAP_NEW);
     }
+    int right=z8_face_hint(rgba,cw,ch,r-12,foot,Z8_FACE_ICON_OK,adding ? P0_F20_DIR_BTN_ADD : P0_F20_DIR_TITLE_NEW);
+    z8_face_hint(rgba,cw,ch,right,foot,Z8_FACE_ICON_MENU,P0_F20_DIR_BTN_CANCEL);
 }
 
-#if !defined(Z8_UI_LVGL) || !Z8_UI_LVGL
 #if defined(__aarch64__) && !defined(V71R7_HOST_TEST) && !defined(Z8_FACEPRIO_HOST_TEST) && !defined(Z8_ENROLL_HOST_TEST)
 static uint8_t *p0_ensure_shared_canvas(uint32_t *cap_out) {
     volatile Z8FaceVaultCtrl *c = z8_face_vault_ctrl();
@@ -1326,8 +1024,6 @@ P0_UX_AIEXT_SEC int z8_p0_direct_confirm_compose_scene_img(uint32_t status, uint
     uint64_t pva    = __atomic_load_n(&gv->dir_c2.portrait_va, __ATOMIC_ACQUIRE);
     uint16_t pw     = gv->dir_c2.portrait_w;
     uint16_t ph     = gv->dir_c2.portrait_h;
-    uint32_t fbtn   = (__atomic_load_n(&gv->dir_c0.magic, __ATOMIC_ACQUIRE) == Z8_P0_DIRECT_MAGIC)
-                    ? (__atomic_load_n(&gv->dir_c0.focus_btn, __ATOMIC_ACQUIRE) & 1u) : 1u;
 
     const uint16_t *portrait = (const uint16_t *)(uintptr_t)pva;
     if (!portrait) {
@@ -1354,7 +1050,7 @@ P0_UX_AIEXT_SEC int z8_p0_direct_confirm_compose_scene_img(uint32_t status, uint
     };
     memcpy(buf, &im, sizeof(im));
     z8_p0_direct_confirm_render_rgba(buf + sizeof(im), cw, ch,
-                                     phase, err, person, flags, fbtn,
+                                     phase, err, person, flags,
                                      portrait, pw, ph, vault);
 
     *data_out  = buf;
@@ -1374,4 +1070,3 @@ P0_UX_AIEXT_SEC int z8_p0_direct_confirm_compose_scene_img(uint32_t status, uint
     return 0;
 }
 #endif
-#endif /* !Z8_UI_LVGL */

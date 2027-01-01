@@ -3,12 +3,14 @@
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
-CORE_DIR="$(cd "$DIR/../lut_core" && pwd)"
+CORE_DIR="$(cd "$DIR/../../../core/runtime/lut" && pwd)"
 OUT_TMP="$(mktemp -d /tmp/v71r7_photo_menu_test.XXXXXX)"
 trap 'rm -rf "$OUT_TMP"' EXIT
 
 echo "=== [1/3] Running gen_photo_menu_tables.py (stage0-base.main preimages + Stage 3 CJK glyph audit) ==="
-python3 "$DIR/gen_photo_menu_tables.py"
+python3 "$DIR/gen_photo_menu_tables.py" "$@" \
+  --out-c "$OUT_TMP/photo_menu_ro_tables.c" --out-json "$OUT_TMP/photo_menu_tables.json"
+cmp "$OUT_TMP/photo_menu_ro_tables.c" "$DIR/photo_menu_ro_tables.c"
 
 echo ""
 echo "=== [2/3] Building & Running Mac Host ASan+UBSan Test Suite ==="
@@ -16,11 +18,12 @@ clang -std=c11 -O1 -g \
   -fsanitize=address,undefined -fno-omit-frame-pointer \
   -Wall -Wextra -Werror \
   -DV71R7_HOST_TEST=1 \
-  -I"$CORE_DIR" -I"$DIR" \
-  "$DIR/photo_catalog.c" \
-  "$DIR/photo_journal.c" \
+  -I"$CORE_DIR" -I"$DIR" -I"$CORE_DIR/../../layer0" -I"$CORE_DIR/../../include" \
+  "$CORE_DIR/photo_catalog.c" \
+  "$CORE_DIR/photo_journal.c" \
+  "$CORE_DIR/photo_text.c" \
   "$DIR/photo_ui.c" \
-  "$DIR/photo_worker.c" \
+  "$CORE_DIR/photo_worker.c" \
   "$DIR/photo_menu_ro_tables.c" \
   "$DIR/test_photo_menu_host.c" \
   -o "$OUT_TMP/test_photo_menu_host"
@@ -40,6 +43,7 @@ out  = Path(sys.argv[3])
 units = [
     "photo_catalog.c",
     "photo_journal.c",
+    "photo_text.c",
     "photo_ui.c",
     "photo_worker.c",
     "photo_menu_ro_tables.c",
@@ -51,10 +55,13 @@ flags = [
     "-ffunction-sections", "-fdata-sections",
     "-mgeneral-regs-only", "-mstrict-align", "-mno-outline-atomics",
     "-Wall", "-Wextra", "-Werror",
-    "-I", str(core), "-I", str(menu),
+    "-I", str(core), "-I", str(menu), "-I", str(core.parents[1] / "layer0"),
+    "-I", str(core.parents[1] / "include"),
 ]
 
 allowed_ext = {
+    "ext_menu_cancel_bounce", "ext_menu_relayout_end_bar", "ext_menu_touch_busy",
+    "v71nf_ext_cfg_worker_step",
     "memcpy", "memset", "memcmp", "memmove",
     "v71r7_flight_init", "v71r7_flight_record",
     "v71r7_anchor_init_once",
@@ -78,7 +85,7 @@ defined, undef = set(), set()
 
 for u in units:
     obj = out / (Path(u).stem + ".o")
-    subprocess.run(["clang", *flags, "-c", str(menu / u), "-o", str(obj)], check=True)
+    subprocess.run(["clang", *flags, "-c", str((core if (core / u).exists() else menu) / u), "-o", str(obj)], check=True)
     d = obj.read_bytes()
     shoff = struct.unpack_from("<Q", d, 40)[0]
     shentsize, shnum, shstrndx = struct.unpack_from("<HHH", d, 58)

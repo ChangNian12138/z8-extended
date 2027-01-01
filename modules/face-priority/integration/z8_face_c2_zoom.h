@@ -52,6 +52,7 @@ extern "C" {
 #define Z8_FC2Z_TRIG_RC1            1u /* Body-only RC1 (BodyInd present, FaceInd or EyeInd missing) */
 #define Z8_FC2Z_TRIG_TINY_FACE      2u /* Tiny/quantized face (<= 32 cv384 px) */
 #define Z8_FC2Z_TRIG_DUAL_CROSSING  3u /* Close dual-person crossing proximity */
+#define Z8_FC2Z_TRIG_EYE_MISS       4u /* Medium/large face (>32 cv384 px) missing EyeInd (makeup/lashes/glasses/profile) */
 
 /* Mode / lifecycle action returned by z8_fc2z_eval_lifecycle() */
 #define Z8_FC2Z_ACT_IDLE            0u /* Dormant / no-op */

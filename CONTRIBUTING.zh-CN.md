@@ -26,6 +26,7 @@
   - 新模块用 `modules/<name>/module.json` 描述：源码、Hook、设置、菜单和系统事件。代码与状态的位置、菜单接入和配置文件都由构建自动生成，不需要自己选地址、排菜单位置或写空桩。`modules/dx-fx/` 是一个简短的例子，格式见 [docs/modules.md](docs/modules.md)。
   - 在 `modules/registry.json` 中登记模块。
 - **`设置 → Z8 扩展设置` 里的页面和行**
+  - 新模块在 `module.json` 声明菜单。原厂菜单控制器负责列表与返回，扩展界面可参考[可选呈现器](docs/ui-framework.zh-CN.md)。
   - 按 [docs/ui-framework.zh-CN.md](docs/ui-framework.zh-CN.md) 开发。页面就是放在各模块目录里的行表，不需要协调地址。
 - **外部第三方兼容适配（`compat/<name>/`）**
   - 对接外部固件补丁或独立开源项目时，请遵循 `compat/nfp/` 的 **非 Fork 外部动态重定位器** 模式（例如 `--with-<name> /path/to/upstream`）。

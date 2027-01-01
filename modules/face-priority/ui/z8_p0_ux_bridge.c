@@ -764,7 +764,7 @@ int z8_p0_pb_draw_confirm(uint8_t           *rgba_600x380,
                           const Z8FaceVault *vault) {
     if (!rgba_600x380) return 0;
     /* Handle ALL PBF_CONFIRM (with preview), PBF_DONE, and PBF_ERROR for fixed capture
-     * or unified From-Album confirmation using the Canon #0E0E10 dark dialog identity! */
+     * or unified From-Album confirmation with the same pages as the camera flow. */
     int has_prev = (preview && preview_w >= 16u && preview_w <= 160u &&
                     preview_h >= 16u && preview_h <= 160u) ? 1 : 0;
     if (phase == PBF_CONFIRM && !has_prev) return 0;
@@ -799,7 +799,7 @@ int z8_p0_pb_draw_confirm(uint8_t           *rgba_600x380,
                                                 : (uint32_t)Z8_P0_DIR_ERROR;
 
     z8_p0_direct_confirm_render_rgba(rgba_600x380, P0_GRID_W, P0_GRID_H,
-                                     dir_phase, err, p1, flags, 1u,
+                                     dir_phase, err, p1, flags,
                                      has_prev ? preview : (const uint16_t *)0,
                                      preview_w, preview_h, vault);
     return 1;
@@ -819,7 +819,7 @@ int z8_p0_pb_draw_confirm(uint8_t           *rgba_600x380,
 P0_UX_P0_SEC void z8_p0_direct_arm_c0(uint32_t req_seq) {
     volatile Z8FaceP0GridState *gv = z8_p0_grid_view();
     gv->dir_c0.req_seq          = req_seq;
-    gv->dir_c0.focus_btn        = 1u; /* Default right button: [确定] / [重拍] */
+    gv->dir_c0.focus_btn        = 1u; /* Reserved: the pages have no movable focus */
     gv->dir_c0.btn_op           = (uint32_t)Z8_P0_DIR_OP_NONE;
     gv->dir_c0.nav_prev         = 0u; /* Event-driven key hook: 1st press on Confirm/Error must respond immediately */
     gv->dir_c0.active_ack_phase = (uint32_t)Z8_P0_DIR_IDLE;
@@ -907,21 +907,9 @@ P0_UX_DIR_SEC int z8_p0_direct_handle_keys(const uint8_t *raw_body, uint32_t *de
     if (phase == (uint32_t)Z8_P0_DIR_SAVING) return 1;
 
     if (phase == (uint32_t)Z8_P0_DIR_CONFIRM || phase == (uint32_t)Z8_P0_DIR_ERROR) {
-        if ((edge & (P0_KEY_LEFT | P0_KEY_RIGHT)) != 0u) {
-            uint32_t cur_f = P0_LDAR(gv->dir_c0.focus_btn) & 1u;
-            uint32_t nf = ((edge & P0_KEY_LEFT) != 0u) ? 0u : 1u;
-            if (nf != cur_f) {
-                P0_STLR(gv->dir_c0.focus_btn, nf);
-                uint32_t us = gv->dir_c0.ui_dirty_seq + 1u;
-                if (!us) us = 1u;
-                P0_STLR(gv->dir_c0.ui_dirty_seq, us);
-            }
-        } else if ((edge & P0_KEY_OK) != 0u) {
-            uint32_t fb = P0_LDAR(gv->dir_c0.focus_btn) & 1u;
-            uint32_t op = (phase == (uint32_t)Z8_P0_DIR_CONFIRM)
-                        ? (fb ? (uint32_t)Z8_P0_DIR_OP_CONFIRM : (uint32_t)Z8_P0_DIR_OP_CANCEL)
-                        : (fb ? (uint32_t)Z8_P0_DIR_OP_RESHOOT : (uint32_t)Z8_P0_DIR_OP_CANCEL);
-            dir_c0_emit_op(gv, op);
+        if ((edge & P0_KEY_OK) != 0u) {
+            dir_c0_emit_op(gv, phase == (uint32_t)Z8_P0_DIR_CONFIRM ? (uint32_t)Z8_P0_DIR_OP_CONFIRM
+                                                                    : (uint32_t)Z8_P0_DIR_OP_RESHOOT);
         } else if ((edge & P0_KEY_MENU) != 0u) {
             dir_c0_emit_op(gv, (uint32_t)Z8_P0_DIR_OP_CANCEL);
         }
@@ -937,18 +925,8 @@ P0_UX_DIR_SEC int z8_p0_direct_handle_keys(const uint8_t *raw_body, uint32_t *de
 
     if (phase == (uint32_t)Z8_P0_DIR_DONE) {
         if ((P0_LDAR(gv->dir_c2.flags) & Z8_P0_DIR_FLAG_BATCH_CONT) != 0u) {
-            if ((edge & (P0_KEY_LEFT | P0_KEY_RIGHT)) != 0u) {
-                uint32_t cur_f = P0_LDAR(gv->dir_c0.focus_btn) & 1u;
-                uint32_t nf = ((edge & P0_KEY_LEFT) != 0u) ? 0u : 1u;
-                if (nf != cur_f) {
-                    P0_STLR(gv->dir_c0.focus_btn, nf);
-                    uint32_t us = gv->dir_c0.ui_dirty_seq + 1u;
-                    if (!us) us = 1u;
-                    P0_STLR(gv->dir_c0.ui_dirty_seq, us);
-                }
-            } else if ((edge & P0_KEY_OK) != 0u) {
-                uint32_t fb = P0_LDAR(gv->dir_c0.focus_btn) & 1u;
-                dir_c0_emit_op(gv, fb ? (uint32_t)Z8_P0_DIR_OP_CONTINUE : (uint32_t)Z8_P0_DIR_OP_CANCEL);
+            if ((edge & P0_KEY_OK) != 0u) {
+                dir_c0_emit_op(gv, (uint32_t)Z8_P0_DIR_OP_CONTINUE);
             } else if ((edge & P0_KEY_MENU) != 0u) {
                 dir_c0_emit_op(gv, (uint32_t)Z8_P0_DIR_OP_CANCEL);
             }

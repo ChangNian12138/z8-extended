@@ -268,7 +268,7 @@ def build_event_prog_replace(main_bytes: bytes, ev_va: int, count: int,
     return out
 
 
-def build_ram_init_patches(main_bytes: bytes, syms: Dict[str, int]) -> List[Dict]:
+def build_ram_init_patches(main_bytes: bytes, syms: Dict[str, int], *, bank=(FP_F2_BANK_LO, FP_F2_BANK_HI)) -> List[Dict]:
     required_syms = [
         "v71nf_fp_f2_grid_vector",
         "v71nf_fp_f2_pick_vector",
@@ -276,8 +276,8 @@ def build_ram_init_patches(main_bytes: bytes, syms: Dict[str, int]) -> List[Dict
     ]
     for nm in required_syms:
         va = syms[nm]
-        require(FP_F2_BANK_LO <= va < FP_F2_BANK_HI and (va & 7) == 0,
-                f"{nm} VA {va:#x} out of .fp_f2_menu bank ({FP_F2_BANK_LO:#x}..{FP_F2_BANK_HI:#x})")
+        require(bank[0] <= va < bank[1] and (va & 7) == 0,
+                f"{nm} VA {va:#x} out of .fp_f2_menu bank ({bank[0]:#x}..{bank[1]:#x})")
 
     def ptr_patch(name: str, va: int, orig_val: int, sym_name: str) -> Dict:
         old = read_main(main_bytes, va, 8)

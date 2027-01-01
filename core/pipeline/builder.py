@@ -36,13 +36,10 @@ from core.package import (
     stamp_identity,
 )
 from core.package.z8_package import eg_module_name, package_filename, sha256_bytes, sha256_file
-from core.pipeline import features
+from core.pipeline import af_services, features, media_selection, native
 from core.pipeline.ownership import Hook, WriteLedger, read_link_map, source_owner, symbol_owners
-from core.pipeline.registry import (
-    REPO_ROOT,
-    build_plan,
-    load_registry,
-)
+from core.pipeline.alias_ownership import scan_owned_aliases
+from core.pipeline.registry import NFP_V052_UNRELOCATED_BANKS, REPO_ROOT, build_plan, load_registry
 from core.pipeline.resources import RW_ALIAS, RW_ALIAS_DELTA, areas_for_plan, audit_resources, dram_regions, load_resources, protected_addresses
 from core.pipeline.zone import (
     CORE_PREFIX,
@@ -50,6 +47,7 @@ from core.pipeline.zone import (
     TRIAL_ZONE,
     ZONE,
     absent_source,
+    check_load_segments,
     check_references,
     check_sections,
     check_targets,
@@ -182,24 +180,77 @@ TEXT_SCAN_HI = 0x41647000
 RETIRED_ENROLL_UX = ('retired_enroll_ux_prores_scratch', 0x40A06000, 0x40A10000)
 
 
-def scan_physical_aliases_dual(img: bytes, banks: list[tuple[str, int, int]]) -> dict:
-    """Dual-mode physical-alias audit across 81.8 MB MAIN image:
-      1. 4B-step 64-bit literal scan (both 0x0A uncached & 0x0E cached aliases)
-      2. ARM64 MOVZ+MOVK register-tracking scan across .text (0x40168000..0x41647000)
-    """
-    alias_pages: dict[int, str] = {}
-    for bname, blo, bhi in banks:
-        for pg in range(blo & ~0xFFF, bhi, 0x1000):
-            alias_pages[pg + ALIAS_DELTA_UNCACHED] = bname
-            alias_pages[pg + ALIAS_DELTA_CACHED] = bname
+def _alias_pages(banks: list[tuple[str, int, int]]) -> dict[int, str]:
+    pages: dict[int, str] = {}
+    for name, lo, hi in banks:
+        for pg in range(lo & ~0xFFF, hi, 0x1000):
+            pages[pg + ALIAS_DELTA_UNCACHED] = name
+            pages[pg + ALIAS_DELTA_CACHED] = name
+    return pages
 
+
+def _scan_alias_instructions(mv: memoryview, lo: int, hi: int, pages: dict[int, str]) -> list[dict]:
+    """Scan one contiguous range without inheriting registers from other ranges."""
+    start = (max(lo, BASE) - BASE + 3) & ~3
+    end = min(hi - BASE, len(mv)) & ~3
+    if end <= start:
+        return []
+    hits = []
+    # value, most recent instruction, start of the MOVZ/MOVK chain
+    regs: dict[int, tuple[int, int, int]] = {}
+    for i, w in enumerate(mv[start:end].cast('I')):
+        if (w & 0x5F800000) != 0x52800000:
+            # MOV Wd,Wm / Xd,Xm is ORR with the zero register. The compiler
+            # can share the low halfword of a state address across several
+            # MOVK chains. A copy replaces any earlier value of Rd.
+            if w & 0x7FE0FFE0 == 0x2A0003E0 and (w & 31) != 31:
+                dest, src = w & 31, w >> 16 & 31
+                prev = regs.get(src)
+                if src == 31:
+                    regs[dest] = 0, i, i
+                elif prev is not None and i - prev[1] <= 24:
+                    value = prev[0] if w & 0x80000000 else prev[0] & 0xFFFFFFFF
+                    regs[dest] = value, i, prev[2]
+                else:
+                    regs.pop(dest, None)
+            continue
+        reg = w & 31
+        shift = ((w >> 21) & 3) * 16
+        wide = bool(w & 0x80000000)
+        if reg == 31 or (not wide and shift >= 32):
+            continue
+        bits = ((w >> 5) & 0xFFFF) << shift
+        if not (w & 0x20000000):  # MOVZ Wd or Xd
+            regs[reg] = bits, i, i
+            continue
+        prev = regs.get(reg)
+        if prev is None or i - prev[1] > 24:
+            continue
+        val = (prev[0] & ~(0xFFFF << shift)) | bits
+        if not wide:  # A write to Wd zeroes the upper half of Xd.
+            val &= 0xFFFFFFFF
+        regs[reg] = val, i, prev[2]
+        bank = pages.get(val & ~0xFFF)
+        if bank is not None:
+            hits.append({
+                'pc': hex(BASE + start + i * 4),
+                'start_pc': hex(BASE + start + prev[2] * 4),
+                'alias_va': hex(val),
+                'bank': bank,
+                'kind': 'mov_0x0A' if val >> 32 == 0x0A else 'mov_0x0E',
+            })
+    return hits
+
+
+def scan_physical_aliases_dual(img: bytes, banks: list[tuple[str, int, int]], *,
+                               extra_text: tuple[tuple[int, int], ...] = ()) -> dict:
+    """Scan both DRAM views for literals throughout MAIN and MOVZ/MOVK in executable ranges."""
+    alias_pages = _alias_pages(banks)
     lit_hits: list[dict] = []
     mv = memoryview(img)
-    n_bytes = len(img)
     for shift in (0, 4):
-        n_q = (n_bytes - shift) // 8
-        qview = mv[shift:shift + n_q * 8].cast('Q')
-        for idx, val in enumerate(qview):
+        end = shift + (max(0, len(mv) - shift) & ~7)
+        for idx, val in enumerate(mv[shift:end].cast('Q')):
             hi32 = val >> 32
             if hi32 == 0x0A or hi32 == 0x0E:
                 bname = alias_pages.get(val & ~0xFFF)
@@ -211,34 +262,9 @@ def scan_physical_aliases_dual(img: bytes, banks: list[tuple[str, int, int]]) ->
                         'kind': 'lit_0x0A' if hi32 == 0x0A else 'lit_0x0E',
                     })
 
-    mov_hits: list[dict] = []
-    text_off = TEXT_SCAN_LO - BASE
-    text_words = mv[text_off:TEXT_SCAN_HI - BASE].cast('I')
-    regs: dict[int, tuple[int, int]] = {}
-    for i, w in enumerate(text_words):
-        if (w & 0xDF800000) != 0xD2800000:
-            continue
-        op = w & 0xFF800000
-        reg = w & 31
-        sh = ((w >> 21) & 3) * 16
-        imm16 = ((w >> 5) & 0xFFFF) << sh
-        if op == 0xD2800000:  # MOVZ Xd
-            regs[reg] = (imm16, i)
-        elif op == 0xF2800000:  # MOVK Xd
-            prev = regs.get(reg)
-            if prev is not None and (i - prev[1]) <= 24:
-                val = (prev[0] & ~(0xFFFF << sh)) | imm16
-                regs[reg] = (val, i)
-                hi32 = val >> 32
-                if hi32 == 0x0A or hi32 == 0x0E:
-                    bname = alias_pages.get(val & ~0xFFF)
-                    if bname is not None:
-                        mov_hits.append({
-                            'pc': hex(TEXT_SCAN_LO + i * 4),
-                            'alias_va': hex(val),
-                            'bank': bname,
-                            'kind': 'mov_0x0A' if hi32 == 0x0A else 'mov_0x0E',
-                        })
+    mov_hits = _scan_alias_instructions(mv, TEXT_SCAN_LO, TEXT_SCAN_HI, alias_pages)
+    for lo, hi in extra_text:
+        mov_hits.extend(_scan_alias_instructions(mv, lo, hi, alias_pages))
     return {
         'banks_scanned': len(banks),
         'alias_pages': len(alias_pages) // 2,
@@ -248,13 +274,90 @@ def scan_physical_aliases_dual(img: bytes, banks: list[tuple[str, int, int]]) ->
     }
 
 
+def _alias_targets(active, plan, guards):
+    """Include each selected adapter exactly once, even in an otherwise empty build."""
+    plan_banks = plan['banks']
+    for key in ('spaf', 'wav'):
+        expected = {b['name'] for b in load_registry()['compat_adapters'][key]['relocated_banks']}
+        actual = [b['name'] for b in plan_banks if b['owner'] == 'compat:' + key]
+        if (set(actual) != (expected if plan['compat_' + key + '_enabled'] else set())
+                or len(actual) != len(set(actual))):
+            raise ValueError(f'Unexpected registered alias targets for {key}')
+    registered = [(b['name'], int(b['lo'], 16), int(b['hi'], 16)) for b in plan_banks]
+    adapters = [span for span, b in zip(registered, plan_banks)
+                if b['owner'] in ('compat:spaf', 'compat:wav')]
+    # SPAF resides in native text. The WAV table is data. Scan every complete
+    # word in the appended adapter, up to the actual EOF.
+    extra_text = tuple((lo, hi) for name, lo, hi in adapters
+                       if name != 'wav_tables' and not (TEXT_SCAN_LO <= lo and hi <= TEXT_SCAN_HI))
+    required = [*active, *adapters]
+    mandatory_pages = _alias_pages(required)
+    targets = list(dict.fromkeys([*registered, RETIRED_ENROLL_UX, ('boot_mark', *BOOT_MARK_FLASH),
+                                  *guards, *required]))
+    return targets, mandatory_pages, extra_text, adapters
+
+
+def _filter_placed_aliases(audit, img, linked, placed, state, mandatory_pages, adapters):
+    """Keep all changed sources and any unowned use of the link-time pages."""
+    # Only unchanged link-time instructions or literals may use their own state.
+    # Check the whole source, including the MOVZ, not only the final MOVK's PC.
+    keys = ('literal_hits', 'movz_movk_hits')
+    original = {k: [] for k in keys}
+    blocked = {k: [] for k in keys}
+    inherited = 0
+    for key in keys:
+        for hit in audit[key]:
+            if 'pc' in hit:
+                lo, hi = int(hit['start_pc'], 16), int(hit['pc'], 16) + 4
+            else:
+                lo = int(hit['src_va'], 16)
+                hi = lo + 8
+            src = slice(lo - BASE, hi - BASE)
+            if (hi > BASE + len(linked) or img[src] != linked[src]
+                    or any(lo < b and hi > a for _, a, b in adapters)):
+                blocked[key].append(hit)
+                continue
+            if (int(hit['alias_va'], 16) & ~0xFFF) not in mandatory_pages:
+                inherited += 1
+                continue
+            # The link-time exemption tests the address of the concluding word.
+            # Do not extend it to literals or sequences straddling two owners.
+            source = placed.overlapping(lo, hi)
+            if (BOOT_ZONE[0] <= lo and hi <= BOOT_ZONE[1]) or (
+                    len(source) == 1 and source[0][0] <= lo and hi <= source[0][1]):
+                original[key].append(hit)
+            else:
+                blocked[key].append(hit)
+    own_checked = drop_own_state_uses(original, placed, state, BOOT_ZONE)
+    for key in keys:
+        audit[key] = own_checked[key] + blocked[key]
+    audit['total_hits'] = sum(len(audit[k]) for k in keys)
+    audit['inherited_outside_required'] = inherited
+    audit['mandatory_pages'] = len(mandatory_pages) // 2
+    return audit
+
+
+def _final_alias_audit(img, linked, active, plan, placed, state, guards, *, stock, linked_written, written):
+    """Verify all final aliases, whether or not an external adapter is enabled."""
+    targets, mandatory, extra_text, adapters = _alias_targets(active, plan, guards)
+    audit = scan_owned_aliases(
+        img, targets, scan=scan_physical_aliases_dual, mandatory_pages=mandatory,
+        extra_text=extra_text, unrelocated=NFP_V052_UNRELOCATED_BANKS, plan=plan,
+        linked=linked, stock=stock, linked_written=linked_written, written=written,
+    )
+    result = _filter_placed_aliases(audit, img, linked, placed, state, mandatory, adapters)
+    if result['inherited_outside_required'] != audit['ownership']['checked']:
+        raise ValueError('Incomplete ownership of private alias references')
+    return result
+
+
 # The hooks and the packet run where the firmware saves no FP registers. The loops over pixels and cells are built for speed.
 BIRD_AF_SCALAR = ('bird_hooks.c', 'bird_packet.c', 'bird_record.c', 'bird_engine.c', 'bird_options.c', 'bird_menu.c')
 BIRD_AF_LOOPS = ('rules/bird_focus.c', 'rules/bird_motion.c', 'bird_picture.c', 'bird_cells.c')
-BIRD_AF_UNITS = ('rules/bird_all.c', 'bird_task.c', 'bird_lens.c', *BIRD_AF_LOOPS, *BIRD_AF_SCALAR, 'bird_lens_kind.S', 'bird_areas.S')
+BIRD_AF_UNITS = ('rules/bird_all.c', 'bird_task.c', 'bird_lens.c', *BIRD_AF_LOOPS, *BIRD_AF_SCALAR, 'bird_soft.c', 'bird_lens_kind.S', 'bird_areas.S')
 BIRD_AF_PARTS = (
     'bird_camera.h', 'bird_engine.h', 'bird_link.h', 'bird_picture.h', 'bird_net.c', 'bird_sight.c', 'bird_mark.c', 'bird_show.c',
-    'rules/bird.h', 'rules/bird_inside.h', 'rules/bird_math.h', 'rules/bird_tune.h', 'rules/bird_vector.h',
+    'rules/bird.h', 'rules/bird_inside.h', 'rules/bird_math.h', 'rules/bird_tune.h', 'rules/bird_vector.h', 'rules/bird_scalar.h',
     'rules/bird_course.c', 'rules/bird_rules.c', 'rules/bird_search.c', 'rules/bird_sharp.c',
 )
 BIRD_AF_HOOKS = (
@@ -307,7 +410,7 @@ BIRD_AF_HOOKS = (
 BIRD_AF_REPORT = (0xA029EB920, 0x40E2F7E4, 'z8_bird_report_dynamic')
 BOOT_ZONE = (0x401FEB00, 0x401FEF00)
 BOOT_ZONE_UNITS = ('boot_zone.c', 'boot_zone_hooks.S')
-FEATURE_UNITS = ('z8_features.c', 'z8_system.c')
+FEATURE_UNITS = ('z8_features.c', 'z8_system.c', 'z8_imenu.c', 'z8_body.c')
 BOOT_ZONE_HOOKS = (
     (0x40D6950C, '5319480a', 'z8_boot_check_entry', True),
     (0x41184DD0, '3493ec97', 'z8_boot_copy_entry',  True),
@@ -341,6 +444,8 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
     r = REPO_ROOT
     req: list[Path] = [
         r / 'modules/resources.json',
+        r / 'core/pipeline/alias_ownership.py',
+        r / 'compat/nfp/manifest.json',
         r / 'modules/patch_sites.json',
         # Core
         r / 'core/package/z8_package.py',
@@ -349,6 +454,15 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
         r / 'core/include/z8_af_photo_layout.h',
         r / 'core/include/z8_p0_dcf_cap.h',
         r / 'core/include/z8_ai_ui_abi.h',
+        r / 'core/include/z8_input_regs.inc',
+        r / 'core/include/z8_af_settings.inc',
+        r / 'core/pipeline/native.py',
+        r / 'core/pipeline/media_selection.py',
+        r / 'core/pipeline/af_services.py',
+        *(r / 'core/runtime/media' / name for name in (
+            'input.S', 'input.c', 'dispatch.S', 'dispatch.c', 'motion_reader.c',
+            'save_all.inc', 'overlay.inc', 'dcf_observer.inc', 'dcf_tickets.inc', 'ui_task.inc')),
+        *media_selection.stub_sources(r, plan),
         r / 'core/include/z8_pbface.h',
         r / 'core/display/native_display.c',
         r / 'core/display/include/z8_display_vg.h',
@@ -368,6 +482,7 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
         r / 'core/runtime/ext_menu/gen_ext_menu_tables.py',
         r / 'core/ui/z8_ui.c',
         r / 'core/ui/z8_ui.h',
+        r / 'core/ui/z8_views.h',
         r / 'core/ui/pages.def',
         *(r / src for src in ui_page_sources()),
         r / 'core/layer0/layer0_provider.c',
@@ -377,42 +492,36 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
         r / 'core/layer0/photo_flight.c',
         r / 'core/layer0/smp.c',
         r / 'core/layer0/v71r7_lut_abi.h',
-        # Required modules
+        # Native sources, filtered below. Their ABI headers are shared.
         r / 'modules/live-photo/src/runtime.c',
-        r / 'modules/live-photo/src/hangfix_hooks.json',
+        r / 'core/runtime/photo/hangfix_hooks.json',
         r / 'modules/live-photo/src/codec/pair_journal.c',
         r / 'modules/live-photo/src/codec/mp_pack.c',
         r / 'modules/live-photo/src/codec/mp_pack.h',
         r / 'modules/live-photo/neon_scale/live_scale_neon.c',
         r / 'modules/live-photo/legacy/movie_hook.c',
-        r / 'modules/live-photo/legacy/movie_hook.ld',
         r / 'modules/live-photo/legacy/liveplan.S',
         r / 'modules/live-photo/legacy/livefbh.S',
         r / 'modules/live-photo/hooks/patch_review_call.py',
         r / 'modules/live-photo/hooks/patch_shutter_calls.py',
         r / 'modules/live-photo/hooks/callsite-guards-r5.json',
-        r / 'modules/filmsim-hdf/build_filmsim_objs.sh',
-        r / 'modules/filmsim-hdf/src/photo/z8_hdf_async.c',
+        r / 'core/runtime/photo/build_photo_objs.sh',
+        *(r / 'core/runtime/photo' / name for name in (
+            'photo_crc.c', 'photo_copy.c', 'filmsim_runtime.c', 'z8_filmsim_pipeline.c',
+            'z8_hdf_async.c', 'z8_native_filmsim_photo.c', 'z8_native_photo_platform.c',
+            'z8_photo_source.c', 'photo_hooks.S', 'photo_hooks.c', 'z8_xm6_bridge.c',
+            'pool_hooks.c', 'native_files.c')),
         r / 'modules/filmsim-hdf/src/photo/z8_hdf_async.h',
-        r / 'modules/filmsim-hdf/filmsim_section.ld.inc',
-        r / 'modules/filmsim-hdf/patch_photo_v69.py',
-        r / 'modules/filmsim-hdf/patch_xm6_elf0_stage0.py',
+        r / 'core/runtime/photo/patch_photo_v69.py',
+        r / 'core/runtime/photo/patch_xm6_elf0_stage0.py',
+        # Shared early DRAM mapping and persistent drive preference
+        r / 'core/pipeline/slot_placement.py',
         r / 'modules/c64-slots/tools/z8_slots_image.py',
         r / 'modules/c64-slots/tools/z8_slots_layout.py',
-        r / 'modules/c64-slots/tools/patch_c64_imenu_ui.py',
-        r / 'modules/c64-slots/src/slotcard.c',
-        r / 'modules/portrait-video/tools/z8_orientation_unlock.py',
-        r / 'modules/portrait-video/tools/video_layout_v2.py',
-        r / 'modules/portrait-video/tools/portrait_gate_patch.py',
-        r / 'modules/portrait-video/overlay52/apply_portrait52.py',
-        r / 'modules/portrait-video/overlay52/evf_layout.py',
-        r / 'modules/portrait-video/overlay52/layout_data.py',
-        r / 'modules/portrait-video/overlay52/lcd_layout.py',
-        r / 'modules/portrait-video/overlay53/portrait53.py',
-        r / 'modules/portrait-video/crop-fix/crop_fix.S',
-        r / 'modules/portrait-video/crop-fix/aspect_fix.S',
-        r / 'modules/portrait-video/crop-fix/aspect_fix_stock.S',
-        r / 'modules/portrait-video/portrait_pb/patch_portrait_pb.py',
+        r / 'modules/c64-slots/tools/z8_c10_memory.py',
+        r / 'modules/c64-slots/tools/z8_picture_control.py',
+        r / 'modules/c64-slots/src/slotcard.h',
+        r / 'modules/c64-slots/src/slotcard_cfg.h',
         r / 'modules/sq-video/src/sq_engine.c',
         r / 'modules/sq-video/src/pack_tiles.py',
         r / 'modules/sq-video/src/sq_tiles.h',
@@ -428,6 +537,10 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
         r / 'modules/ai-af/z8_ipu_snap_trampoline.S',
         r / 'modules/ai-af/z8_ipu_dir_lock.S',
         r / 'modules/ai-af/z8_subject_policy_v2.c',
+        r / 'modules/ai-af/z8_people_keep.h',
+        r / 'modules/ai-af/z8_people_keep.c',
+        r / 'modules/ai-af/z8_people_link.h',
+        r / 'modules/ai-af/z8_people_link.c',
         r / 'modules/ai-af/z8_allinone_probe.c',
         r / 'modules/ai-af/z8_route_b_loader.c',
         r / 'modules/ai-af/z8_cv_thresh.c',
@@ -474,6 +587,8 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
         r / 'modules/face-priority/a1a/z8_a1a_reid.c',
         r / 'modules/face-priority/a1a/z8_a1a_neon.c',
         r / 'modules/face-priority/ui/fp_f2_ui.h',
+        r / 'modules/face-priority/ui/fp_f2_hooks.S',
+        r / 'modules/face-priority/ui/fp_f2_icon.h',
         r / 'modules/face-priority/ui/fp_f2_ui.c',
         r / 'modules/face-priority/ui/fp_f2_ro_tables.c',
         r / 'modules/face-priority/ui/fp_f2_tables.json',
@@ -491,7 +606,6 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
         r / 'modules/face-priority/ui/z8_ai_bluebox_trampoline.S',
         r / 'modules/face-priority/ui/z8_enroll_hud_card.c',
         r / 'modules/face-priority/ui/face_outline.h',
-        r / 'core/font-cjk/face_outlines.py',
         r / 'core/font/include/z8_font.h',
         r / 'core/font/z8_font.c',
         r / 'core/font/z8_font_entry.c',
@@ -500,12 +614,54 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
         r / 'modules/face-priority/ui/z8_face_inspector.c',
     ]
 
-    if plan['xm6_dsp_enabled']:
+    enabled = plan['enabled_modules']
+    # Keep the shared slot mapping tools and the stock Core 2 verifier.
+    def selected_input(path: Path) -> bool:
+        if path.name in af_services.SERVICE_UNITS:
+            return af_services.SERVICE_UNITS[path.name] in plan['core_services']
+        if path.parent == r / 'core/runtime/photo':
+            return 'photo-pipeline' in plan['core_services'] or (
+                'live-photo' in enabled and path.name in ('hangfix_hooks.json', 'pool_hooks.c', 'native_files.c'))
+        if path == CORE2 or path.suffix == '.h':
+            return True
+        parts = path.relative_to(r).parts
+        if parts[0] != 'modules' or parts[1] not in (
+                'live-photo', 'filmsim-hdf', 'sq-video', 'ai-af', 'face-priority'):
+            return True
+        return native.owner(path, r).removeprefix('module:') in enabled
+
+    req = [path for path in req if selected_input(path)]
+    req.append(r / ('core/font-cjk/face_outlines.py' if 'face-priority' in enabled else 'core/runtime/af_absent.c'))
+    if 'airdrop' in enabled:
+        req += [r / 'modules/airdrop/stock_keys.py', r / 'modules/airdrop/hif_font.py',
+                r / 'core/font-cjk/face_outlines.py',
+                r / 'core/font-cjk/build_cjk_hif.py']
+    if 'af-runtime' in plan['core_services']:
+        req += [r / 'core/runtime/af' / name for name in ('task.h', 'platform.inc', 'frames.inc', 'start.inc')]
+        if 'face-priority' not in enabled:
+            req.append(r / 'core/runtime/af/worker.c')
+    if 'c64-slots' in enabled:
+        req.append(r / 'modules/c64-slots/src/slotcard.c')
+        req += [r / 'modules/c64-slots/tools' / name for name in (
+            'place_slots.py', 'patch_c64_imenu_ui.py', 'z8_slots_core.py', 'z8_slots_imenu.py',
+            'z8_slots_main_menu.py', 'z8_slots_labels.py', 'z8_c10_image.py', 'z8_c10_media.py',
+            'z8_picture_control_labels.py', 'z8_picture_control_list.py', 'z8_picture_control_menu.py',
+            'z8_picture_control_main_menu.py')]
+    if 'portrait-video' in enabled:
+        req += [r / 'modules/portrait-video' / name for name in (
+            'tools/z8_orientation_unlock.py', 'tools/video_layout_v2.py', 'tools/portrait_gate_patch.py',
+            'overlay52/apply_portrait52.py', 'overlay52/evf_layout.py', 'overlay52/layout_data.py',
+            'overlay52/lcd_layout.py', 'overlay53/portrait53.py', 'portrait_pb/patch_portrait_pb.py')]
+    if 'live-photo' in enabled:
+        aspect = 'aspect_fix.S' if plan['compat_nfp_enabled'] else 'aspect_fix_stock.S'
+        req += [r / 'modules/portrait-video/crop-fix' / name for name in ('crop_fix.S', aspect)]
+    if plan['xm6_dsp_enabled'] and 'af-runtime' in plan['core_services']:
+        req.append(CORE2.with_name('text_z8c2pose_0x42124500.bin' if 'pose18' in plan['zone_modules'] else 'text_z8c2reid_0x42124500.bin'))
+    if plan['xm6_dsp_enabled'] and 'photo-pipeline' in plan['core_services']:
         req += [
-            CORE2.with_name('text_z8c2reid_0x42124500.bin'),
-            r / 'modules/filmsim-hdf/xm6_coexist/text_z8fx_0x418c4580.bin',
-            r / 'modules/filmsim-hdf/xm6_coexist/rodata_idm_0x0003bc40.bin',
-            r / 'modules/filmsim-hdf/xm6_coexist/coexist_manifest.json',
+            r / 'core/runtime/photo/xm6_coexist/text_z8fx_0x418c4580.bin',
+            r / 'core/runtime/photo/xm6_coexist/rodata_idm_0x0003bc40.bin',
+            r / 'core/runtime/photo/xm6_coexist/coexist_manifest.json',
         ]
     if plan['font_cjk_enabled']:
         font = cjk_font_path(font_path)
@@ -517,25 +673,16 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
             r / 'core/font-cjk/patch_v68.py',
             r / 'core/font-cjk/v68_patch_code.c',
         ]
-    if plan['lut_3d_enabled']:
-        req += [
-            r / 'modules/lut-3d/lut_core/cube.c',
-            r / 'modules/lut-3d/lut_core/cube_frame.c',
-            r / 'modules/lut-3d/lut_core/cube_frame_neon.c',
-            r / 'modules/lut-3d/lut_core/layer0_color.c',
-            r / 'modules/lut-3d/lut_core/layer0_color_neon.c',
-            r / 'modules/lut-3d/lut_core/lut_runtime.c',
-            r / 'modules/lut-3d/lut_menu/photo_catalog.c',
-            r / 'modules/lut-3d/lut_menu/photo_journal.c',
-            r / 'modules/lut-3d/lut_menu/photo_ui.c',
-            r / 'modules/lut-3d/lut_menu/photo_worker.c',
-            r / 'modules/lut-3d/lut_menu/photo_menu_ro_tables.c',
-            r / 'modules/lut-3d/lut_menu/gen_photo_menu_tables.py',
-        ]
+    if 'lut-engine' in plan['core_services']:
+        req.extend(r / 'core/runtime/lut' / rel for rel in (
+            'cube.c', 'cube_frame.c', 'cube_frame_neon.c', 'layer0_color.c', 'layer0_color_neon.c',
+            'lut_runtime.c', 'photo_catalog.c', 'photo_journal.c', 'photo_worker.c', 'photo_text.c',
+            'photo_menu.h', 'photo_service.h', 'photo_text.h'))
+        if plan['lut_3d_enabled']:
+            req.extend(r / 'modules/lut-3d/lut_menu' / rel for rel in (
+                'photo_ui.c', 'photo_menu_ro_tables.c', 'gen_photo_menu_tables.py'))
     else:
-        req += [
-            r / 'modules/lut-3d/stub/lut_stub.c',
-        ]
+        req.append(r / 'modules/lut-3d/stub/lut_stub.c')
     if plan.get('usb_diag_enabled'):
         req += [
             r / 'modules/usb-diag/el1/z8_nf_ptp.c',
@@ -559,7 +706,6 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
     req += [r / 'core/runtime/boot_zone' / name for name in (*BOOT_ZONE_UNITS, 'boot_zone.h')]
     if plan['compat_nfp_enabled']:
         req += [
-            r / 'compat/nfp/manifest.json',
             r / 'compat/nfp/relocate_nfp.py',
             r / 'compat/nfp/apply_nfp.py',
         ]
@@ -572,6 +718,18 @@ def required_paths_for_plan(plan: dict, *, font_path: Path | None = None) -> lis
         req += [
             r / 'modules/card-wav/gen_tables.py',
             r / 'modules/card-wav/NOTICE.md',
+        ]
+    if plan.get('compat_wav_enabled'):
+        req += [
+            r / 'compat/wav/relocate_wav.py',
+            r / 'compat/wav/livefix.py',
+            r / 'compat/wav/layout.py',
+            r / 'compat/wav/hot.py',
+            r / 'compat/wav/hot.inc',
+            r / 'compat/wav/safe_gate.py',
+            r / 'compat/wav/safe_gate.S',
+            r / 'compat/wav/abi.c',
+            r / 'compat/wav/NOTICE.md',
         ]
     return req
 
@@ -823,6 +981,8 @@ def _build_cardslot_cave(clang: str, out_dir: Path) -> Path:
     assert len(cave) <= cave_end - cave_base, f'cardslot cave overflow: {len(cave)}'
     nm = subprocess.check_output(['llvm-nm', '--defined-only', str(out_dir / 'cave.elf')], text=True)
     syms = {l.split()[2]: int(l.split()[0], 16) for l in nm.splitlines() if len(l.split()) == 3}
+    if syms['o_open'] != 0x401FE300 or syms['o_opendir'] != 0x401FE318:
+        raise ValueError('Physical FWEXT import trampolines moved')
     hooks = {}
     for name, (entry, insn, orig_hex) in wrappers.items():
         target = syms['hook_' + name]
@@ -979,6 +1139,26 @@ class _ParallelCompiler:
         }
 
 
+def _wav_receipt(report: dict, payload: bytes, module: bytes | None) -> dict:
+    """Pair byte counts with hashes for the upstream build and each final output."""
+    receipt = {k: report[k] for k in (
+        'feature', 'input_module_sha256', 'base_module_sha256', 'compiler',
+        'z8x_text_head_restored', 'z8x_text_chain_target', 'z8x_chain_branch_va',
+        'eg_before_bytes', 'eg_after_bytes', 'live_fix_enabled', 'live_done_hook_va',
+        'live_buffer_gate_va', 'live_pcm_limit_bytes', 'wav_label_va', 'live_wanted_runtime_va',
+        'live_wanted_va', 'live_buffer_target_va', 'layout', 'safe_entry_guards',
+        'safe_guard_bytes', 'safe_guard_sha256', 'wav_rx_end', 'wav_executable_bytes',
+        'wav_symbols', 'safe_sites') if k in report}
+    for name, data in (('payload', payload), ('module', module)):
+        for key in (name + '_bytes', name + '_sha256'):
+            if key in report:
+                receipt['upstream_' + key] = report[key]
+        if data is not None:  # --main-only does not produce the final EG module.
+            receipt[name + '_bytes'] = len(data)
+            receipt[name + '_sha256'] = sha256_bytes(data)
+    return receipt
+
+
 def run_build(
     *,
     stock_pkg: Path,
@@ -992,6 +1172,7 @@ def run_build(
     font_path: Path | None = None,
     with_nfp_repo: Path | None = None,
     with_nfp_bundle: Path | None = None,
+    with_wav_repo: Path | None = None,
     with_spaf_repo: Path | None = None,
     with_z8ui_repo: Path | None = None,
     bird_spaf_gates: bool = False,
@@ -1004,6 +1185,10 @@ def run_build(
     if os.name != 'posix':
         raise RuntimeError('From-source AArch64 compilation requires Linux, WSL2, or POSIX LLVM 21 toolchain')
 
+    enabled = set(plan['enabled_modules'])
+    af_runtime = 'af-runtime' in plan['core_services']
+    face_enabled = 'face-priority' in enabled
+    selection_flags = native.compile_flags(plan)
     ui_direct_paint = bool(ui_direct_paint or plan.get('ui_direct_paint'))
     missing = check_paths_for_plan(plan, font_path=font_path, with_z8ui_repo=with_z8ui_repo)
     if missing:
@@ -1078,35 +1263,21 @@ def run_build(
     c64_tools = REPO_ROOT / 'modules/c64-slots/tools'
     portrait_tools = REPO_ROOT / 'modules/portrait-video/tools'
     sys.path[:0] = [str(c64_tools), str(portrait_tools)]
-    from z8_slots_image import compose as slots_compose, copy_end_bytes, decode_copy_end, COPY_END_SITE
-    from z8_slots_layout import Layout
-    from z8_orientation_unlock import build_plan as build_portrait_plan
+    from core.pipeline.slot_placement import EarlyPool, install_storage
 
-    orientation = build_portrait_plan(stock, video=True, video_portrait=True, video_file_rotation=True)['image']
-    combine(stock, img, orientation, 'portrait')
-    ledger.step('module:portrait-video', img)
+    early = EarlyPool(plan, ledger)
+    portrait_enabled = 'portrait-video' in enabled
+    c64_enabled = 'c64-slots' in enabled
+    if portrait_enabled:
+        from z8_orientation_unlock import build_plan as build_portrait_plan
+        orientation = build_portrait_plan(stock, video=True, video_portrait=True, video_file_rotation=True)['image']
+        combine(stock, img, orientation, 'portrait')
+        ledger.step('module:portrait-video', img)
 
-    # Legacy movie hook (0x40A02000)
-    movie_dir = s0 / 'movie'
-    movie_dir.mkdir(exist_ok=True)
-    subprocess.run([movie_clang, '--target=aarch64-none-elf', '-ffreestanding', '-fno-builtin',
-                    '-fno-stack-protector', '-mgeneral-regs-only', '-fno-pic', '-O1',
-                    '-c', str(REPO_ROOT / 'modules/live-photo/legacy/movie_hook.c'),
-                    '-o', str(movie_dir / 'hook.o')], check=True)
-    subprocess.run(['ld.lld', '-T', str(REPO_ROOT / 'modules/live-photo/legacy/movie_hook.ld'), '-e', 'live_entry',
-                    str(movie_dir / 'hook.o'), '-o', str(movie_dir / 'hook.elf')], check=True)
-    subprocess.run(['llvm-objcopy', '-O', 'binary', str(movie_dir / 'hook.elf'), str(movie_dir / 'hook.bin')], check=True)
-    nm_m = subprocess.check_output(['llvm-nm', '--defined-only', str(movie_dir / 'hook.elf')], text=True)
-    msyms = {p[2]: int(p[0], 16) for l in nm_m.splitlines() if len(p := l.split()) == 3}
-    mcode = (movie_dir / 'hook.bin').read_bytes()
-    assert msyms['live_press_entry'] == 0x40A020C4
-    img[0x40A02000 - BASE:0x40A02000 - BASE + len(mcode)] = mcode
-    for addr, name, call in [(0x4034974C, 'live_entry', True), (0x40FDC9C8, 'live_press_entry', False),
-                             (0x40C59D18, 'live_picture_entry', True), (0x40D09710, 'live_take_entry', True),
-                             (0x40D09764, 'live_batch_entry', True)]:
-        img[addr - BASE:addr - BASE + 4] = enc_branch(addr, msyms[name], link=call)
-    ledger.step('module:live-photo', img)
-
+    live_enabled = 'live-photo' in plan['enabled_modules']
+    photo_enabled = 'photo-pipeline' in plan['core_services']
+    photo_dir = REPO_ROOT / 'core/runtime/photo'
+    sq_enabled = 'sq-video' in plan['enabled_modules']
     # GUI object pool 1: 140 -> 240
     gui_pool_t = 0x4B13000 + (0xA0282C1A0 - 0xA02808000)
     cnt, cur, size, pad = struct.unpack_from('<HHHH', img, gui_pool_t)
@@ -1120,171 +1291,97 @@ def run_build(
     img[0x40399DDC - BASE:0x40399DDC - BASE + 4] = bytes.fromhex('00a08552')
     ledger.step('core', img)
 
-    # Moved C64 (0x40B50000)
-    SHIFT = 0x50000
+    slots = install_storage(early, stock, img, c64_enabled)
+    portrait_layout = {}
+    if portrait_enabled:
+        pg_mod = load_mod('z8ext_portrait_gate', portrait_tools / 'portrait_gate_patch.py')
+        payload = load_mod('z8ext_portrait_pb', portrait_tools.parent / 'portrait_pb/patch_portrait_pb.py')
+        for pname in ('TKHD_POSE', 'TKHD_NEXT', 'POLICY_AND', 'POLICY_NEXT'):
+            pa, phx = pg_mod.SITES[pname]
+            assert img[pa - BASE:pa - BASE + 4].hex() == phx
+        pg_defs = {k: v[0] for k, v in pg_mod.SITES.items()}
+        pg_source = '.globl _start\n_start:\n' + pg_mod.CAVE_ASM[pg_mod.CAVE_ASM.index('tkhd:'):]
+        measured, _ = pg_mod.asm(pg_source, BASE, pg_defs, clang=live_clang)
+        gate = early.alloc('portrait-video', 'gate', len(measured))
+        pg_cave, pg_syms = pg_mod.asm(pg_source, gate, pg_defs, clang=live_clang)
+        assert len(pg_cave) == len(measured) and not any(img[gate - BASE:gate - BASE + len(pg_cave)])
+        img[gate - BASE:gate - BASE + len(pg_cave)] = pg_cave
+        for site, name in (('TKHD_POSE', 'tkhd'), ('POLICY_AND', 'policy')):
+            pa = pg_mod.SITES[site][0]
+            img[pa - BASE:pa - BASE + 4] = pg_mod.branch(pa, pg_syms[name])
+        pb_bytes = len(payload.build_cave()[0])
+        pb_at = early.alloc('portrait-video', 'playback', pb_bytes)
+        portrait_layout.update(portrait_gate_start=gate, portrait_pb_start=pb_at, portrait_pb_limit=pb_at + pb_bytes)
 
-    class Moved(Layout):
-        core_code = Layout.core_code + SHIFT
-        main_code = Layout.main_code + SHIFT
-        media_code = Layout.media_code + SHIFT
-        label_code = Layout.label_code + SHIFT
-        imenu_code = Layout.imenu_code + SHIFT
-        code_base = Layout.code_base + SHIFT
-        boot_init = Layout.boot_init + SHIFT
+        osd_a, osd_b, osd_n, osd_r = 0x43A21A70, 0x43A3CE90, 644, 68
+        ta = bytearray(img[osd_a - BASE:osd_a - BASE + osd_n * osd_r])
+        for idx in range(osd_n):
+            if struct.unpack_from('<I', ta, idx * osd_r + 56)[0] == 0x1F41:
+                struct.pack_into('<4h', ta, idx * osd_r + 32, 252, 368, 414, 450)
+        img[osd_a - BASE:osd_a - BASE + osd_n * osd_r] = ta
+        img[osd_b - BASE:osd_b - BASE + osd_n * osd_r] = ta
 
-    new_c64 = slots_compose(stock, Moved(64))
-    for p in new_c64['patches']:
-        o, e, n = p['source_offset'], p['expected'], p['replacement']
-        assert bytes(img[o:o + len(e)]) == e, f'moved C64 target not free at {hex(p["address"])}'
-        img[o:o + len(n)] = n
-    new_blob = next(p for p in new_c64['patches'] if p['address'] == Moved.boot_init)
-    nbo = new_blob['source_offset']
-    blob_copy = bytearray(img[nbo:nbo + len(new_blob['replacement'])])
-    p_tbl = 0x200
-    tbl_entries = []
-    while True:
-        dest, sz = struct.unpack_from('<II', blob_copy, p_tbl)
-        p_tbl += 8
-        if not sz:
-            break
-        tbl_entries.append((dest, sz))
+        # Portrait V50 layout and V52/V53 overlays
+        v50_layout = load_mod('z8ext_v50_layout', portrait_tools / 'video_layout_v2.py')
+        for address, fields, landscape, _ in v50_layout.rows(stock):
+            if any(fields[8:10]) or not any(fields[6:8]):
+                continue
+            packed = struct.pack('<4h', *v50_layout.portrait_rect(fields[14], landscape))
+            for delta in (0, 0x1B420):
+                at = address + delta + 32 - BASE
+                img[at:at + 8] = packed
+        hist_s, hist_e = 0x4041B248 - BASE, 0x4041B2C4 - BASE
+        assert bytes(img[hist_s:hist_e]) == stock[hist_s:hist_e]
+        img[hist_s:hist_e] = HIST_CODE_V50
+        ledger.step('module:portrait-video', img)
 
-    def _blob_off_for_ram(ram_off):
-        pos = p_tbl
-        for dest, sz in tbl_entries:
-            if sz & 0x80000000:
-                continue  # back-copy op consumes 0 bytes from payload
-            if dest <= ram_off < dest + sz:
-                return pos + (ram_off - dest)
-            pos += sz
-        raise AssertionError(f'RAM offset {ram_off:#x} not found in C64 boot_init table')
+    if portrait_enabled:
+        p52_dir = REPO_ROOT / 'modules/portrait-video/overlay52'
+        sys.path.insert(0, str(p52_dir))
+        import apply_portrait52 as ap52_mod
+        import lcd_layout as lcd52_mod
+        pre_p52 = bytes(img)
+        ap52_mod.PIN = sha256_bytes(pre_p52)
+        p52_edits = ap52_mod.make_edits(pre_p52)
+        for x in lcd52_mod.plan(pre_p52):
+            a = x['address']
+            old_rec = pre_p52[a - BASE:a - BASE + 68]
+            new_rec = bytearray(old_rec)
+            struct.pack_into('<4h', new_rec, 32, *x['new'])
+            p52_edits.append(dict(x, address=hex(a), expected=old_rec.hex(), replacement=bytes(new_rec).hex()))
+        for e in p52_edits:
+            o = int(e['address'], 16) - BASE
+            assert bytes(img[o:o + 68]) == bytes.fromhex(e['expected'])
+            img[o:o + 68] = bytes.fromhex(e['replacement'])
 
-    moved_layout = Moved(64)
-    first_style_ram_off = (moved_layout.address('labels') + 0x1200 + 12) - Moved.data_base
-    first_style_off = _blob_off_for_ram(first_style_ram_off)
-    for k in range(275):
-        p_off = first_style_off + k * 32
-        assert struct.unpack_from('<H', blob_copy, p_off)[0] == 0x21F
-        struct.pack_into('<H', blob_copy, p_off, 0x229)
-    limit_ram_off = (moved_layout.address('status') + 0x400) - Moved.data_base
-    lo = _blob_off_for_ram(limit_ram_off)
-    assert struct.unpack_from('<I', blob_copy, lo)[0] == 0x40
-    struct.pack_into('<I', blob_copy, lo, 9)
-    img[nbo:nbo + len(blob_copy)] = blob_copy
-    assert new_c64['copy_end'] <= 0x40B8A000, f"C64 boot_init overlaps CJK_EXT_2: {new_c64['copy_end']:#x}"
-    copy_at = COPY_END_SITE - BASE
-    end_addr = max(0x40B8A000, new_c64['copy_end'], decode_copy_end(img[copy_at:copy_at + 8]))
-    img[copy_at:copy_at + 8] = copy_end_bytes(end_addr)
-    ledger.step('module:c64-slots', img)
+        p53_dir = REPO_ROOT / 'modules/portrait-video/overlay53'
+        sys.path.insert(0, str(p53_dir))
+        import portrait53 as p53_mod
+        pre_p53 = bytes(img)
+        p53_mod.PIN = sha256_bytes(pre_p53)
+        img_p53, _ = p53_mod.apply(pre_p53, pre_p53)
+        img = bytearray(img_p53)
 
-    # Portrait gate (tkhd/policy @ 0x401FE264) + OSD table B fix
-    pg_mod = load_mod('z8ext_portrait_gate', portrait_tools / 'portrait_gate_patch.py')
-    for pname in ('TKHD_POSE', 'TKHD_NEXT', 'POLICY_AND', 'POLICY_NEXT'):
-        pa, phx = pg_mod.SITES[pname]
-        assert img[pa - BASE:pa - BASE + 4].hex() == phx
-    assert not any(img[pg_mod.CAVE - BASE:pg_mod.CAVE - BASE + 0xC0])
-    pg_defs = {k: v[0] for k, v in pg_mod.SITES.items()}
-    with tempfile.TemporaryDirectory() as td:
-        tdp = Path(td)
-        (tdp / 'pg.s').write_text(pg_mod.CAVE_ASM, encoding='utf-8')
-        subprocess.run([live_clang, '--target=aarch64-none-elf', '-c', str(tdp / 'pg.s'), '-o', str(tdp / 'pg.o')], check=True)
-        ldc = ['ld.lld', f'-Ttext={pg_mod.CAVE:#x}', '-e', '_start', '-o', str(tdp / 'pg.elf'), str(tdp / 'pg.o')]
-        for k, v in pg_defs.items():
-            ldc += ['--defsym', f'{k}={v:#x}']
-        subprocess.run(ldc, check=True)
-        nm_pg = subprocess.check_output(['llvm-nm', str(tdp / 'pg.elf')], text=True)
-        pg_syms = {l.split()[2]: int(l.split()[0], 16) for l in nm_pg.splitlines() if len(l.split()) == 3}
-        subprocess.run(['llvm-objcopy', '-O', 'binary', '--only-section=.text', str(tdp / 'pg.elf'), str(tdp / 'pg.bin')], check=True)
-        pg_cave = (tdp / 'pg.bin').read_bytes()
-    tkhd_off = pg_syms['tkhd'] - pg_mod.CAVE
-    img[0x401FE264 - BASE:0x401FE264 - BASE + len(pg_cave) - tkhd_off] = pg_cave[tkhd_off:]
-    img[pg_mod.SITES['TKHD_POSE'][0] - BASE:pg_mod.SITES['TKHD_POSE'][0] - BASE + 4] = pg_mod.branch(pg_mod.SITES['TKHD_POSE'][0], pg_syms['tkhd'])
-    img[pg_mod.SITES['POLICY_AND'][0] - BASE:pg_mod.SITES['POLICY_AND'][0] - BASE + 4] = pg_mod.branch(pg_mod.SITES['POLICY_AND'][0], pg_syms['policy'])
+        ledger.step('module:portrait-video', img)
 
-    osd_a, osd_b, osd_n, osd_r = 0x43A21A70, 0x43A3CE90, 644, 68
-    ta = bytearray(img[osd_a - BASE:osd_a - BASE + osd_n * osd_r])
-    for idx in range(osd_n):
-        if struct.unpack_from('<I', ta, idx * osd_r + 56)[0] == 0x1F41:
-            struct.pack_into('<4h', ta, idx * osd_r + 32, 252, 368, 414, 450)
-    img[osd_a - BASE:osd_a - BASE + osd_n * osd_r] = ta
-    img[osd_b - BASE:osd_b - BASE + osd_n * osd_r] = ta
-
-    # Portrait V50 layout + liveplan/livefbh + meta handler + V52/V53 overlays + crop/aspect
-    v50_layout = load_mod('z8ext_v50_layout', portrait_tools / 'video_layout_v2.py')
-    for address, fields, landscape, _ in v50_layout.rows(stock):
-        if any(fields[8:10]) or not any(fields[6:8]):
-            continue
-        packed = struct.pack('<4h', *v50_layout.portrait_rect(fields[14], landscape))
-        for delta in (0, 0x1B420):
-            at = address + delta + 32 - BASE
-            img[at:at + 8] = packed
-    hist_s, hist_e = 0x4041B248 - BASE, 0x4041B2C4 - BASE
-    assert bytes(img[hist_s:hist_e]) == stock[hist_s:hist_e]
-    img[hist_s:hist_e] = HIST_CODE_V50
-    ledger.step('module:portrait-video', img)
-
-    with tempfile.TemporaryDirectory() as td:
-        tdp = Path(td)
-        for src_name, cave, hook, orig_hex, is_bl, defs in [
-            ('liveplan.S', 0x401FD000, 0x402F3264, '092c4029', False, ['--defsym=fw_resume=0x402f3268']),
-            ('livefbh.S',  0x401FD100, 0x402F3C54, '086d1c12', True,  []),
-        ]:
-            code = assemble_flat(live_clang, REPO_ROOT / 'modules/live-photo/legacy' / src_name, cave, defs, tdp)
-            assert img[hook - BASE:hook - BASE + 4].hex() == orig_hex
-            assert len(code) <= 0x100 and not any(img[cave - BASE:cave - BASE + len(code)])
-            img[cave - BASE:cave - BASE + len(code)] = code
-            img[hook - BASE:hook - BASE + 4] = enc_branch(hook, cave, link=is_bl)
-
-        mp = tdp / 'meta.s'
-        mp.write_text('.text\nmov w10, #0x7461\nmovk w10, #0x6d65, lsl #16\ncmp w0, w10\nmov w0, #6\ncsel w0, wzr, w0, eq\nret\n')
-        mcode2 = assemble_flat(live_clang, mp, 0x401FD200, [], tdp)
-        assert img[0x40CEA514 - BASE:0x40CEA514 - BASE + 4].hex() == 'e0071f32'
-        img[0x401FD200 - BASE:0x401FD200 - BASE + len(mcode2)] = mcode2
-        img[0x40CEA514 - BASE:0x40CEA514 - BASE + 4] = enc_branch(0x40CEA514, 0x401FD200, link=True)
-    ledger.step('module:live-photo', img)
-
-    p52_dir = REPO_ROOT / 'modules/portrait-video/overlay52'
-    sys.path.insert(0, str(p52_dir))
-    import apply_portrait52 as ap52_mod
-    import lcd_layout as lcd52_mod
-    pre_p52 = bytes(img)
-    ap52_mod.PIN = sha256_bytes(pre_p52)
-    p52_edits = ap52_mod.make_edits(pre_p52)
-    for x in lcd52_mod.plan(pre_p52):
-        a = x['address']
-        old_rec = pre_p52[a - BASE:a - BASE + 68]
-        new_rec = bytearray(old_rec)
-        struct.pack_into('<4h', new_rec, 32, *x['new'])
-        p52_edits.append(dict(x, address=hex(a), expected=old_rec.hex(), replacement=bytes(new_rec).hex()))
-    for e in p52_edits:
-        o = int(e['address'], 16) - BASE
-        assert bytes(img[o:o + 68]) == bytes.fromhex(e['expected'])
-        img[o:o + 68] = bytes.fromhex(e['replacement'])
-
-    p53_dir = REPO_ROOT / 'modules/portrait-video/overlay53'
-    sys.path.insert(0, str(p53_dir))
-    import portrait53 as p53_mod
-    pre_p53 = bytes(img)
-    p53_mod.PIN = sha256_bytes(pre_p53)
-    img_p53, _ = p53_mod.apply(pre_p53, pre_p53)
-    img = bytearray(img_p53)
-
-    # crop_fix + NFP-aware aspect_fix
-    crop_dir = REPO_ROOT / 'modules/portrait-video/crop-fix'
-    with tempfile.TemporaryDirectory() as td:
-        tdp = Path(td)
-        crop_payload = assemble_flat(live_clang, crop_dir / 'crop_fix.S', 0x4019FF40, ['--defsym=fw_crop_resume=0x40cf7d0c'], tdp)
-        assert len(crop_payload) <= 128 and not any(img[0x4019FF40 - BASE:0x4019FFC0 - BASE])
-        assert img[0x40CF7D08 - BASE:0x40CF7D0C - BASE] == bytes.fromhex('692a0079')
-        img[0x4019FF40 - BASE:0x4019FF40 - BASE + len(crop_payload)] = crop_payload
-        img[0x40CF7D08 - BASE:0x40CF7D0C - BASE] = enc_branch(0x40CF7D08, 0x4019FF40, link=False)
-
-        aspect_src = crop_dir / ('aspect_fix.S' if plan['compat_nfp_enabled'] else 'aspect_fix_stock.S')
-        aspect_payload = assemble_flat(live_clang, aspect_src, 0x4019FFC0, [], tdp)
-        assert len(aspect_payload) <= 64 and not any(img[0x4019FFC0 - BASE:0x401A0000 - BASE])
-        img[0x4019FFC0 - BASE:0x4019FFC0 - BASE + len(aspect_payload)] = aspect_payload
-        img[0x407138D0 - BASE:0x407138D4 - BASE] = enc_branch(0x407138D0, 0x4019FFC0, link=False)
-    ledger.step('module:portrait-video', img)
+    # Crop and aspect fixes are for the Live Photo frame sizes, independently of vertical video.
+    if live_enabled:
+        crop_dir = REPO_ROOT / 'modules/portrait-video/crop-fix'
+        with tempfile.TemporaryDirectory() as td:
+            aspect = 'aspect_fix.S' if plan['compat_nfp_enabled'] else 'aspect_fix_stock.S'
+            for src, hook, defs in [
+                ('crop_fix.S', 0x40CF7D08, ['--defsym=fw_crop_resume=0x40cf7d0c']),
+                (aspect, 0x407138D0, []),
+            ]:
+                if hook == 0x40CF7D08:
+                    assert img[hook - BASE:hook - BASE + 4].hex() == '692a0079'
+                measured = assemble_flat(live_clang, crop_dir / src, BASE, defs, Path(td))
+                start = early.alloc('live-photo', Path(src).stem, len(measured), 8)
+                code = assemble_flat(live_clang, crop_dir / src, start, defs, Path(td))
+                assert len(code) == len(measured) and not any(img[start - BASE:start - BASE + len(code)])
+                img[start - BASE:start - BASE + len(code)] = code
+                img[hook - BASE:hook - BASE + 4] = enc_branch(hook, start, link=False)
+        ledger.step('module:live-photo', img)
 
     # EVF Pool #6 superset (0x1C2000) + C64 i-menu UI + optional XM6 DSP
     for addr, old_ws, new_w in [
@@ -1296,18 +1393,22 @@ def run_build(
         struct.pack_into('<I', img, off, new_w)
     ledger.step('core', img)
 
-    patch_c64_ui = load_mod('z8ext_patch_c64_ui', c64_tools / 'patch_c64_imenu_ui.py')
-    patch_c64_ui.apply(img)
-    ledger.step('module:c64-slots', img)
+    if c64_enabled:
+        import patch_c64_imenu_ui
+        ui = patch_c64_imenu_ui.apply(img, slots['layout'], slots['ui_base'])
+        ui_symbols = ui['rx_cave']['code']['symbols']
+        ledger.step('module:c64-slots', img)
 
     core2 = load_mod('z8ext_core2', CORE2)
-    if plan['xm6_dsp_enabled']:
-        patch_xm6 = load_mod('z8ext_patch_xm6', REPO_ROOT / 'modules/filmsim-hdf/patch_xm6_elf0_stage0.py')
-        xm6_meta = patch_xm6.apply(img, payload_dir=REPO_ROOT / 'modules/filmsim-hdf/xm6_coexist')
+    use_pose = 'pose18' in plan['zone_modules']
+    if plan['xm6_dsp_enabled'] and photo_enabled:
+        patch_xm6 = load_mod('z8ext_patch_xm6', REPO_ROOT / 'core/runtime/photo/patch_xm6_elf0_stage0.py')
+        xm6_meta = patch_xm6.apply(img, payload_dir=REPO_ROOT / 'core/runtime/photo/xm6_coexist')
         patch_xm6.verify(img, xm6_meta)
-        ledger.step('module:filmsim-hdf', img)
-        core2.apply(img)
-        ledger.step('module:face-priority', img)
+        ledger.step('core', img)
+    if plan['xm6_dsp_enabled'] and af_runtime:
+        core2.apply(img, pose=use_pose)
+        ledger.step('core', img)
 
     # Pure-EL1 z8_display_lib (0x401A0000..0x401A3000) + cardslot (0x401FE300).
     # pb-fix37 (0x40196000..0x4019F020) is linked in Stage 1 right after payload.elf
@@ -1316,7 +1417,7 @@ def run_build(
     # Stage 1 relocates to the exact linked pb_output_* targets.
     use_z8ui_lvgl = (plan.get('ui_backend') == 'lvgl')
     display_flags = (
-        (['-DZ8_UI_DIRECT_PAINT=1'] if ui_direct_paint else [])
+        selection_flags + (['-DZ8_UI_DIRECT_PAINT=1'] if ui_direct_paint else [])
         + (['-DZ8_UI_LVGL=1'] if use_z8ui_lvgl else [])
     )
     common_cflags = [
@@ -1420,7 +1521,7 @@ SECTIONS {
     print(f'  [Stage 0 DONE] stage0.main SHA-256 = {sha256_bytes(img)}', flush=True)
 
     # ── Stage 1: Modular Pure-EL1 Payload (LUT enabled OR zero-overhead stub) ──
-    print(f"=== [Stage 1] Compiling modular EL1 payload (lut-3d={'ON' if plan['lut_3d_enabled'] else 'STUB'}, usb-diag={'ON' if plan.get('usb_diag_enabled') else 'OFF/STUB'}, automatic placement={', '.join(plan['zone_modules']) or 'none'}) ===", flush=True)
+    print(f"=== [Stage 1] Compiling modular EL1 payload (lut-engine={'ON' if 'lut-engine' in plan['core_services'] else 'STUB'}, usb-diag={'ON' if plan.get('usb_diag_enabled') else 'OFF/STUB'}, automatic placement={', '.join(plan['enabled_modules']) or 'none'}) ===", flush=True)
     s1 = out / 'stage1'
     obj = s1 / 'objects'
     obj.mkdir(parents=True, exist_ok=True)
@@ -1430,7 +1531,7 @@ SECTIONS {
     filmsim_dir = REPO_ROOT / 'modules/filmsim-hdf'
     filmsim_src = filmsim_dir / 'src'
     layer0_dir = REPO_ROOT / 'core/layer0'
-    lut_core_dir = REPO_ROOT / 'modules/lut-3d/lut_core'
+    lut_core_dir = REPO_ROOT / 'core/runtime/lut'
     lut_menu_dir = REPO_ROOT / 'modules/lut-3d/lut_menu'
     ext_menu_dir = REPO_ROOT / 'core/runtime/ext_menu'
     c64_src_dir = REPO_ROOT / 'modules/c64-slots/src'
@@ -1443,7 +1544,7 @@ SECTIONS {
     fp_src = REPO_ROOT / 'modules/face-priority'
     fp_ui = fp_src / 'ui'
 
-    # 1a. FilmSim/HDF 15 units
+    # 1a. Link only the units produced by the current FilmSim recipe.
     env_fs = dict(
         os.environ,
         FILMSIM_SRC=str(filmsim_src), SRC_FIX37_DIR=str(live_src),
@@ -1451,7 +1552,16 @@ SECTIONS {
         CORE_INC_DIR=str(inc_dir), DISPLAY_INC_DIR=str(disp_inc),
         OUT_DIR=str(obj), CC=live_clang,
     )
-    subprocess.run(['bash', str(filmsim_dir / 'build_filmsim_objs.sh')], env=env_fs, check=True)
+    filmsim_objs = [obj / 'filmsim_19-live_scale_neon.c.o']
+    if photo_enabled:
+        subprocess.run(['bash', str(photo_dir / 'build_photo_objs.sh'), *selection_flags],
+                       env=env_fs, check=True)
+        for name in (obj / 'filmsim.list').read_text().splitlines():
+            o = obj / name
+            if name.startswith('photo_'):
+                cc_pool.sources[o] = photo_dir / name.split('-', 1)[1][:-2]
+            filmsim_objs.append(o)
+        filmsim_objs.sort()
 
     # 1b. NEON scaler
     cc_pool.add([
@@ -1465,23 +1575,36 @@ SECTIONS {
         '-o', str(obj / 'filmsim_19-live_scale_neon.c.o'),
     ], obj / 'filmsim_19-live_scale_neon.c.o')
 
-    # 1c. Live Photo 21 units
+    # 1c. Live Photo, including the movie and playback callbacks.
     live_units = [
         'runtime.c', 'hooks.S',
         'capture/live_capture.c', 'capture/native_capture.c', 'capture/live_stream.c',
         'ui/live_ui.c',
         'codec/live_w5enc.c', 'codec/live_h264_idr.c', 'codec/live_mov.c', 'codec/live_jpeg.c',
-        'codec/live_transaction.c', 'codec/mp_pack.c', 'codec/native_files.c', 'codec/au_ring.c',
+        'codec/live_transaction.c', 'codec/mp_pack.c', 'codec/au_ring.c',
         'codec/preview_writer.c', 'codec/preview_reader.c', 'codec/live_hevc.c',
         'audio/live_audio.c', 'audio/live_audio_mov.c', 'audio/live_audio_native.c',
         'audio/live_audio_z8.c', 'audio/live_shutter_z8.c',
     ]
     live_objs = []
+    if live_enabled:
+        legacy = live_src.parent / 'legacy'
+        movie_obj = obj / 'live_movie_hook.c.o'
+        live_objs.append(movie_obj)
+        cc_pool.add([movie_clang, '--target=aarch64-none-elf', '-ffreestanding', '-fno-builtin',
+                     '-fno-stack-protector', '-mgeneral-regs-only', '-fno-pic', '-O1',
+                     '-c', str(legacy / 'movie_hook.c'), '-o', str(movie_obj)], movie_obj)
+        for name in ('liveplan.S', 'livefbh.S'):
+            helper = obj / f'live_{name}.o'
+            live_objs.append(helper)
+            cc_pool.add([live_clang, '--target=aarch64-none-elf', '-c', str(legacy / name), '-o', str(helper)], helper)
+    wav_flags = ['-DZ8_CARD_WAV=1'] if plan.get('compat_wav_enabled') else []
     for rel in live_units:
         o = obj / ('live_' + rel.replace('/', '_') + '.o')
         live_objs.append(o)
         cc_pool.add([
-            live_clang, *display_flags, '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-Oz', '-moutline',
+            live_clang, *display_flags, *(wav_flags if rel == 'ui/live_ui.c' else []),
+            '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-Oz', '-moutline',
             '-ffreestanding', '-fno-builtin',
             '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
             '-ffunction-sections', '-fdata-sections', '-mgeneral-regs-only', '-mstrict-align',
@@ -1495,10 +1618,10 @@ SECTIONS {
             '-I', str(filmsim_src / 'runtime'), '-I', str(filmsim_src / 'include'),
             '-c', str(live_src / rel), '-o', str(o),
         ], o)
-    filmsim_objs = sorted({*obj.glob('filmsim_*.o'), obj / 'filmsim_19-live_scale_neon.c.o'})
 
     # 1d. Core Layer 0 + optional LUT-3D (or zero-overhead stub)
     b1_common = [
+        *selection_flags,
         '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-std=c11', '-ffreestanding', '-fno-builtin',
         '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
         '-ffunction-sections', '-fdata-sections', '-mstrict-align', '-mno-outline-atomics',
@@ -1520,7 +1643,7 @@ SECTIONS {
     cc_pool.add([live_clang, '--target=aarch64-none-elf', '-c', str(layer0_dir / 'lut_hooks.S'),
                  '-o', str(o_hooks)], o_hooks)
 
-    if plan['lut_3d_enabled']:
+    if 'lut-engine' in plan['core_services']:
         for rel in ('cube.c', 'cube_frame.c', 'layer0_color.c', 'lut_runtime.c'):
             o = obj / f'v71r7_b1_{rel}.o'
             b1_objs.append(o)
@@ -1531,16 +1654,21 @@ SECTIONS {
             b1_objs.append(o)
             cc_pool.add([live_clang, opt, '-moutline', *b1_common, '-c', str(lut_core_dir / rel), '-o', str(o)], o)
         b2_flags = [
+            *selection_flags,
             '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-Oz', '-moutline', '-std=c11', '-ffreestanding', '-fno-builtin',
             '-fno-pic', '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
             '-ffunction-sections', '-fdata-sections', '-mgeneral-regs-only', '-mstrict-align',
             '-mno-outline-atomics', '-Wall', '-Wextra', '-Werror',
             '-I', str(inc_dir), '-I', str(layer0_dir), '-I', str(lut_core_dir), '-I', str(lut_menu_dir),
         ]
-        for rel in ('photo_catalog.c', 'photo_journal.c', 'photo_ui.c', 'photo_worker.c', 'photo_menu_ro_tables.c'):
+        units = [lut_core_dir / rel for rel in ('photo_catalog.c', 'photo_journal.c', 'photo_text.c', 'photo_worker.c')]
+        if plan['lut_3d_enabled']:
+            units.extend(lut_menu_dir / rel for rel in ('photo_ui.c', 'photo_menu_ro_tables.c'))
+        for src in units:
+            rel = src.name
             o = obj / f'v71r7_b2_{rel}.o'
             b2_objs.append(o)
-            cc_pool.add([live_clang, *b2_flags, '-c', str(lut_menu_dir / rel), '-o', str(o)], o)
+            cc_pool.add([live_clang, *b2_flags, '-c', str(src), '-o', str(o)], o)
     else:
         o_stub = obj / 'v71r7_b1_lut_stub.c.o'
         b1_objs.append(o_stub)
@@ -1565,11 +1693,13 @@ SECTIONS {
         '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-Oz', '-std=c11', '-ffreestanding', '-fno-builtin',
         '-fno-pic', '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
         '-ffunction-sections', '-fdata-sections', '-mgeneral-regs-only', '-mstrict-align',
+        *wav_flags,
         '-moutline', '-mno-outline-atomics', '-Wall', '-Wextra', '-Werror',
         '-I', str(ext_menu_dir), '-I', str(REPO_ROOT / 'core/ui'), '-I', str(c64_src_dir), '-I', str(sq_src_dir),
         '-I', str(ptp_src_dir), '-I', str(inc_dir), '-I', str(disp_inc), '-I', str(REPO_ROOT / 'core/font/include'),
         '-I', str(filmsim_src / 'include'), '-I', str(layer0_dir), '-I', str(lut_core_dir),
         '-I', str(live_src / 'ui'), '-I', str(live_src / 'codec'), '-I', str(live_src / 'codec/freestanding'),
+        '-I', str(filmsim_src / 'runtime'), '-I', str(live_src), '-I', str(live_src / 'capture'),
         '-I', str(fp_src), '-I', str(fp_src / 'include'), '-I', str(fp_src / 'integration'),
         '-I', str(fp_src / 'xm6_neupro'), '-I', str(fp_src / 'reid_engine'),
         '-I', str(fp_src / 'a1a'), '-I', str(fp_ui),
@@ -1579,27 +1709,31 @@ SECTIONS {
     # The optional NFP patch changes the video row order and event addresses.
     # Compile the tables from this build's Stage 0, never from another profile.
     stage0_bytes = s0_main.read_bytes()
-    gen_sq = load_mod('z8ext_gen_sq', sq_src_dir / 'gen_sq_native_tables.py')
-    tile_pack = load_mod('z8ext_tiles', sq_src_dir / 'pack_tiles.py')
-    if tile_pack.generate() != (sq_src_dir / 'sq_tiles.h').read_text():
-        raise ValueError('S&Q icon atlas is stale. Run pack_tiles.py')
-    gen_sq.verify_preimages(stage0_bytes)
-    gen_sq.video_source(stage0_bytes, plan['compat_nfp_enabled'])
     sq_tables = s1 / 'sq_native_ro_tables.c'
-    sq_tables.write_text(gen_sq.generate_c(stage0_bytes), encoding='utf-8')
+    if sq_enabled:
+        gen_sq = load_mod('z8ext_gen_sq', sq_src_dir / 'gen_sq_native_tables.py')
+        tile_pack = load_mod('z8ext_tiles', sq_src_dir / 'pack_tiles.py')
+        if tile_pack.generate() != (sq_src_dir / 'sq_tiles.h').read_text():
+            raise ValueError('S&Q icon atlas is stale. Run pack_tiles.py')
+        gen_sq.verify_preimages(stage0_bytes)
+        gen_sq.video_source(stage0_bytes, plan['compat_nfp_enabled'])
+        sq_tables.write_text(gen_sq.generate_c(stage0_bytes), encoding='utf-8')
     ext_objs: list[Path] = []
     ext_c_srcs: list[Path] = [
+        *([REPO_ROOT / 'core/ui/z8_ui.c', *(REPO_ROOT / src for src in ui_page_sources())] if use_z8ui_lvgl else []),
         ext_menu_dir / 'ext_cfg.c',
         ext_menu_dir / 'ext_menu_ui.c',
         ext_menu_dir / 'ext_menu_ro_tables.c',
-        REPO_ROOT / 'core/ui/z8_ui.c',
-        *(REPO_ROOT / src for src in ui_page_sources()),
-        c64_src_dir / 'slotcard.c',
-        live_src / 'codec/pair_journal.c',
+        *([c64_src_dir / 'slotcard.c'] if 'c64-slots' in enabled else []),
+        *([REPO_ROOT / 'core/runtime/af_absent.c'] if not face_enabled else []),
+        REPO_ROOT / 'core/runtime/media/dispatch.c',
+        *([photo_dir / 'pool_hooks.c', photo_dir / 'native_files.c'] if live_enabled or photo_enabled else []),
+        REPO_ROOT / 'core/runtime/media/input.c',
+        REPO_ROOT / 'core/runtime/media/motion_reader.c',
+        *media_selection.stub_sources(REPO_ROOT, plan),
+        *([live_src / 'codec/pair_journal.c'] if live_enabled else []),
         (ptp_src_dir / 'z8_nf_ptp.c') if plan.get('usb_diag_enabled') else (ptp_stub_dir / 'usb_diag_stub.c'),
-        sq_src_dir / 'sq_engine.c',
-        sq_src_dir / 'sq_native_ui.c',
-        sq_tables,
+        *([sq_src_dir / 'sq_engine.c', sq_src_dir / 'sq_native_ui.c', sq_tables] if sq_enabled else []),
         fp_src / 'integration/z8_xm6_c2_probe.c',
         *([] if plan.get('bird_af_enabled') else [REPO_ROOT / 'modules/bird-af/stub/bird_af_stub.c']),
     ]
@@ -1607,14 +1741,29 @@ SECTIONS {
     for src_p in ext_c_srcs:
         o = obj / f'v71nf_ext_{src_p.name}.o'
         ext_objs.append(o)
-        cc_pool.add([live_clang, *ext_flags, *(bird_ui if src_p.name == 'ext_menu_ui.c' else []), '-c', str(src_p), '-o', str(o)], o)
-    ext_asm_srcs = [sq_src_dir / 'sq_hooks.S']
+        ui_flags = []
+        if src_p.name == 'no_live.c' and not plan.get('usb_diag_enabled'):
+            ui_flags.append('-DZ8_NO_USB_DIAG=1')
+        if src_p.name == 'ext_cfg.c' and use_pose:
+            ui_flags += ['-DZ8_WITH_POSE18=1', '-I', str(REPO_ROOT / 'modules/pose18/include')]
+        if src_p.name == 'ext_menu_ui.c':
+            ui_flags += features.settings_flags(selected)
+            ui_flags.append(f'-DZ8_MENU_BUILD="{version}.{tag}"')
+            if plan.get('bird_af_enabled'):
+                ui_flags.append('-DZ8_BIRD_AF')
+        cc_pool.add([live_clang, *ext_flags, *ui_flags, '-c', str(src_p), '-o', str(o)], o)
+    ext_asm_srcs = [REPO_ROOT / 'core/runtime/media/dispatch.S', REPO_ROOT / 'core/runtime/media/input.S']
+    if face_enabled:
+        ext_asm_srcs.append(fp_ui / 'fp_f2_hooks.S')
+    if sq_enabled:
+        ext_asm_srcs.append(sq_src_dir / 'sq_hooks.S')
     if plan.get('usb_diag_enabled'):
         ext_asm_srcs.insert(0, ptp_src_dir / 'z8_nf_ptp_trampoline.S')
     for asm_p in ext_asm_srcs:
         o = obj / f'v71nf_ext_{asm_p.name}.o'
         ext_objs.append(o)
-        cc_pool.add([live_clang, '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-c', str(asm_p), '-o', str(o)], o)
+        cc_pool.add([live_clang, '--target=aarch64-none-elf', '-mcpu=cortex-a53',
+                     *selection_flags, '-I', str(inc_dir), '-c', str(asm_p), '-o', str(o)], o)
 
     # Native Photo f2 Custom Controls (.fp_f2_menu) + P0 Re-ID (.face_reid_p0)
     fpf2_objs: list[Path] = []
@@ -1627,8 +1776,11 @@ SECTIONS {
     reid_p0_objs.append(o_fgeom)
     cc_pool.add([live_clang, *ext_flags, '-c', str(aio_src / 'z8_face_geom_v2.c'), '-o', str(o_fgeom)], o_fgeom)
 
-    # 1e2. AI AF + VIP Face Priority units (.ai_core, .face_ux, .ai_ext, .af_r113, .birdnp_v2, .face_vault, .af_aux, .face_ux_grid, .face_reid_p0, .face_ux_font, .face_ux_p0, .r463_ext)
+    # 1e2. AI AF and VIP Face Priority use the shared feature zone.
+    pose_flags = ['-DZ8_WITH_POSE18=1', '-I', str(REPO_ROOT / 'modules/pose18/include')] if use_pose else []
     fp_common = [
+        *selection_flags,
+        *pose_flags,
         '-DZ8_ENROLL_DETAIL=1',
         '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-std=c11', '-ffreestanding', '-fno-builtin',
         '-fno-pic', '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
@@ -1641,9 +1793,11 @@ SECTIONS {
     ]
     aicore_objs: list[Path] = []
     for src_p, flags_u in [
-        (fp_ui / 'z8_ai_bluebox.c', ext_flags),
+        (fp_ui / 'z8_ai_bluebox.c', [*ext_flags, *pose_flags]),
         (fp_src / 'el1_hook/z8_faceprio_hook.c', ['-Oz', '-mgeneral-regs-only', *fp_common]),
         (fp_src / 'integration/z8_faceprio_worker.c', ['-Oz', '-mgeneral-regs-only', *fp_common]),
+        *([(REPO_ROOT / 'core/runtime/af/worker.c', ['-Oz', '-mgeneral-regs-only', *fp_common])]
+          if af_runtime and not face_enabled else []),
         (fp_src / 'reid_engine/z8_nv12_crop.c', ['-Oz', '-mgeneral-regs-only', *fp_common]),
         (fp_src / 'reid_engine/z8_reid_engine.c', ['-Oz', '-mgeneral-regs-only', *fp_common]),
         (fp_src / 'a1a/z8_land5_int8.c', ['-Oz', '-mgeneral-regs-only', '-DZ8_BAREMETAL_NEON_ONLY', *fp_common]),
@@ -1656,15 +1810,18 @@ SECTIONS {
         o = obj / f'v71nf_aicore_{src_p.name}.o'
         aicore_objs.append(o)
         cc_pool.add([live_clang, *flags_u, '-c', str(src_p), '-o', str(o)], o)
-    for asm_p in (fp_ui / 'z8_ai_bluebox_trampoline.S', fp_src / 'el1_hook/z8_faceprio_trampoline.S', fp_src / 'el1_hook/z8_live_picture.S'):
+    for asm_p in (fp_ui / 'z8_ai_bluebox_trampoline.S', fp_src / 'el1_hook/z8_faceprio_trampoline.S',
+                  fp_src / 'el1_hook/z8_live_picture.S'):
         o = obj / f'v71nf_aicore_{asm_p.name}.o'
         aicore_objs.append(o)
-        cc_pool.add([live_clang, '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-c', str(asm_p), '-o', str(o)], o)
+        cc_pool.add([live_clang, '--target=aarch64-none-elf', '-mcpu=cortex-a53', *selection_flags, '-c', str(asm_p), '-o', str(o)], o)
     o_p0_reid = obj / 'v71nf_reid_p0_reid_body_fsm.c.o'
     reid_p0_objs.append(o_p0_reid)
     cc_pool.add([live_clang, '-Oz', '-mgeneral-regs-only', *fp_common, '-c', str(fp_src / 'p0_reid_body_fsm.c'), '-o', str(o_p0_reid)], o_p0_reid)
 
     aio_common = [
+        *selection_flags,
+        *pose_flags,
         '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-std=c11', '-ffreestanding', '-fno-builtin',
         '-fno-pic', '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
         '-ffunction-sections', '-fdata-sections', '-mstrict-align', '-moutline', '-mno-outline-atomics',
@@ -1679,7 +1836,7 @@ SECTIONS {
         o = obj / f'v71nf_aiext_{s_name}.o'
         aiext_objs.append(o)
         cc_pool.add([live_clang, '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-c', str(aio_src / s_name), '-o', str(o)], o)
-    for aio_rel in ('z8_ai_async_loader.c', 'z8_ipu_oneshot_snap.c', 'z8_subject_policy_v2.c',
+    for aio_rel in ('z8_ai_async_loader.c', 'z8_ipu_oneshot_snap.c', 'z8_subject_policy_v2.c', 'z8_people_keep.c', 'z8_people_link.c',
                     'z8_allinone_probe.c', 'z8_route_b_loader.c', 'z8_cv_thresh.c'):
         o = obj / f'v71nf_aiext_{aio_rel}.o'
         aiext_objs.append(o)
@@ -1705,7 +1862,9 @@ SECTIONS {
         s3_fonts = s3 / 'fonts'
         s3_fonts.mkdir(parents=True, exist_ok=True)
         font_zh = REPO_ROOT / 'core/font-cjk'
-        shown_map = features.shown_characters(REPO_ROOT, manifests)
+        # Keep the baseline font inventory when the optional pose UI is absent.
+        font_manifests = manifests if use_pose else {m: v for m, v in manifests.items() if m != 'pose18'}
+        shown_map = features.shown_characters(REPO_ROOT, font_manifests)
         if use_z8ui_lvgl:
             shown_map = features.merge_shown_characters(
                 shown_map,
@@ -1730,13 +1889,9 @@ SECTIONS {
             ], check=True)
             font_stamp.write_text(font_key + '\n', encoding='utf-8')
         face_index_args = ['--extra', str(s3_fonts)]
-        # A character the camera cannot draw is a build error, not a blank on the screen.
-        gen_ext = load_mod('z8ext_gen_ext', ext_menu_dir / 'gen_ext_menu_tables.py')
-        gen_ext.audit_stage3_cjk_glyphs(stock_main_path.read_bytes(),
-                                        gen_ext.menu_text_sources() + features.label_source(selected),
-                                        s3_fonts / 'cjk_ext_1.hif', s3_fonts / 'cjk_ext_2.hif')
-    subprocess.run([sys.executable, '-B', str(REPO_ROOT / 'core/font-cjk/face_outlines.py'),
-                    str(stock_main_path), str(obj / 'face_hif.h'), *face_index_args], check=True)
+    if face_enabled:
+        subprocess.run([sys.executable, '-B', str(REPO_ROOT / 'core/font-cjk/face_outlines.py'),
+                        str(stock_main_path), str(obj / 'face_hif.h'), *face_index_args], check=True)
     enrux_objs = [obj / 'v71nf_enrux_z8_enroll_hud_card.c.o']
     cc_pool.add([live_clang, *ext_flags, '-DZ8_FACE_HIF', '-I', str(obj), '-c', str(fp_ui / 'z8_enroll_hud_card.c'), '-o', str(enrux_objs[0])], enrux_objs[0])
     fv_objs: list[Path] = []
@@ -1753,29 +1908,42 @@ SECTIONS {
         core2_hd_objs.append(o)
         cc_pool.add([live_clang, '-Oz', '-mgeneral-regs-only', *aio_common, '-c', str(src_p), '-o', str(o)], o)
 
-    # Birds: all units keep -mstrict-align (EL1 uncached DRAM safety), and only the scalar ones run in hooks of any task.
-    # No frame records (-fomit-frame-pointer): nothing in the firmware walks them.
+    # Bird AF uses the integer-only AAPCS64 soft-float PCS in every unit.
+    # Public callbacks take only integer and pointer arguments. Keep strict
+    # alignment on the uncached planes and preserve every FP rounding point.
     bird_objs: list[Path] = []
     bird_common = [f for f in aio_common if f != '-std=c11'] + ['-std=gnu17']
+    bird_uflags = ['-Oz', '-mgeneral-regs-only', '-mabi=aapcs-soft',
+                   '-ffp-contract=off', '-fno-math-errno', '-fomit-frame-pointer']
     for name in BIRD_AF_UNITS if plan.get('bird_af_enabled') else ():
         o = obj / f'v71nf_bird_{Path(name).name}.o'
         bird_objs.append(o)
         if name.endswith('.S'):
-            bird_flags = ['--target=aarch64-none-elf', '-mcpu=cortex-a53', *(['-DZ8_SPAF'] if (plan['compat_spaf_enabled'] or plan.get('bird_spaf_gates') or bird_spaf_gates) else [])]
-        elif name in BIRD_AF_SCALAR:
-            bird_flags = [*bird_common, '-Oz', '-mgeneral-regs-only']
-        elif name in BIRD_AF_LOOPS:
-            bird_flags = [*bird_common, '-O2', '-ffp-contract=off', '-fno-math-errno', '-fomit-frame-pointer', '-fno-unroll-loops', '-mno-outline']
-        else:
-            bird_flags = [*bird_common, '-Oz', '-ffp-contract=off', '-fno-math-errno', '-fomit-frame-pointer']
-        cc_pool.add([live_clang, *bird_flags, '-c', str(REPO_ROOT / 'modules/bird-af' / name), '-o', str(o)], o)
+            cc_pool.add([live_clang, '--target=aarch64-none-elf', '-mcpu=cortex-a53',
+                         *(['-DZ8_SPAF'] if (plan['compat_spaf_enabled'] or plan.get('bird_spaf_gates') or bird_spaf_gates) else []),
+                         '-c', str(REPO_ROOT / 'modules/bird-af' / name), '-o', str(o)], o)
+            continue
+        cc_pool.add([
+            live_clang, *bird_uflags, *bird_common,
+            '-c', str(REPO_ROOT / 'modules/bird-af' / name), '-o', str(o),
+        ], o)
 
     zone_objs: dict[str, list[Path]] = {}
     for mid in zone_modules:
         directory = REPO_ROOT / 'modules' / mid
+        if mid == 'airdrop':
+            subprocess.run([sys.executable, '-B', str(directory / 'stock_keys.py'),
+                            str(stock_main_path), str(obj / 'airdrop_keys.h')], check=True)
+            if plan['font_cjk_enabled']:
+                subprocess.run([sys.executable, '-B', str(directory / 'hif_font.py'), str(stock_main_path),
+                                str(s3_fonts), str(obj / 'airdrop_hif.h')], check=True)
         zone_objs[mid] = [obj / unit_object(mid, unit) for unit in manifests[mid]['units']]
         for unit, o in zip(manifests[mid]['units'], zone_objs[mid]):
             command = compile_command(live_clang, directory, manifests[mid], unit, inc_dir, o)
+            if mid == 'airdrop' and unit == 'src/z8_airdrop_ui.c':
+                command[1:1] = ['-include', str(obj / 'airdrop_keys.h')]
+                if plan['font_cjk_enabled']:
+                    command[1:1] = ['-DZ8_AD_HIF', '-I', str(obj)]
             cc_pool.add(command, o)
             o.with_suffix('.ll').unlink(missing_ok=True)
             if unit.endswith('.c'):
@@ -1797,7 +1965,10 @@ SECTIONS {
     feature_sources = [*(REPO_ROOT / 'core/runtime/features' / name for name in FEATURE_UNITS), feature_tables, absent_exports]
     feature_objs = [obj / f'{CORE_PREFIX}_{src.name}.o' for src in feature_sources]
     for src, o in zip(feature_sources, feature_objs):
-        cc_pool.add(compile_command(live_clang, src.parent, {'include': []}, src.name, inc_dir, o), o)
+        command = compile_command(live_clang, src.parent, {'include': []}, src.name, inc_dir, o)
+        if src.name in FEATURE_UNITS:
+            command[1:1] = features.settings_flags(selected)
+        cc_pool.add(command, o)
     boot_objs = [obj / f'bootzone_{name}.o' for name in BOOT_ZONE_UNITS]
     for name, o in zip(BOOT_ZONE_UNITS, boot_objs):
         boot_dir = REPO_ROOT / 'core/runtime/boot_zone'
@@ -1809,7 +1980,7 @@ SECTIONS {
         (fp_src / 'bodynp/z8_bodynp_runtime.c', ['-Oz', '-mgeneral-regs-only', '-DZ8_BODYNP_BAREMETAL_NEON_ONLY', *fp_common]),
         (fp_src / 'bodynp/z8_bodynp_neon.c', ['-Oz', '-fno-vectorize', '-fno-slp-vectorize', *fp_neon_common]),
         (fp_src / 'reid_engine/z8_facenp_v3_stem_neon.c', ['-Oz', '-fno-vectorize', '-fno-slp-vectorize', *fp_neon_common]),
-        (aio_src / 'z8_hd_crop_neon.c', ['-Oz', '-fno-vectorize', '-fno-slp-vectorize', *fp_neon_common]),
+        (aio_src / 'z8_hd_crop_neon.c', [*(['-DZ8_BHC_STANDALONE_NEON=1'] if not face_enabled else []), '-Oz', '-fno-vectorize', '-fno-slp-vectorize', *fp_neon_common]),
     ]:
         o = obj / f'v71nf_bnp_{src_p.name}.o'
         bodynp_objs.append(o)
@@ -1828,6 +1999,25 @@ SECTIONS {
         o = obj / f'v71nf_p0ux_{rel}.o'
         p0ux_objs.append(o)
         cc_pool.add([live_clang, *ext_flags, '-c', str(fp_ui / rel), '-o', str(o)], o)
+    generated = {sq_tables: sq_src_dir, feature_tables: REPO_ROOT / 'core', absent_exports: REPO_ROOT / 'core'}
+
+    if card_wav_tables is not None:
+        generated[card_wav_tables] = REPO_ROOT / 'modules/card-wav'
+
+    def unit_owner(o: Path) -> str:
+        if o.name.startswith(('v71nf_font_', 'v71nf_z8ui_')):
+            return 'core'
+        src = cc_pool.sources.get(o, filmsim_dir)
+        return native.owner(generated.get(src, src), REPO_ROOT)
+
+    def keep(o: Path) -> bool:
+        service = af_services.SERVICE_UNITS.get(cc_pool.sources.get(o, filmsim_dir).name)
+        if service and service not in plan['core_services']:
+            return False
+        who = unit_owner(o)
+        return (who == 'core' or who.removeprefix('module:') in enabled) and media_selection.keep_object(o.name, plan)
+
+    cc_pool.jobs = [(cmd, o) for cmd, o in cc_pool.jobs if keep(o)]
     s1_cc = cc_pool.flush()
     print(f"  [Stage 1 CC] {s1_cc['total']} units ({s1_cc['hits']} cached, {s1_cc['compiled']} compiled, {s1_cc['workers']}w) in {s1_cc['elapsed_s']}s", flush=True)
 
@@ -1866,7 +2056,7 @@ SECTIONS {
     defs = {k: s0_syms[k] for k in req_s0}
     defs.update(
         live_menu_text_resume=0x4032E134, live_system_dispatch_resume=0x40D60ECC,
-        live_old_movie_press=0x40A020C4, live_irq_resume=0x40E9083C,
+        live_plan_resume=0x402F3268, live_irq_resume=0x40E9083C,
         live_old_writer=live_old_writer_va, live_closed_resume=0x408B7C20,
         live_start_resume=0x40C26808, live_stop_resume=0x40C2681C,
         live_hold_resume=0x40C2682C, live_old_pool=0x4104356C,
@@ -1879,7 +2069,7 @@ SECTIONS {
         sq_key_hook_resume=0x41020F84, sq_imenu_enable_resume=0x404D8CD8,
         sq_imenu_tile0_resume=0x404CC4CC, sq_imenu_banner_resume=0x404D312C,
         sq_imenu_banner_chain=sq_banner_chain_va,
-        sq_c64_bmp_desc_chain=0x40B69150, sq_c64_bmp_ptr_chain=0x40B691B0,
+        sq_bmp_desc_taken=0x4032DC8C, sq_bmp_desc_resume=0x4032DC84, sq_bmp_ptr_resume=0x4032DD64,
         sq_rec_orient_lock_resume=0x4038D514, sq_muxer_b_fps_resume=0x40D212A8,
         sq_audio_mute_b_resume=0x40727C10, sq_isp_b_keep_resume=0x40D201E0,
         sq_isp_b_drop_resume=0x40D202F0, sq_nctg_fps_resume=0x406D2904,
@@ -1896,20 +2086,13 @@ SECTIONS {
         m1_rom_alloc=0x40D2C408, m1_rom_free=0x40D2C448, m1_rom_arm2dsp=0x40CB6B50,
         z8_faceprio_commit_resume=0x40FF8174, z8_enroll_s2_full_req_stock=0x40FB875C,
     )
-    excl = (
-        '*filmsim_*.o *v71r7_b1_*.o *v71r7_b2_*.o *v71nf_ext_*.o '
-        '*v71nf_fpf2_*.o *v71nf_reid_*.o *v71nf_uxgrid_*.o *v71nf_p0ux_*.o '
-        '*v71nf_aicore_*.o *v71nf_aiext_*.o *v71nf_r10_*.o *v71nf_r10m_*.o '
-        '*v71nf_enrux_*.o *v71nf_fv_*.o *v71nf_c2hd_*.o *v71nf_bnp_*.o *v71nf_bird_*.o *v71nf_font_*.o *v71nf_z8ui_*.o *v71nf_fc2z_*.o *zone_*.o *zonecore_*.o *bootzone_*.o'
-    )
-    filmsim_inc_body = (filmsim_dir / 'filmsim_section.ld.inc').read_text(encoding='utf-8')
-    filmsim_inc_body = filmsim_inc_body.replace(
-        '*filmsim_0*.o(.text*)',
-        '*v71nf_aicore_z8_sim_align.c.o(.text.sim_warp_nv12_common .text.z8_land5_align_face_64x64_rgb0) *filmsim_0*.o(.text*)',
-    ).replace(
-        '*filmsim_1*.o(.text*)',
-        '*filmsim_1*.o(.text*) *v71nf_c2hd_z8_m1_u384_arm64.c.o(.text.m1_get_state)',
-    )
+    desc_hex, ptr_hex = '6b000054', '290140f9'
+    if c64_enabled:
+        defs['z8_slots_cache_invalidate'] = slots['cache_invalidate']
+        defs['sq_c64_bmp_desc_chain'] = int(ui_symbols['hook_c64_bmp_desc'], 16)
+        defs['sq_c64_bmp_ptr_chain'] = int(ui_symbols['hook_c64_bmp_ptr'], 16)
+        desc_hex = enc_branch(0x4032DC80, defs['sq_c64_bmp_desc_chain']).hex()
+        ptr_hex = enc_branch(0x4032DD60, defs['sq_c64_bmp_ptr_chain']).hex()
     reserve = {
         b['name']: (int(b['lo'], 16), int(b['hi'], 16))
         for b in plan['banks']
@@ -1948,8 +2131,7 @@ SECTIONS {
         z8ui_objs = _compile_z8ui_objects(with_z8ui_repo, obj, live_clang, cc_pool)
         cc_pool.flush()
     for owner, objects in (
-        ('core', [*boot_objs, *feature_objs, *z8_font_objs, *z8ui_objs]),
-        ('bird-af', bird_objs),
+        ('core', [*boot_objs, *feature_objs,]),
         ('card-wav', card_wav_tbl_objs),
         *zone_objs.items(),
     ):
@@ -1965,15 +2147,15 @@ SECTIONS {
         if fixed := protected_addresses(unit_constants(o)):
             raise ValueError(f'module:card-wav: {o.name} uses the fixed addresses {", ".join(map(hex, fixed[:6]))} of the extension. '
                              'Use a symbol or a static variable')
-    stateless_prefixes = (
-        *(('v71nf_bird',) if bird_objs else ()),
-        *(('v71nf_font', 'v71nf_z8ui') if use_z8ui_lvgl else ()),
-    )
-    zone_constants = (
-        *(('.bird_f2',) if bird_objs else ()),
-        *(('.z8ui.face',) if use_z8ui_lvgl else ()),
-    )
-    zone_code, zone_state = linker_sections(zone_modules, plan['zone_start'], stateless_prefixes, zone_constants)
+    native_objs = [
+        o for o in (live_objs + filmsim_objs + b1_objs + b2_objs + ext_objs
+                    + fpf2_objs + reid_p0_objs + aicore_objs + aiext_objs
+                    + r10_objs + r10m_objs + enrux_objs + fv_objs + core2_hd_objs
+                    + bodynp_objs + face_c2_zoom_objs + uxgrid_objs + p0ux_objs + bird_objs + z8_font_objs + z8ui_objs)
+        if keep(o)
+    ]
+    native_code = native.sections({o: unit_owner(o) for o in native_objs})
+    zone_code, zone_state = linker_sections(zone_modules, plan['zone_start'], *native_code)
     zone_section = f"""
   .boot_zone {BOOT_ZONE[0]:#x} : {{
     *bootzone_*.o(.text*)
@@ -1981,444 +2163,16 @@ SECTIONS {
     *bootzone_*.o(.rodata*)
   }}
   ASSERT(. <= {BOOT_ZONE[1]:#x}, "boot_zone is full")
-{zone_code}{zone_state}"""
+"""
 
     ld1_body = f"""
 ENTRY(z8_system_dispatch)
 SECTIONS {{
-  .core2_hd 0x4018e000 : {{
-    *v71nf_c2hd_z8_c2_hd.c.o(.core2_hd.text.bhaf_b1 .core2_hd.text.bhaf_ext .core2_hd.text.bhaf_p3 .core2_hd.text.bhaf_grid .core2_hd.text.bhaf_req .text*)
-    *v71nf_ext_z8_xm6_c2_probe.c.o(.core2_hd .core2_hd.*)
-    *v71nf_c2hd_z8_m1_u384_arm64.c.o(.text.m1_restore_* .text.m1_arm_to_dsp32 .text.m1_crc32_update)
-    *v71nf_ext_ext_cfg.c.o(.text.ext_cfg_clear_lut)
-    *v71nf_aiext_z8_ai_async_loader.c.o(.text.z8_ai_loader_start_slot)
-    *live_codec_mp_pack.c.o(.af_r113.r116.mp)
-    . = ALIGN(16);
-    *v71nf_c2hd_z8_c2_hd.c.o(.core2_hd.rodata*)
-  }}
-  ASSERT(. <= 0x40195000, "core2_hd bank 0x4018E000..0x40195000 exhausted")
 {zone_section}
-  /* Series 41 + j10/k1..k5 dedicated placement in zero-collision reserve banks
-   * (MUST follow .core2_hd 0x4018e000 so lowest VMA 0x4018e000 anchors ELF file offsets!) */
-  .reserve_font_a 0x4094b000 : {{
-    *v71nf_fv_p0_vault_auto_migrate.c.o(.text* .face_vault.migrate* .rodata*)
-    *v71nf_aicore_z8_faceprio_worker.c.o(.face_vault.migrate*)
-    *v71nf_reid_z8_face_geom_v2.c.o(.text.z8_face_gallery_v2_find_same_template_dual .text.z8_face_gallery_v2_upsert_dual_gated .text.z8_face_gallery_v2_upsert_adaptive_gated .text.z8_face_gallery_v2_stamp_bundle .text.z8_face_gallery_v2_audit_bundle .text.z8_face_crop_sharpness_y .text.z8_face_gallery_v2_find_dup .text.z8_face_gallery_v2_reset_adaptive .text.z8_face_gallery_v2_add_template)
-    *v71nf_p0ux_p0_enroll_plan.c.o(.text* .face_ux* .rodata*)
-    *v71r7_b1_layer0_provider.c.o(.reserve_slot_a.l0_pvtr .reserve_slot_c.l0_pvtr .reserve_slot_c.l0_cold .reserve_slot_d.l0_pvtr)
-    *filmsim_02-z8_hdf_kernels.c.o(.rodata.hdf_srgb_lin_lo .rodata.hdf_srgb_lin_hi)
-    *v71nf_ext_*.o(.menu_help.index)
-    *v71nf_ext_*_page.c.o(.rodata.*rows)
-    *v71nf_ext_root_page.c.o(.menu_help.sc)
-    *v71nf_ext_lut_page.c.o(.menu_help.en)
-    *(.reserve_font_a .reserve_font_a.*)
-  }}
-  ASSERT(SIZEOF(.reserve_font_a) <= 0x6000, "reserve_font_a overflow")
-
-  .reserve_lang_a 0x40acfb00 : {{
-    *v71nf_reid_p0_reid_fsm.c.o(.text* .face_reid_p0* .rodata*)
-    *v71nf_reid_p0_reid_body_fsm.c.o(.face_c2_zoom .face_c2_zoom.* .text.p0_reid_classify_face_tier* .face_reid_p0.text.p0_reid_classify_face_tier*)
-    *v71nf_ext_*.o(.menu_help.sc)
-    *(.reserve_lang_a .reserve_lang_a.*)
-  }}
-  ASSERT(SIZEOF(.reserve_lang_a) <= 0x3300, "reserve_lang_a overflow")
-
-  .reserve_lang_b 0x40ad9400 : {{
-    *v71nf_aiext_z8_cv_thresh.c.o(.text.z8_cv_thresh_eval_s1)
-    *v71nf_aiext_z8_allinone_probe.c.o(.text.aio_try_start_next_queued)
-    *v71nf_aiext_z8_subject_policy_v2.c.o(.text.pol_apply_part_stabilization)
-    *v71nf_c2hd_z8_m1_u384_arm64.c.o(.text.m1_parse_diag_req .text.z8_m1_* .text.m1_active_* .text.m1_ho_* .text.m1_micro_settle .text.m1_handoff_wait_step .text.m1_get_asy .text.m1_get_ahd1 .text.m1_check_req_reload_and_safe .text.m1_arm_disarm_or_restore .text.m1_sync_summary_word .text.m1_delta_u32 .text.m1_read_menu_c2_word .text.m1_is_photo_mode_now .text.m1_str_eq .text.m1_alloc .text.OUTLINED_*)
-    *(.reserve_lang_b .reserve_lang_b.*)
-  }}
-  ASSERT(SIZEOF(.reserve_lang_b) <= 0x3c00, "reserve_lang_b overflow")
-
-  .reserve_lang_c 0x40aef900 : {{
-    *filmsim_20-z8_xm6_bridge.c.o(.rodata*)
-    *v71nf_c2hd_z8_m1_u384_arm64.c.o(.rodata*)
-    *v71nf_reid_p0_reid_body_fsm.c.o(.text.p0_reid_body_fsm_step* .face_reid_p0.text.p0_reid_body_fsm_step*)
-    *(.reserve_lang_c .reserve_lang_c.*)
-  }}
-  ASSERT(SIZEOF(.reserve_lang_c) <= 0x3300, "reserve_lang_c overflow")
-
-  .reserve_slot_a 0x40b55000 : {{
-    *v71nf_c2hd_z8_hd_crop.c.o(.core2_hd.text.hd_crop* .text* .rodata*)
-    *v71nf_bnp_z8_hd_crop_neon.c.o(.nv12_bgr_neon* .text* .rodata*)
-    *v71nf_ext_z8_nf_ptp_trampoline.S.o(.text*)
-    *(EXCLUDE_FILE(*v71r7_b1_layer0_provider.c.o) .reserve_slot_a .reserve_slot_a.*)
-  }}
-  ASSERT(SIZEOF(.reserve_slot_a) <= 0x3000, "reserve_slot_a overflow")
-
-  .reserve_slot_b 0x40b5b000 : {{
-    *(.menu_aux.c2vid .menu_aux.c2vid.*)
-    *live_codec_mp_pack.c.o(.rodata*)
-    *(.reserve_slot_b .reserve_slot_b.*)
-  }}
-  ASSERT(SIZEOF(.reserve_slot_b) <= 0x1000, "reserve_slot_b overflow")
-
-  .reserve_slot_c 0x40b5e000 : {{
-    *v71nf_aicore_z8_faceprio_worker.c.o(.core2_hd .core2_hd.*)
-    *(EXCLUDE_FILE(*v71r7_b1_layer0_provider.c.o) .reserve_slot_c .reserve_slot_c.*)
-  }}
-  ASSERT(SIZEOF(.reserve_slot_c) <= 0x1000, "reserve_slot_c overflow")
-
-  .reserve_slot_d 0x40b63000 : {{
-    *v71nf_c2hd_z8_c2_hd.c.o(.core2_hd_aux.j4)
-    *filmsim_15-z8_native_filmsim_photo.c.o(.text.z8_nfsp_prepare_generation)
-    *v71nf_ext_ext_menu_ui.c.o(.menu_render)
-    *(EXCLUDE_FILE(*v71r7_b1_layer0_provider.c.o) .reserve_slot_d .reserve_slot_d.*)
-  }}
-  ASSERT(SIZEOF(.reserve_slot_d) <= 0x1000, "reserve_slot_d overflow")
-
-  /* Keep scalar helpers together for relocation-aware safe ICF.
-     No folding of externally addressed entries or writable objects. */
-  .shared_helpers 0x401b0000 : {{
-    *(.text.c2p_make_fen_path .text.fp_make_fen_path .text.ai_make_slot_path_ex .text.aio_make_fen_path)
-    *(.text.c2p_copy_bytes .text.ai_copy_bytes_fast .text.snap_copy_fast .text.rb_copy_u64 .text.m1_scalar_copy)
-    *(.text.z8_part_get_rect .text.z8_asy1_get .text.bind_wide .text.sq_bind_wide)
-    *(.text.fnp_to_cached_va .text.bnp_to_cached_va .text.fp_to_cached_va .text.fnp_dcache_civac .text.bnp_dcache_civac)
-    *(.text.nf_now_us .text.w_now_us .text.native_now_us .text.hil_now_us .text.c2p_now_us .text.ldr_now_us .text.rb_now_us)
-    *(.text.fnp_rd_u32_le .text.fp_v3_rd_u32_le .text.m1_rd_u32_le .text.rb_rd_u32_le)
-    *(.text.c2p_zero_bytes .text.gm_zero_bytes .text.ai_zero_bytes .text.snap_zero_bytes .text.bh_zero .text.fhb_zero)
-    *(.text.z8_zf_grain_fold_seed .text.z8_xm6_fold_grain_seed .text.istr_u32 .text.gstr_u32)
-  }}
-  .live_shutter 0x4019f020 : {{ *(EXCLUDE_FILE({excl}) .live_shutter) }}
-  ASSERT(. <= 0x4019ff40, "Live shutter bank exhausted")
-
-  /* Shared extension language blocks end below this page-aligned bank. */
-  .menu_aux 0x40a78000 : {{
-    *v71nf_ext_*.o(.menu_help.zh .menu_help.tc .menu_help.ja)
-    *v71nf_aicore_z8_faceprio_hook.c.o(.text.fp_sync_shadow_from_dv)
-    *v71nf_ext_ext_menu_ui.c.o(.text.ext_menu_activate)
-    *v71nf_ext_ext_cfg.c.o(.text.ext_cfg_bird_get .text.ext_cfg_bird_options .text.ext_cfg_bird_af)
-    *v71nf_ext_ext_menu_ui.c.o(.text.help_for_row)
-    *live_runtime.c.o(.text.live_event_wrap)
-    *v71nf_aiext_z8_ai_async_loader.c.o(.text.ldr_parse_first_chunk_hdr)
-    *v71nf_uxgrid_z8_face_inspector.c.o(.text.z8_face_insp_is_active)
-    *v71nf_ext_z8_nf_ptp.c.o(.text.z8_nf_ptp_init .text.z8_nf_ptp_disconnect .text.z8_nf_ptp_enable .text.z8_nf_ptp_hello .text.z8_nf_ptp_submit .text.z8_nf_ptp_fetch .text.z8_nf_ptp_control .text.z8_nf_ptp_extend_operations .rodata*)
-    *(.menu_aux.c2vid .menu_aux.c2vid.*)
-    *(.menu_aux.mp .menu_aux.mp.*)
-  }}
-  ASSERT(. <= 0x40a7f000, "menu_aux collides with playback icons")
-
-  .ai_core 0x401a3000 : {{
-    *v71nf_aicore_z8_ai_bluebox*.o(.text*)
-    *v71nf_fc2z_z8_people_async_coord.c.o(.face_c2_zoom.text.fhb_run_one_body_crop_and_infer)
-    *v71nf_aicore_z8_faceprio*.o(.text*)
-    *v71nf_aicore_z8_reid*.o(.text*)
-    *v71nf_aicore_z8_land5*.o(.text*)
-    *v71nf_aicore_z8_a1a*.o(.text*)
-    *v71nf_aiext_z8_subject_policy_v2.c.o(.text.pol_apply_part_stabilization)
-    *filmsim_15-z8_native_filmsim_photo.c.o(.text.z8_nfsp_prepare_generation)
-    *filmsim_10-z8_hdf_async.c.o(.ai_core.r111.hda_defer .ai_core.r111.hda_identity)
-    *(EXCLUDE_FILE(*filmsim_10-z8_hdf_async.c.o) .ai_core.r111*)
-    *v71nf_fc2z_z8_people_async_coord.c.o(.face_c2_zoom.text.z8_fhb1_on_* .face_c2_zoom.text.z8_fhb1_ensure_bodynp_probes .face_c2_zoom.text.fhb_state_get)
-    *v71nf_ext_ext_cfg.c.o(.text.ext_cfg_reset_lut_preview)
-    . = ALIGN(16);
-    *v71nf_aicore_*.o(.rodata*)
-    *v71nf_fc2z_z8_people_async_coord.c.o(.rodata*)
-    *(.menu_help.index)
-  }}
-  ASSERT(. <= 0x401b0000, "AI core bank 0x401A3000..0x401B0000 exhausted")
-
-  .core2_hd_ext 0x40af3000 : {{
-    *v71nf_c2hd_z8_c2_hd.c.o(.core2_hd.text.bhaf_ppl .core2_hd*)
-    *v71nf_c2hd_z8_m1_u384_arm64.c.o(.core2_hd_ext*)
-    *v71nf_fc2z_z8_people_async_coord.c.o(.face_c2_zoom.text.z8_fhb1_publish_p0_body_telem)
-    *v71nf_ext_ext_cfg.c.o(.text.ext_cfg_apply_faceprio .text.ext_cfg_apply_lut .text.ext_cfg_apply_live .text.ext_cfg_apply_filmsim .text.ext_cfg_apply_af_opt .text.ext_cfg_apply_sq_reset_all)
-    . = ALIGN(16);
-    *v71nf_c2hd_z8_c2_hd.c.o(.rodata*)
-  }}
-  ASSERT(. <= 0x40af4000, "core2_hd_ext bank 0x40AF3000..0x40AF4000 exhausted")
-
-  .ext_menu ALIGN(0x401b0000 + SIZEOF(.shared_helpers), 16) : {{
-    *filmsim_17-photo_hooks.c.o(.r463_ext)
-    *filmsim_14-filmsim_runtime.c.o(.text.filmsim_live_worker_entry)
-    *filmsim_10-z8_hdf_async.c.o(.text.z8_hdf_async_hard_suspend .text.z8_hdf_async_on_cleanup .text.z8_hdf_async_on_card_change .text.hda_claim_slot_for_capture .text.z8_hdf_async_release_if_dormant)
-    *filmsim_14-filmsim_runtime.c.o(.text.filmsim_runtime_playback_enter .text.filmsim_photo_worker_step)
-    *v71nf_aicore_z8_sim_align.c.o(.text.z8_nv12_crop_land5_roi_48x48_rgb0 .text.sim_sample_uv_q8)
-    *v71nf_ext_*.o(EXCLUDE_FILE(*v71nf_ext_z8_nf_ptp.c.o) .text*)
-    *v71nf_aiext_z8_subject_policy_v2.c.o(.text.pol_extract_cand)
-    *filmsim_20-z8_xm6_bridge.c.o(.text*)
-    *v71nf_r10_z8_hook_b1_af_roi.c.o(.text.b1_probe_box_cells)
-    *v71nf_c2hd_z8_m1_u384_arm64.c.o(.text.m1_dispatch_* .text.m1_prepare_* .text.m1_decode_* .text.m1_validate_* .text.m1_verify_*)
-    *v71nf_fc2z_z8_people_async_coord.c.o(.face_c2_zoom.text.fhb_ensure_body_model)
-    *v71nf_reid_z8_face_geom_v2.c.o(.text.z8_face_gallery_v2_from_v1 .text.z8_face_gallery_v2_to_v1)
-    *v71nf_bnp_z8_bodynp_runtime.c.o(.bodynp_v1.text.z8_bodynp_infer_neon .bodynp_v1.text.bnp_mbconv_res_neon .bodynp_v1.text.z8_bodynp_tpl_update_ema)
-    *(.ext_menu .ext_menu.*)
-    *(.filmsim.pw)
-    . = ALIGN(16);
-    *v71nf_ext_*.o(EXCLUDE_FILE(*v71nf_ext_z8_nf_ptp.c.o) .rodata*)
-    *filmsim_20-z8_xm6_bridge.c.o(.rodata*)
-    *v71nf_c2hd_z8_m1_u384_arm64.c.o(.rodata*)
-  }}
-  ASSERT(. <= 0x401e1000, "ext_menu bank exhausted")
-
-  . = 0x401e2000;
-  .text : {{
-    *filmsim_17-photo_hooks.c.o(.text.z8_np_hook_review_scaler)
-    *filmsim_10-z8_hdf_async.c.o(.text.z8_hdf_async_worker_step .text.z8_hdf_async_on_thumbnail .text.hda_builtin_grade_job .text.hda_validate_source_plane .text.hda_ensure_work_slab)
-    *(EXCLUDE_FILE({excl}) .text*)
-    *v71nf_reid_z8_face_geom_v2.c.o(.text.z8_face_gallery_v2_audit_bundle .text.z8_face_crop_sharpness_y .text.z8_face_gallery_v2_find_dup .text.z8_face_gallery_v2_reset_adaptive .text.z8_face_gallery_v2_add_template)
-    *v71nf_c2hd_z8_m1_u384_arm64.c.o(.text.m1_write_out_param)
-    *(.af_r113.r116.r126 .album_entry)
-  }}
-  .rodata : {{
-    *(EXCLUDE_FILE({excl}) .rodata*)
-  }}
-  live_primary_end = .;
-  ASSERT(live_primary_end <= 0x401fcd00, "live_primary collides with PortraitPB")
-
-  .live_extra 0x401fd218 : {{
-    *(EXCLUDE_FILE({excl}) .live_extra)
-    *v71nf_c2hd_z8_c2_hd.c.o(.live_extra.bhaf)
-  }}
-  ASSERT(. <= 0x401fe000, "live_extra exhausted")
-
-  /* Bank .face_ux (0x40958000..0x40960000, 32 KiB) -- retires & zeroes 0x40A06000..0x40A10000 */
-  .face_ux 0x40958000 : {{
-    *v71nf_enrux_*.o(.text*)
-    *filmsim_10-z8_hdf_async.c.o(.text.z8_hdf_async_on_resize .text.z8_hdf_async_on_wait .text.z8_hdf_async_on_thumbnail_resize .text.z8_hdf_async_notify_dcf_closed)
-    *v71nf_aicore_z8_nv12_crop.c.o(.text*)
-    *v71nf_aiext_z8_ai_async_loader.c.o(.text.z8_ai_select_face_backend)
-    *v71nf_aiext_z8_allinone_probe.c.o(.text.aio_try_start_next_queued)
-    *v71nf_aiext_z8_cv_thresh.c.o(.text.z8_cv_thresh_eval_s1)
-    *v71nf_fc2z_z8_people_async_coord.c.o(.face_c2_zoom.text.z8_fhb1_people_worker_step)
-    *(.enroll_ux.r111*)
-    *(.enroll_ux.wire*)
-    *(.face_ux .face_ux.text*)
-    . = ALIGN(16);
-    *(.face_ux.rodata*)
-  }}
-  ASSERT(. <= 0x40960000, "face_ux bank 0x40958000..0x40960000 exhausted")
-
-  .core2_hd_aux 0x40965000 : {{
-    *v71nf_c2hd_z8_m1_u384_arm64.c.o(.text.m1_stream_bundle .text.m1_parse_diag_req .text.m1_run_diag_bootstrap .text.m1_cache_op)
-    *v71nf_fc2z_z8_face_c2_zoom.c.o(.core2_hd_aux.j4)
-  }}
-  ASSERT(. <= 0x40966000, "core2_hd_aux bank 0x40965000..0x40966000 exhausted")
-
-  .ai_ext 0x40976000 : {{
-    *v71nf_aiext_z8_ai_async_loader.c.o(.r463_ext)
-    *v71nf_aiext_z8_ipu_snap_trampoline.S.o(.text*)
-    *v71nf_aiext_z8_ipu_oneshot_snap.c.o(.text*)
-    *v71nf_aiext_z8_subject_policy_v2.c.o(.text*)
-    *v71nf_aiext_z8_cv_thresh_trampoline.S.o(.text*)
-    *v71nf_aiext_z8_cv_thresh.c.o(.text.cvt_resolve_*)
-    *v71nf_c2hd_z8_m1_u384_arm64.c.o(.text.m1_select_model_for_mode)
-    *v71nf_aicore_z8_sim_align.c.o(.text.OUTLINED_FUNCTION_*)
-    *v71nf_bnp_z8_bodynp_neon.c.o(.bodynp_v1.text.z8_bodynp_k_stem_neon .bodynp_v1.text.bnp_stem_interior_px .bodynp_v1.text.z8_bodynp_k_dwconv3x3_neon .bodynp_v1.text.z8_bodynp_k_pwconv1x1_neon .bodynp_v1.text.z8_bodynp_k_hpool2_fc256_to_64_l2norm_neon)
-    *(EXCLUDE_FILE(*v71nf_aicore_z8_ai_bluebox.c.o *v71nf_aicore_z8_faceprio_worker.c.o) .ai_ext .ai_ext.*)
-    . = ALIGN(16);
-    *v71nf_aiext_z8_ipu_snap_trampoline.S.o(.rodata*)
-    *v71nf_aiext_z8_ipu_oneshot_snap.c.o(.rodata*)
-    *v71nf_aiext_z8_subject_policy_v2.c.o(.rodata*)
-    *v71nf_aiext_z8_cv_thresh_trampoline.S.o(.rodata*)
-    *v71nf_aiext_z8_cv_thresh.c.o(.rodata*)
-  }}
-  ASSERT(. < 0x4097f000, "AI ext bank 0x40976000..0x4097F000 exhausted (0x4097F000 is NFP ap_state!)")
-
-  .v71r7_lut_menu 0x40981000 : {{
-    *filmsim_15-z8_native_filmsim_photo.c.o(.text.z8_nfsp_reclaim_cancelled)
-    *v71r7_b2_*.o(.text*)
-    *v71nf_fc2z_z8_people_async_coord.c.o(.face_c2_zoom.text.fhb_collect_body_cands)
-    *v71nf_reid_z8_face_geom_v2.c.o(.text.z8_face_gallery_v2_stamp_bundle)
-    *v71nf_r10m_*.o(.text*)
-    *(.v71r7_lut_menu .v71r7_lut_menu.*)
-    . = ALIGN(16);
-    *v71r7_b2_*.o(.rodata*)
-    *v71nf_r10m_*.o(.rodata*)
-    *v71nf_bnp_*.o(.rodata* .bodynp_v1.rodata*)
-    *v71nf_fc2z_z8_people_async_coord.c.o(.rodata*)
-  }}
-  ASSERT(. <= 0x40990000, "Bank 2 lut_menu exhausted")
-{filmsim_inc_body}
-  .v71r7_lut_core 0x409db000 : {{
-    *filmsim_14-filmsim_runtime.c.o(.r463_ext)
-    *v71r7_b1_*.o(.text*)
-    *v71nf_r10_z8_facenp_neon.c.o(.text*)
-    *v71nf_bnp_z8_facenp_v3_stem_neon.c.o(.bodynp_v1* .text*)
-    *(.v71r7_lut_core .v71r7_lut_core.text*)
-    . = ALIGN(16);
-    *v71r7_b1_*.o(.rodata*)
-    *v71nf_r10_z8_facenp_neon.c.o(.rodata*)
-    *(.v71r7_lut_core.rodata*)
-    . = ALIGN(4);
-    *(.v71r7_lut_core.*)
-  }}
-  ASSERT(. <= 0x409ec000, "Bank 1 lut_core exhausted")
-
-  /* RETIRED & ZEROED: .enroll_ux (0x40A06000..0x40A10000) -- eliminates NFP ProRes scratch alias */
-
-  .face_vault 0x40a14000 : {{
-    *v71nf_aicore_z8_sim_align.c.o(.text.z8_sim_solve_umeyama_q12 .text.sim_sample_y_q8)
-    *v71nf_fv_*.o(.text*)
-    *v71nf_c2hd_z8_m1_u384_arm64.c.o(.text.pb_m1_on_* .text.pb_c2_* .text.m1_scalar_copy .text.m1_check_safe_flag_file .text.m1_set_auto_hd_l0_tap .text.m1_pool0_va_ok .text.z8_asy1_get .text.z8_ahd1_get .text.OUTLINED_*)
-    *v71nf_aiext_z8_ipu_dir_lock.S.o(.face_vault*)
-    *v71nf_aiext_z8_ai_async_loader.c.o(.face_vault*)
-    *v71nf_aiext_z8_ai_async_loader.c.o(.text.z8_ai_loader_step)
-    *v71nf_r10_z8_hook_b1_af_roi.c.o(.text.b1_build_semantic_entry_from_group)
-    *v71nf_aiext_z8_cv_thresh.c.o(.text.z8_cv_thresh_eval_s2)
-    *v71nf_bnp_z8_bodynp_runtime.c.o(.bodynp_v1.text.bnp_cloth_hist_core .bodynp_v1.text.z8_bodynp_cloth_hist_from_rgb0_i8 .bodynp_v1.text.z8_bodynp_cloth_sig20_sim_q15)
-    *v71nf_aicore_z8_faceprio_worker.c.o(.ai_ext.r124*)
-    *(EXCLUDE_FILE(*v71nf_aicore_z8_ai_bluebox.c.o) .enroll_ux .enroll_ux.*)
-    *filmsim_10-z8_hdf_async.c.o(.face_vault.hda_ds)
-    *(EXCLUDE_FILE(*v71nf_aicore_z8_faceprio_worker.c.o *filmsim_10-z8_hdf_async.c.o) .face_vault .face_vault.*)
-    . = ALIGN(16);
-    *v71nf_fv_*.o(.rodata*)
-    *(.menu_help.zh)
-  }}
-  ASSERT(. <= 0x40a20000, "Face Vault bank exhausted")
-
-  .af_aux 0x40a24000 : {{
-    *v71nf_aiext_z8_allinone_probe.c.o(.text*)
-    *v71nf_aiext_z8_route_b_loader.c.o(.text*)
-    *v71nf_fc2z_z8_people_async_coord.c.o(.face_c2_zoom.text.z8_fhb1_people_slot36_tick)
-    *v71nf_c2hd_z8_c2_hd.c.o(.core2_hd_aux.j4)
-    *v71nf_c2hd_z8_m1_u384_arm64.c.o(.text.m1_now_us)
-    *(.hil_ctrl .hil_ctrl.*)
-    *(.menu_render)
-    . = ALIGN(16);
-    *v71nf_aiext_z8_allinone_probe.c.o(.rodata*)
-    *v71nf_aiext_z8_route_b_loader.c.o(.rodata*)
-  }}
-  ASSERT(. <= {CS_PATHS:#x}, "AF auxiliary bank exhausted")
-
-  .af_r113 0x40a32000 : {{
-    *v71nf_r10_z8_hook_b1_trampoline.S.o(.text*)
-    *v71nf_r10_z8_hook_b1_af_roi.c.o(.text*)
-    *v71nf_aiext_z8_ai_async_loader.c.o(.text*)
-    *v71nf_aiext_z8_cv_thresh.c.o(.text*)
-    *v71nf_ext_z8_nf_ptp.c.o(.text.handle_* .text.execute_* .text.publish_* .text.z8_nf_ptp_poll* .text.z8_nf_ptp_quiesce .text.z8_nf_ptp_status_ui .text.z8_nf_ptp_active)
-    *v71nf_c2hd_z8_m1_u384_arm64.c.o(.text.m1_rd_u32_le)
-    *v71nf_fc2z_z8_people_async_coord.c.o(.face_c2_zoom.text.z8_fhb1_run_bodynp_and_commit .face_c2_zoom.text.z8_fhb1_apply_fc2z_to_geom .face_c2_zoom.text.z8_fhb1_fill_p0_body_obs)
-    *(.af_r113.r116)
-    *filmsim_10-z8_hdf_async.c.o(.face_vault.hda_splice)
-    *(EXCLUDE_FILE(*filmsim_10-z8_hdf_async.c.o *filmsim_14-filmsim_runtime.c.o) .af_r113.r116.text*)
-    . = ALIGN(16);
-    *v71nf_r10_z8_hook_b1_trampoline.S.o(.rodata*)
-    *v71nf_r10_z8_hook_b1_af_roi.c.o(.rodata*)
-    *v71nf_aiext_z8_ai_async_loader.c.o(.rodata*)
-    *(.af_r113.r116.rodata*)
-    . = ALIGN(4);
-    *(.af_r113.r116*)
-  }}
-  ASSERT(. <= 0x40a40000, "AF r113 bank exhausted")
-
-  .birdnp_v2 0x40a42000 : {{
-    *v71nf_ext_z8_xm6_c2_probe.c.o(.r463_ext)
-    *v71nf_reid_p0_reid_body_fsm.c.o(.face_c2_zoom.text.p0b_shadow_anchor_xy)
-    *filmsim_14-filmsim_runtime.c.o(.r463_ext.stillbusy)
-    *v71nf_c2hd_z8_c2_hd.c.o(.r463_ext.bhaf)
-    *(.enroll_ux.r110*)
-    *v71nf_aicore_z8_faceprio_worker.c.o(.face_vault .face_vault.*)
-    *(EXCLUDE_FILE(*v71nf_uxgrid_z8_face_inspector.c.o *v71nf_aicore_z8_ai_bluebox.c.o) .pbf462 .pbf462.*)
-    *v71nf_bnp_z8_bodynp_neon.c.o(.bodynp_v1* .text*)
-    *v71nf_bnp_z8_facenp_v3_stem_neon.c.o(.nv12_bgr_neon)
-    *v71nf_c2hd_z8_m1_u384_arm64.c.o(.text.pb_m1_mirror_sibling)
-    *v71nf_fc2z_z8_people_async_coord.c.o(.face_c2_zoom.text.fhb_probe_bodies_impl)
-    *v71nf_bnp_z8_bodynp_runtime.c.o(.bodynp_v1.text.z8_bodynp_tpl_clear .bodynp_v1.text.z8_body_mbox_* .bodynp_v1.text.bnp_zero_mem .bodynp_v1.text.bnp_read_u32_le .bodynp_v1.text.bnp_copy_* .bodynp_v1.text.z8_bodynp_cosine_q7_to_q15_scalar .bodynp_v1.text.z8_bodynp_cloth_hist_from_rgb888 .bodynp_v1.text.z8_bodynp_cloth_hist_cosine_q15)
-    *v71nf_aicore_z8_ai_bluebox.c.o(.face_ux_p0)
-    *v71nf_fc2z_z8_people_async_coord.c.o(.face_c2_zoom.text.z8_fhb1_people_worker_step .face_c2_zoom.text.fhb_ensure_body_model)
-    *v71nf_ext_z8_nf_ptp.c.o(.text* .r463_* .ai_* .face_* .ext_* .rodata*)
-
-    . = ALIGN(16);
-    *(.rodata.pbf462*)
-  }}
-  ASSERT(. <= 0x40a50000, "birdnp_v2 bank exhausted")
-
-  .face_ux_grid 0x40afa000 : {{
-    *v71nf_uxgrid_*.o(.text*)
-    *v71nf_aicore_z8_ai_bluebox.c.o(.pbf462* .ai_ext.zoom* .r463_ext)
-    *v71nf_aiext_z8_subject_policy_v2.c.o(.text.pol_l2t_pack_subj)
-    *v71nf_aiext_z8_ai_async_loader.c.o(.text.slot_set_state_err)
-    *v71nf_aicore_z8_sim_align.c.o(.text.z8_land5_roi_q12_to_frame_q8 .text.z8_sim_div_round96_exact .text.sim_yuv_to_rgb_i8 .text.z8_nv12_sim_align_64x64_rgb0 .text.z8_nv12_sim_align_96x64_rgb)
-    *v71nf_fc2z_z8_people_async_coord.c.o(.face_c2_zoom.text.z8_fhb1_reset_on_arm .face_c2_zoom.text.z8_fhb1_fc2z_is_active .face_c2_zoom.text.fhb_zero .face_c2_zoom.text.fhb_copy .face_c2_zoom.text.fhb_now_us .face_c2_zoom.text.fhb_fc2z_get .face_c2_zoom.text.fhb_get_subject_db .face_c2_zoom.text.fhb_p0bd_get)
-    *v71nf_c2hd_z8_m1_u384_arm64.c.o(.text.m1_open_ab)
-    *(.face_ux_grid .face_ux_grid.text*)
-    . = ALIGN(16);
-    *v71nf_uxgrid_*.o(.rodata*)
-    *(.face_ux_grid.rodata*)
-  }}
-  ASSERT(. <= 0x40b00000, "face_ux_grid bank 0x40AFA000..0x40B00000 exhausted")
-
-  .face_reid_p0 0x40b01000 : {{
-    *v71nf_reid_*.o(.text*)
-    *v71nf_c2hd_z8_m1_u384_arm64.c.o(.text.m1_get_ext)
-    *filmsim_10-z8_hdf_async.c.o(.af_r113.r116.text.hda_compact)
-    *(EXCLUDE_FILE(*v71nf_p0ux_p0_face_grid.c.o) .face_reid_p0 .face_reid_p0.text*)
-    . = ALIGN(16);
-    *v71nf_reid_*.o(.rodata*)
-    *(.face_reid_p0.rodata*)
-  }}
-  ASSERT(. <= 0x40b08000, "face_reid_p0 bank 0x40B01000..0x40B08000 exhausted")
-
-  .auto_hd_aux 0x401e1000 : {{
-    *v71nf_c2hd_z8_auto_hd_decode.c.o(.text*)
-    *v71nf_c2hd_z8_m1_u384_arm64.c.o(.text.m1_match_prefix .text.m1_dram_ok)
-    *(.auto_hd_aux .auto_hd_aux.*)
-    *v71nf_reid_z8_face_geom_v2.c.o(.text.z8_face_gallery_v2_upsert_dual .text.z8_face_gallery_v2_apply_op)
-    *v71nf_fc2z_z8_people_async_coord.c.o(.face_c2_zoom* .text*)
-  }}
-  ASSERT(. <= 0x401e2000, "auto_hd_aux bank 0x401E1000..0x401E2000 exhausted")
-
-  .auto_hd_dec 0x40b19000 : {{
-    *v71nf_c2hd_z8_m1_u384_arm64.c.o(.text.m1_elapsed_us)
-    *v71nf_c2hd_z8_auto_hd_decode.c.o(.rodata*)
-  }}
-  ASSERT(. <= 0x40b1b000, "auto_hd_dec bank 0x40B19000..0x40B1B000 exhausted")
-
-  .face_ux_font 0x40b1b000 : {{
-    *(.face_ux_font.draw)
-    *v71nf_p0ux_p0_face_grid.c.o(.face_reid_p0.text.del)
-    *filmsim_10-z8_hdf_async.c.o(.ai_core.r111.hda_commit .face_vault.hda_review)
-    *filmsim_14-filmsim_runtime.c.o(.af_r113.r116.text.hda_guard)
-    *v71nf_reid_p0_reid_body_fsm.c.o(.face_c2_zoom .face_c2_zoom.*)
-    *v71nf_enrux_*.o(.rodata*)
-    *(.face_ux_font .face_ux_font.*)
-    *(.menu_help.ja)
-  }}
-  ASSERT(. <= 0x40b20000, "face_ux_font bank 0x40B1B000..0x40B20000 exhausted")
-
-  .face_ux_p0 0x40b49000 : {{
-    *v71nf_p0ux_*.o(.text*)
-    *v71nf_uxgrid_*.o(.pbf462*)
-    *v71nf_aicore_z8_faceprio_worker.c.o(.core2_hd .core2_hd.*)
-    *v71nf_c2hd_z8_m1_u384_arm64.c.o(.text.m1_get_subj_mode)
-    *(.face_ux_p0 .face_ux_p0.text*)
-    . = ALIGN(16);
-    *v71nf_p0ux_*.o(.rodata*)
-    *(.face_ux_p0.rodata*)
-  }}
-  ASSERT(. <= 0x40b50000, "face_ux_p0 bank 0x40B49000..0x40B50000 exhausted")
-
-  .r463_ext 0x40b5f000 : {{
-    *(.r463_ext .r463_ext.*)
-    . = ALIGN(16);
-    *(.rodata.r463_ext*)
-  }}
-  ASSERT(. <= 0x40b62000, "r463 ext bank exhausted")
-
-  .fp_f2_menu 0x40b6b000 : {{
-    *v71nf_fpf2_*.o(.text*)
-    *v71nf_fc2z_z8_face_c2_zoom.c.o(.text* .face_c2_zoom .face_c2_zoom.text*)
-    *v71nf_bnp_z8_bodynp_runtime.c.o(.bodynp_v1* .text*)
-    *(.fp_f2_menu .fp_f2_menu.text*)
-    . = ALIGN(16);
-    *v71nf_fpf2_*.o(.rodata*)
-    *v71nf_fc2z_z8_face_c2_zoom.c.o(.rodata* .face_c2_zoom.rodata*)
-    *(.rodata.fp_f2*)
-    *(.fp_f2_menu.rodata*)
-  }}
-  ASSERT(. <= 0x40b70000, "fp_f2_menu bank 0x40B6B000..0x40B70000 exhausted")
-
-
-  .reserve_font_b 0x40bfb000 : {{
-    *v71nf_c2hd_z8_c2_hd.c.o(.reserve_font_b*)
-    *v71nf_ext_*.o(.menu_help.en)
-    *(.reserve_font_b .reserve_font_b.*)
-  }}
-  ASSERT(SIZEOF(.reserve_font_b) <= 0x5000, "reserve_font_b overflow")
-
+  /* Retired RX range. Never extend into the NFP state page. */
+  .ai_ext 0x40976000 : {{ z8_ai_ext_end = .; }}
+  ASSERT(z8_ai_ext_end <= 0x4097f000, "ai_ext overlaps NFP state")
+{zone_code}{zone_state}
   .data : {{ *(.data*) }}
   .bss  : {{ *(.bss*) *(COMMON) }}
   ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "ZERO writable .data/.bss allowed in ROM!")
@@ -2433,23 +2187,20 @@ SECTIONS {{
     )
     ld1_path.write_text(
         '\n'.join(f'{k} = {v:#x};' for k, v in defs.items()) + '\n'
-        + ''.join(f'{k} = {v};\n' for k, v in next_symbols(zone_modules, manifests).items()) + tile0_chain_def + ld1_body,
+        + ''.join(f'{k} = {v};\n' for k, v in media_selection.hook_targets(plan, next_symbols(zone_modules, manifests)).items()) + tile0_chain_def + ld1_body,
         encoding='utf-8',
     )
     elf1 = s1 / 'payload.elf'
-    all_s1_objs = (
-        live_objs + filmsim_objs + b1_objs + b2_objs + ext_objs
-        + fpf2_objs + reid_p0_objs + aicore_objs + aiext_objs
-        + r10_objs + r10m_objs + enrux_objs + fv_objs + core2_hd_objs
-        + bodynp_objs + face_c2_zoom_objs + uxgrid_objs + p0ux_objs + bird_objs + boot_objs + feature_objs
-        + z8_font_objs + z8ui_objs + card_wav_tbl_objs + [o for objects in zone_objs.values() for o in objects]
-    )
+    all_s1_objs = native_objs + card_wav_tbl_objs + boot_objs + feature_objs + [o for objects in zone_objs.values() for o in objects]
     exports_s1 = {
+        # The movie press continuation is a symbol in the same link as its caller.
+        'live_entry', 'live_picture_entry', 'live_take_entry', 'live_batch_entry',
+        'live_plan_entry', 'live_fbh_entry', 'live_meta_entry',
         # Live v37 + compose + review + duplex shutter + hangfix ROM hooks
         'live_ui_menu_text', 'z8_system_dispatch', 'live_press_entry', 'live_irq_entry',
         'live_start_entry', 'live_stop_entry', 'live_hold_entry', 'live_pool_wrap',
-        'live_closed_entry', 'live_finalize_wrap', 'live_event_wrap', 'live_writer_wrap',
-        'live_open_wrap', 'live_w5_bringup_entry', 'live_pb_dec_res_wrap', 'live_shutter_entry', 'live_dcf_dir_filter',
+        'live_closed_entry', 'z8_dcf_finalize', 'z8_dcf_event', 'live_writer_wrap',
+        'z8_dcf_open', 'live_w5_bringup_entry', 'live_pb_dec_res_wrap', 'live_shutter_entry', 'live_dcf_dir_filter',
         'live_shutter_prepare_entry', 'live_shutter_fire_entry', 'live_shutter_dispatch',
         'live_ui_evf_submit', 'live_review_pop',
         'live_shutter_open', 'live_shutter_buffer', 'live_shutter_go', 'live_shutter_stop',
@@ -2457,7 +2208,7 @@ SECTIONS {{
         'live_shutter_event_wait', 'live_shutter_status', 'live_shutter_volume',
         'live_layout_switch_wrap', 'live_movs_alloc_wrap', 'live_prores_bringup_entry',
         'live_subpool_carve_wrap', 'live_pb_arbiter_exit_wrap',
-        # FilmSim Photo 26 hooks (14 base + 2 Auto Review + 9 HEVC Still + 1 MakerNote Tag 0x006B)
+        # Shared photo hooks and the optional Film Grain MakerNote.
         'z8_np_hook_resize', 'z8_np_hook_thumbnail', 'z8_np_hook_cleanup',
         'z8_np_wait64_stub', 'z8_np_wait54_stub', 'z8_np_thumbnail_resize_stub',
         'z8_np_engine19_stub', 'z8_np_engine19_job2_stub', 'z8_np_engine21_stub',
@@ -2465,7 +2216,7 @@ SECTIONS {{
         'z8_np_hevc19_start_stub', 'z8_np_hevc19_finish_stub', 'z8_np_hevc20_sync_stub',
         'z8_np_mn_inject_stub',
         # Layer 0 + Power + S&Q + FacePrio / AI / CVT1
-        'z8_live_picture', 'v71r7_layer0_enqueue_hook', 'v71r7_layer0_display_hook', 'v71r7_layer0_vsync_hook',
+        'v71r7_layer0_enqueue_hook', 'v71r7_layer0_display_hook', 'v71r7_layer0_vsync_hook',
         'v71r7_power_sync_hook',
         'sq_muxer_fps_entry', 'sq_vui_fps_entry', 'sq_audio_mute_entry', 'sq_isp_gate_entry',
         'sq_w5_tail_pad_entry', 'sq_key_hook_entry', 'sq_imenu_enable_entry', 'sq_imenu_tile0_entry', 'sq_imenu_tile0_default',
@@ -2509,6 +2260,8 @@ SECTIONS {{
         exports_s1.update({'z8_nf_ptp_lookup', 'z8_nf_ptp_session', 'z8_nf_ptp_operations'})
     if plan.get('bird_af_enabled'):
         exports_s1.update({BIRD_AF_REPORT[2], *(h[2] for h in BIRD_AF_HOOKS)})
+    if af_runtime:
+        exports_s1.add('z8_live_picture')
     exports_s1.update(h['handler'] for m in zone_modules for h in manifests[m]['hooks'])
     if 'card-wav' in zone_modules:
         exports_s1.update(('mark2_discovery_submit', 'mark2_sound_refresh', 'card_wav_rows', 'card_wav_events'))
@@ -2573,43 +2326,22 @@ SECTIONS {{
 
     # Extract ELF banks & symbols from payload.elf
     elf_bytes = elf1.read_bytes()
+    check_load_segments(elf_bytes)
     shoff = struct.unpack_from('<Q', elf_bytes, 40)[0]
     _, num, shstrndx = struct.unpack_from('<HHH', elf_bytes, 58)
     hdrs = [struct.unpack_from('<IIQQQQIIQQ', elf_bytes, shoff + i * 64) for i in range(num)]
     shstrs = elf_bytes[hdrs[shstrndx][4]:hdrs[shstrndx][4] + hdrs[shstrndx][5]]
     sec_names = [shstrs[h[0]:].split(b'\0', 1)[0].decode() for h in hdrs]
-    bounds = {
-        **reserve,
-        'core2_hd':     (0x4018E000, 0x40195000),
-        'shutter':      (0x4019F020, 0x4019FF40),
-        'ai_core':      (0x401A3000, 0x401B0000),
-        'ext_menu':     (0x401B0000, 0x401E1000),
-        'primary':      (0x401E2000, 0x401FCD00),
-        'extra':        (0x401FD218, 0x401FE000),
-        'face_ux':      (0x40958000, 0x40960000),
-        'core2_hd_aux': (0x40965000, 0x40966000),
-        'ai_ext':       (0x40976000, 0x4097F000),
-        'lut_menu':     (0x40981000, 0x40990000),
-        'filmsim':      (0x409B0000, 0x409D8000),
-        'lut_core':     (0x409DB000, 0x409EC000),
-        'fp_f2_menu':   (0x40B6B000, 0x40B70000),
-        'face_vault':   (0x40A14000, 0x40A20000),
-        'af_aux':       (0x40A24000, CS_PATHS),
-        'af_r113':      (0x40A32000, 0x40A40000),
-        'birdnp_v2':    (0x40A42000, 0x40A50000),
-        'menu_aux':     (0x40A78000, 0x40A80000),
-        'core2_hd_ext': (0x40AF3000, 0x40AF4000),
-        'face_ux_grid': (0x40AFA000, 0x40B00000),
-        'face_reid_p0': (0x40B01000, 0x40B08000),
-        'auto_hd_aux':  (0x401E1000, 0x401E2000),
-        'auto_hd_dec':  (0x40B19000, 0x40B1B000),
-        'face_ux_font': (0x40B1B000, 0x40B20000),
-        'face_ux_p0':   (0x40B49000, 0x40B50000),
-        'r463_ext':     (0x40B5F000, 0x40B62000),
-    }
+    # Keep historical ranges in the alias audit, outside the allowed link targets.
+    retired = {b['name']: (int(b['lo'], 16), int(b['hi'], 16))
+               for b in load_registry()['core']['banks'] if b.get('retired')}
+    if retired.get('ai_ext') != (0x40976000, 0x4097F000):
+        raise ValueError('The retired .ai_ext guard must cover exactly 36 KiB below the NFP page')
+    bounds = {**reserve, **retired, 'menu_aux': (0x40A78000, 0x40A80000)}
     bounds['boot_zone'] = BOOT_ZONE
     bounds['feature_zone'] = next(z for z in (ZONE, TRIAL_ZONE) if z[0] <= plan['zone_start'] < z[1])
     symbols: dict[str, int] = {}
+    functions: list[tuple[str, int]] = []
     regions: dict[str, list] = {k: [] for k in bounds}
     for name, h in zip(sec_names, hdrs):
         typ, flags, addr, off, size = h[1:6]
@@ -2617,19 +2349,22 @@ SECTIONS {{
             st = hdrs[h[6]]
             strings = elf_bytes[st[4]:st[4] + st[5]]
             for at in range(off, off + size, 24):
-                nm_off, _, _, idx, value, _ = struct.unpack_from('<IBBHQQ', elf_bytes, at)
+                nm_off, info, _, idx, value, _ = struct.unpack_from('<IBBHQQ', elf_bytes, at)
                 if idx != 0:
                     sname = strings[nm_off:].split(b'\0', 1)[0].decode()
                     if sname:
                         symbols[sname] = value
+                        if info & 15 == 2 and idx < len(hdrs) and hdrs[idx][2] & 4:  # STT_FUNC, SHF_EXECINSTR
+                            functions.append((sname, value))
         if not (flags & 2) or not size:
             continue
         if name == '.feature_state':
             assert typ == 8, 'The state of the modules must not have initial values'
             continue
         assert not (flags & 1) and typ != 8, f'Writable alloc section forbidden: {name}'
-        for rname, (lo, hi) in bounds.items():
-            if lo <= addr and addr + size <= hi:
+        for rname in ('boot_zone', 'feature_zone'):
+            lo, hi = bounds[rname]
+            if name == '.' + rname and lo <= addr and addr + size <= hi:
                 regions[rname].append((addr, name, elf_bytes[off:off + size]))
                 break
         else:
@@ -2666,6 +2401,8 @@ SECTIONS {{
         'z8_mp_pb_probe_clip', 'z8_mp_pb_open_tail', 'z8_mp_pb_read', 'z8_mp_pb_seek',
         'pb_m1_on_submit', 'pb_m1_on_complete', 'pb_m1_mirror_sibling',
     )
+    if not af_runtime:
+        pb_s1_imports = tuple(n for n in pb_s1_imports if not n.startswith('pb_m1_'))
     for sname in pb_s1_imports:
         assert sname in symbols, f'Missing Stage 1 export for pb-fix37: {sname}'
         pb_defs[sname] = symbols[sname]
@@ -2695,6 +2432,8 @@ SECTIONS {{
         (0x40FEA278, 'fcf6ff97', 'pb_m1_veh_parser_hook', True),
         (0x40FEA288, '08f5ff97', 'pb_m1_ani_parser_hook', True),
     ]
+    if not af_runtime:
+        pb_sites = [site for site in pb_sites if not site[2].startswith(('pb_m1_', 'pb_c2t_'))]
     pb_disp_exports = (
         'pb_output_target_enabled', 'pb_output_target_enable',
         'pb_output_backing_rectangle', 'pb_output_initialize_global', 'pb_output_valid',
@@ -2748,23 +2487,17 @@ SECTIONS {
     symbols.update({k: v for k, v in pb_syms.items() if k.startswith('pb_')})
 
     # Every linked section belongs to the module of its source file, whichever bank holds it.
-    generated = {sq_tables: sq_src_dir, feature_tables: REPO_ROOT / 'core', absent_exports: REPO_ROOT / 'core'}
-    if card_wav_tables is not None:
-        generated[card_wav_tables] = REPO_ROOT / 'modules/card-wav'
-    script_built = {o: filmsim_dir for o in filmsim_objs}
-    core_external_objs = set(z8_font_objs) | set(z8ui_objs)
-    object_owner = {}
-    for o in [*all_s1_objs, *pb_objs]:
-        if o in core_external_objs:
-            object_owner[o] = 'core'
-        else:
-            src = cc_pool.sources.get(o) or script_built[o]
-            object_owner[o] = source_owner(generated.get(src, src), REPO_ROOT)
+    object_owner = {o: unit_owner(o) for o in [*all_s1_objs, *pb_objs]}
+    object_source = {}
+    for o in object_owner:
+        src = cc_pool.sources.get(o, filmsim_dir)
+        object_source[o] = src.relative_to(REPO_ROOT).as_posix() if src.is_relative_to(REPO_ROOT) else ''
     depends = {mid: set(m.get('depends', ())) for mid, m in load_registry()['modules'].items()}
     if bad := check_references({o: object_owner[o] for o in all_s1_objs}, selected, depends,
                                tables=feature_objs[feature_sources.index(feature_tables)]):
         raise ValueError('; '.join(bad))
-    placed = read_link_map((s1 / 'payload.map').read_text(encoding='utf-8'), object_owner)
+    link_map = (s1 / 'payload.map').read_text(encoding='utf-8')
+    placed = read_link_map(link_map, object_owner)
     if bad := check_targets(symbols, placed, selected):
         raise ValueError('; '.join(bad))
     for lo, hi, owner in read_link_map((s1 / 'pb_payload.map').read_text(encoding='utf-8'), object_owner).items:
@@ -2830,7 +2563,7 @@ SECTIONS {
     active_banks_for_alias = [
         ('pb_fix37',    0x40196000, 0x4019F020),
         ('z8_disp_lib', 0x401A0000, 0x401A3000),
-        ('portrait_pb', 0x401FCD00, 0x401FCF40),
+        *[(module + '/' + name, lo, hi) for module, name, lo, hi in early.used],
         ('cardslot_paths', CS_PATHS, CS_LIMIT),
         ('cardslot',    0x401FE300, 0x401FEB00),
         ('font_zh',     0x401FEF00, 0x401FFF80),
@@ -2838,10 +2571,9 @@ SECTIONS {
     ]
     alias_audit = scan_physical_aliases_dual(bytes(s1_img), active_banks_for_alias)
     alias_audit = drop_own_state_uses(alias_audit, placed, (symbols['z8_zone_state_lo'], symbols['z8_zone_state_hi']), BOOT_ZONE)
-    assert alias_audit['total_hits'] == 0, (
-        f"ROM physical-alias collision: lit={alias_audit['literal_hits'][:5]} "
-        f"movz_movk={alias_audit['movz_movk_hits'][:5]}"
-    )
+    if alias_audit['total_hits']:
+        raise ValueError(f"ROM physical-alias collision: lit={alias_audit['literal_hits'][:5]} "
+                         f"movz_movk={alias_audit['movz_movk_hits'][:5]}")
 
     symbol_owner = symbol_owners(object_owner)
     installed: list[Hook] = []
@@ -2849,22 +2581,30 @@ SECTIONS {
     # A module with `before` takes the place of the handler that the table names. That one runs after it.
     first = {at: chain[0][1]['handler'] for at, chain in shared_hooks(zone_modules, manifests).items()}
 
+    hook_owners = {h['handler']: h['owner'] for h in load_resources()['hooks']}
     # Install hooks (zero lab HIL / zero AFY1 / zero C2 timing / zero usb_unblock; usb-diag optional default OFF)
     for at, exp_hex, sname, is_call in [
         (0x403DB694, '1f180071', 'ext_menu_page_lookup',    False),
         (0x4032E130, '098995d2', 'live_ui_menu_text',       False),
         (0x40D60EC8, 'f963bca9', 'z8_system_dispatch',      False),
-        (0x40FDC9C8, 'bf95e817', 'live_press_entry',        False),
+        (0x402F3264, '092c4029', 'live_plan_entry', False),
+        (0x402F3C54, '086d1c12', 'live_fbh_entry', True),
+        (0x4034974C, 'de040094', 'live_entry', True),
+        (0x40C59D18, 'e1031832', 'live_picture_entry', True),
+        (0x40CEA514, 'e0071f32', 'live_meta_entry', True),
+        (0x40D09710, '290140b9', 'live_take_entry', True),
+        (0x40D09764, 'c8024039', 'live_batch_entry', True),
+        (0x40FDC9C8, 'fe0f1ff8', 'live_press_entry',        False),
         (0x40E90838, 'f37bbfa9', 'live_irq_entry',          False),
         (0x40C26804, '080440b9', 'live_start_entry',        False),
         (0x40C26818, '080440b9', 'live_stop_entry',         False),
         (0x40C26828, '080440b9', 'live_hold_entry',         False),
         (0x40E8B328, '91e00694', 'live_pool_wrap',          True),
         (0x408B7C1C, 'bf6b3c78', 'live_closed_entry',       False),
-        (0x406CD6A0, '0d380694', 'live_finalize_wrap',      True),
-        (0x406CD75C, '7ec0ff97', 'live_event_wrap',         True),
+        (0x406CD6A0, '0d380694', 'z8_dcf_finalize',      True),
+        (0x406CD75C, '7ec0ff97', 'z8_dcf_event',         True),
         (0x40EA3638, writer_hex, 'live_writer_wrap', True),
-        (0x406CD468, 'ae370694', 'live_open_wrap',          True),
+        (0x406CD468, 'ae370694', 'z8_dcf_open',          True),
         (0x402F2D58, 'ff0302d1', 'live_w5_bringup_entry',   False),
         (0x40CF92C8, '7c260094', 'live_pb_dec_res_wrap',    True),
         (0x40CFA384, '4d220094', 'live_pb_dec_res_wrap',    True),
@@ -2898,8 +2638,8 @@ SECTIONS {
         (0x404D8CD4, '09250839', 'sq_imenu_enable_entry',      False),
         (0x404CC4C8, tile0_hex,  'sq_imenu_tile0_entry',       False),
         (0x404D3128, banner_hex, 'sq_imenu_banner_entry',      False),
-        (0x4032DC80, '34ed2014', 'sq_bmp_desc_entry',          False),
-        (0x4032DD60, '14ed2014', 'sq_bmp_ptr_entry',           False),
+        (0x4032DC80, desc_hex, 'sq_bmp_desc_entry',          False),
+        (0x4032DD60, ptr_hex, 'sq_bmp_ptr_entry',           False),
         (0x4038D510, 'f75bbda9', 'sq_rec_orient_lock_entry',   False),
         (0x40D212A4, 'a20640f9', 'sq_muxer_b_fps_entry',       False),
         (0x40727C0C, '083140b9', 'sq_audio_mute_b_entry',      False),
@@ -2933,6 +2673,12 @@ SECTIONS {
         *(BIRD_AF_HOOKS if plan.get('bird_af_enabled') else ()),
         *BOOT_ZONE_HOOKS,
     ]:
+        if at not in first and hook_owners.get(sname, '').removeprefix('module:') in plan['disabled_modules']:
+            continue
+        if at not in first and not media_selection.keep_hook(sname, plan):
+            continue
+        if not af_services.keep_hook(sname, plan):
+            continue
         sname = first.pop(at, sname)
         installed.append(Hook(at, sname, symbols[sname], 'BL' if is_call else 'B'))
         if sname != 'live_writer_wrap':
@@ -2952,49 +2698,89 @@ SECTIONS {
             s1_img[at:at + hook.size] = hook.encode(old)
             installed.append(hook)
 
-    evf_ptr_at = s0_syms['fx_native_display_profile'] + 0x100
-    s1_img[evf_ptr_at - BASE:evf_ptr_at - BASE + 8] = struct.pack('<Q', symbols['live_ui_evf_submit'])
+    # The compositor submit guard also protects the S&Q and Face overlays.
+    if live_enabled or sq_enabled or face_enabled:
+        evf_ptr_at = s0_syms['fx_native_display_profile'] + 0x100
+        s1_img[evf_ptr_at - BASE:evf_ptr_at - BASE + 8] = struct.pack('<Q', symbols['live_ui_evf_submit'])
     ledger.hook_step(s1_img, installed, symbol_owner, beside='core')
+    # Later composition may reuse this mutable image if an optional module is off.
+    alias_linked = bytes(s1_img)
+    alias_linked_written = tuple(ledger.written.items)
 
-    hooks_dir = REPO_ROOT / 'modules/live-photo/hooks'
-    patch_review = load_mod('z8ext_patch_review', hooks_dir / 'patch_review_call.py')
-    patch_shutter = load_mod('z8ext_patch_shutter', hooks_dir / 'patch_shutter_calls.py')
-    pre_rev = bytes(s1_img)
-    rev_bytes, _ = patch_review.patch(pre_rev, sha256_bytes(pre_rev), symbols['live_review_pop'])
-    guards = json.loads((hooks_dir / 'callsite-guards-r5.json').read_text(encoding='utf-8'))
-    dup_bytes, _ = patch_shutter.patch(rev_bytes, sha256_bytes(rev_bytes), symbols, guards)
+    if live_enabled:
+        live_bank = (symbols['z8_auto_live_photo_lo'], symbols['z8_auto_live_photo_hi'])
+        hooks_dir = REPO_ROOT / 'modules/live-photo/hooks'
+        patch_review = load_mod('z8ext_patch_review', hooks_dir / 'patch_review_call.py')
+        patch_shutter = load_mod('z8ext_patch_shutter', hooks_dir / 'patch_shutter_calls.py')
+        pre_rev = bytes(s1_img)
+        rev_bytes, _ = patch_review.patch(pre_rev, sha256_bytes(pre_rev), symbols['live_review_pop'], bank=live_bank)
+        guards = json.loads((hooks_dir / 'callsite-guards-r5.json').read_text(encoding='utf-8'))
+        dup_bytes, _ = patch_shutter.patch(rev_bytes, sha256_bytes(rev_bytes), symbols, guards, banks=(live_bank,))
 
-    installed = [Hook(patch_review.SITE, 'live_review_pop', symbols['live_review_pop'], 'BL'),
-                 *(Hook(int(h['site'], 0), h['symbol'], symbols[h['symbol']], h['branch']) for h in guards['hooks'])]
-    hf_img = bytearray(dup_bytes)
-    for h in json.loads((live_src / 'hangfix_hooks.json').read_text(encoding='utf-8'))['hooks']:
-        at = int(h['address'], 16)
-        tgt = symbols[h['target_symbol']]
-        installed.append(Hook(at, h['target_symbol'], tgt, h['kind']))
-        if h['kind'] == 'PTR64':
-            hf_img[at - BASE:at - BASE + 8] = struct.pack('<Q', tgt)
-        else:
-            hf_img[at - BASE:at - BASE + 4] = enc_branch(at, tgt, link=(h['kind'] == 'BL'))
-    ledger.hook_step(hf_img, installed, symbol_owner, beside='module:live-photo')
+        installed = [Hook(patch_review.SITE, 'live_review_pop', symbols['live_review_pop'], 'BL'),
+                     *(Hook(int(h['site'], 0), h['symbol'], symbols[h['symbol']], h['branch']) for h in guards['hooks'])]
+        hf_img = bytearray(dup_bytes)
+        ledger.hook_step(hf_img, installed, symbol_owner, beside='module:live-photo')
+    else:
+        hf_img = s1_img
 
-    patch_photo = load_mod('z8ext_patch_photo', filmsim_dir / 'patch_photo_v69.py')
-    photo_bytes, _ = patch_photo.apply(bytes(hf_img), symbols, expected_base_sha256=sha256_bytes(bytes(hf_img)), require_bank=True)
-    v_img = bytearray(photo_bytes)
-    ledger.hook_step(v_img, [Hook(at, sname, symbols[sname], 'BL' if is_call else 'B')
-                             for at, _, sname, is_call, _ in patch_photo.SITES], symbol_owner, beside='module:filmsim-hdf')
+    if live_enabled or photo_enabled:
+        installed = []
+        for h in json.loads((photo_dir / 'hangfix_hooks.json').read_text(encoding='utf-8'))['hooks']:
+            at = int(h['address'], 16)
+            before = bytes.fromhex(h['original_hex'])
+            if hf_img[at - BASE:at - BASE + len(before)] != before:
+                raise ValueError(f'Unexpected pool hook preimage at {at:#x}')
+            tgt = symbols[h['target_symbol']]
+            installed.append(Hook(at, h['target_symbol'], tgt, h['kind']))
+            if h['kind'] == 'PTR64':
+                hf_img[at - BASE:at - BASE + 8] = struct.pack('<Q', tgt)
+            else:
+                hf_img[at - BASE:at - BASE + 4] = enc_branch(at, tgt, link=(h['kind'] == 'BL'))
+        if live_enabled and not photo_enabled:
+            # Exposure confirmation also feeds Live's shutter gate without any photo effects.
+            at = 0x40EAAFC0
+            if hf_img[at - BASE:at - BASE + 4] != bytes.fromhex('fc6fbaa9'):
+                raise ValueError('Unexpected resize entry during exposure observer installation')
+            hook = Hook(at, 'z8_np_hook_resize', symbols['z8_np_hook_resize'], 'B')
+            hf_img[at - BASE:at - BASE + 4] = hook.encode(hf_img[at - BASE:at - BASE + 4])
+            installed.append(hook)
+        ledger.hook_step(hf_img, installed, symbol_owner, beside='core')
+
+    if photo_enabled:
+        patch_photo = load_mod('z8ext_patch_photo', photo_dir / 'patch_photo_v69.py')
+        photo_bytes, applied_photo = patch_photo.apply(
+            bytes(hf_img), symbols, expected_base_sha256=sha256_bytes(bytes(hf_img)),
+            film_grain='filmsim-hdf' in plan['enabled_modules'],
+            bank=(symbols['z8_auto_core_lo'], symbols['z8_auto_core_hi']))
+        v_img = bytearray(photo_bytes)
+        ledger.hook_step(v_img, [Hook(int(p['address'], 16), p['symbol'], int(p['target'], 16), p['instruction'])
+                                 for p in applied_photo], symbol_owner, beside='core')
+    else:
+        v_img = hf_img
 
     # RAM init patches: Setup Ext (2) + Native S&Q (8) + Native Photo f2 (3) + optional Photo LUT Row 47 (2)
     gen_ext = load_mod('z8ext_gen_ext', ext_menu_dir / 'gen_ext_menu_tables.py')
-    gen_fpf2 = load_mod('z8ext_gen_fpf2', fp_ui / 'gen_fp_f2_tables.py')
+    if plan['font_cjk_enabled']:
+        gen_ext.audit_stage3_cjk_glyphs(stage0_bytes, gen_ext.menu_text_sources(ext_menu_dir / 'ext_menu_ui.c') + features.label_source(selected),
+                                        s3_fonts / 'cjk_ext_1.hif', s3_fonts / 'cjk_ext_2.hif')
+    if face_enabled:
+        gen_fpf2 = load_mod('z8ext_gen_fpf2', fp_ui / 'gen_fp_f2_tables.py')
+
+    def linked_range(module: str) -> tuple[int, int]:
+        key = native.label(module)
+        return symbols[key + '_lo'], symbols[key + '_hi']
+
     ram_patches = [
         ('core', gen_ext.build_ram_init_patches(
             stage0_bytes,
             parent_desc_va=symbols['v71nf_setup_parent_desc'],
             ext_vector_va=symbols['v71nf_ext_child_vector'],
             ext_desc_va=symbols['v71nf_ext_child_desc'],
+            bank=linked_range('core'),
         )),
-        ('module:sq-video', gen_sq.build_ram_init_patches(stage0_bytes, symbols)),
-        ('module:face-priority', gen_fpf2.build_ram_init_patches(stage0_bytes, symbols)),
+        *([('module:sq-video', gen_sq.build_ram_init_patches(stage0_bytes, symbols, bank=linked_range('sq-video')))] if sq_enabled else []),
+        *([('module:face-priority', gen_fpf2.build_ram_init_patches(stage0_bytes, symbols, bank=linked_range('face-priority')))] if face_enabled else []),
     ]
     if plan.get('bird_af_enabled'):
         at, case, name = BIRD_AF_REPORT
@@ -3007,6 +2793,7 @@ SECTIONS {
             parent_desc_va=symbols['v71r7_photo_parent_desc'],
             lut_vector_va=symbols['v71r7_lut_child_vector'],
             lut_desc_va=symbols['v71r7_lut_child_desc'],
+            bank=linked_range('lut-3d'),
         )))
 
     if gen_card_wav is not None:
@@ -3029,7 +2816,9 @@ SECTIONS {
         'schema': 'z8-extended.stage1-build/v1',
         'stage1_sha256': sha256_bytes(v_img),
         'build_id': hex(bid1),
-        'live_payload_bytes': symbols['live_primary_end'] - 0x401E2000,
+        **portrait_layout,
+        'live_payload_start': symbols.get('z8_auto_live_photo_lo', 0),
+        'live_payload_bytes': symbols.get('z8_auto_live_photo_hi', 0) - symbols.get('z8_auto_live_photo_lo', 0),
         'live_ui_menu_text': hex(symbols['live_ui_menu_text']),
     }, indent=2) + '\n', encoding='utf-8')
     print(f'  [Stage 1 DONE] stage1.main SHA-256 = {sha256_bytes(v_img)} (build_id={bid1:#010x})', flush=True)
@@ -3039,16 +2828,20 @@ SECTIONS {
     s2.mkdir(exist_ok=True)
     s2_main = s2 / 'stage2.main'
     s2_meta = s2 / 'stage2-portrait.json'
-    s1_sha = sha256_file(s1_main)
-    subprocess.run([
-        sys.executable, '-B', str(REPO_ROOT / 'modules/portrait-video/portrait_pb/patch_portrait_pb.py'),
-        '--input', str(s1_main), '--expected-sha256', s1_sha,
-        '--build-manifest', str(s1_build_json),
-        '--output', str(s2_main), '--meta', str(s2_meta),
-        '--version', f'z8-extended-{version}{tag}-stage2',
-    ], check=True)
+    if portrait_enabled:
+        s1_sha = sha256_file(s1_main)
+        subprocess.run([
+            sys.executable, '-B', str(REPO_ROOT / 'modules/portrait-video/portrait_pb/patch_portrait_pb.py'),
+            '--input', str(s1_main), '--expected-sha256', s1_sha,
+            '--build-manifest', str(s1_build_json),
+            '--output', str(s2_main), '--meta', str(s2_meta),
+            '--version', f'z8-extended-{version}{tag}-stage2',
+        ], check=True)
+        ledger.step('module:portrait-video', s2_main.read_bytes())
+    else:
+        shutil.copyfile(s1_main, s2_main)
+        s2_meta.write_text(json.dumps({'enabled': False}) + '\n', encoding='utf-8')
     s2_sha = sha256_file(s2_main)
-    ledger.step('module:portrait-video', s2_main.read_bytes())
 
     # ── Stage 3: CJK Font Overlay + Identity Stamp ──
     final_main = out / 'main.main'
@@ -3074,6 +2867,26 @@ SECTIONS {
 
     ledger.step('core', img_f)
 
+    # Share one ledger across the fixed image, the WAV extension and SPAF.
+    # Each adapter wraps the handler installed by the previous step.
+    wav_mod = None
+    wav_report = None
+    if plan.get('compat_wav_enabled'):
+        if with_wav_repo is None:
+            raise ValueError('compat/wav enabled: pass --with-wav <PIPA12344/z8-card-wav checkout>')
+        from compat.wav import relocate_wav as wav_mod
+        live = None
+        if live_enabled:
+            origins = read_link_map(link_map, object_source)
+            live = wav_mod.live_targets(wav_mod.live_functions(functions, origins), placed)
+        eg_grown, wav_report = wav_mod.apply_wav(bytearray(final_main.read_bytes()),
+                                                 pkg.eg, with_wav_repo, str(lbin), live=live)
+        img_g = bytearray(eg_grown[:-2])
+        wav_mod.record_writes(ledger, img_g, wav_report)
+        bid_f = wav_mod.stamp_grown_build_id(img_g)
+        ledger.step('core', img_g)
+        final_main.write_bytes(img_g)
+        print(f'  [compat/wav] Applied card-WAV shutter sound (EG {wav_report["eg_after_bytes"]} bytes)', flush=True)
 
     # Optional external South-Bridge single-point AF adapter (compat/spaf).
     spaf_receipt = None
@@ -3082,30 +2895,35 @@ SECTIONS {
             raise ValueError('compat/spaf enabled: pass --with-spaf <z8-single-point-subject-detection checkout>')
         spaf_mod = load_mod('z8ext_relocate_spaf', REPO_ROOT / 'compat/spaf/relocate_spaf.py')
         img_s = bytearray(final_main.read_bytes())
-        spaf_receipt = spaf_mod.apply_spaf(img_s, stock, with_spaf_repo)
+        spaf_receipt = spaf_mod.apply_spaf(img_s, stock, with_spaf_repo, nfp_enabled=plan['compat_nfp_enabled'])
         ledger.step('compat:spaf', img_s)
-        ledger.gate(spaf_mod.TEXT_HOOK_VA, spaf_mod.GATE_TEXT, spaf_mod.GATE_S1)
+        resume = int(spaf_receipt['text_gate_resume'], 16)
+        ledger.gate(spaf_mod.TEXT_HOOK_VA, spaf_mod.GATE_TEXT, resume + 4, resume=resume)
         for at, to in spaf_mod.BIRD_AF_SITES.items():
             ledger.move(at, to)
-        bid_f = stamp_identity(img_s, version, tag)
+        bid_f = (wav_mod.stamp_grown_build_id(img_s) if wav_mod is not None
+                 else stamp_identity(img_s, version, tag))
         ledger.step('core', img_s)
         final_main.write_bytes(img_s)
-        spaf_banks = [
-            ('spaf_core', spaf_mod.BANK_LO, spaf_mod.BANK_HI),
-            ('feature_zone', *bounds['feature_zone']),
-        ]
-        alias_audit_spaf = scan_physical_aliases_dual(bytes(img_s), spaf_banks)
-        alias_audit_spaf = drop_own_state_uses(
-            alias_audit_spaf, placed, (symbols['z8_zone_state_lo'], symbols['z8_zone_state_hi']), BOOT_ZONE,
-        )
-        assert alias_audit_spaf['total_hits'] == 0, (
-            f"SPAF physical-alias collision: {alias_audit_spaf['literal_hits'][:5]} "
-            f"{alias_audit_spaf['movz_movk_hits'][:5]}")
         print(f'  [compat/spaf] Applied single-point AF v36-lite overlay: {spaf_receipt}', flush=True)
 
     main_bytes = final_main.read_bytes()
     (out / 'ownership.json').write_text(json.dumps(ledger.report(), indent=0) + '\n', encoding='utf-8')
     ledger.finish(main_bytes)
+    if spaf_receipt is not None:
+        spaf_mod.verify_hooks(main_bytes, spaf_receipt)
+    alias_audit = _final_alias_audit(
+        main_bytes, alias_linked, active_banks_for_alias, plan, placed,
+        (symbols['z8_zone_state_lo'], symbols['z8_zone_state_hi']), nfp_reserved_guards,
+        stock=ledger.stock, linked_written=alias_linked_written, written=tuple(ledger.written.items),
+    )
+    if alias_audit['total_hits']:
+        raise ValueError(f"Final MAIN physical-alias collision: {alias_audit['literal_hits'][:5]} "
+                         f"{alias_audit['movz_movk_hits'][:5]}")
+    alias_owners = alias_audit['ownership']
+    (out / 'alias-ownership.json').write_text(json.dumps(alias_owners, indent=2) + '\n', encoding='utf-8')
+    print(f"  [final MAIN] {alias_audit['alias_pages']} pages checked, "
+          f"{alias_owners['checked']} references outside link-time and adapter pages verified", flush=True)
     for lo, hi in dram_regions(load_resources()):
         if RW_ALIAS[0] <= lo < RW_ALIAS[1] and any(main_bytes[lo - RW_ALIAS_DELTA - BASE:hi - RW_ALIAS_DELTA - BASE]):
             raise ValueError(f'Writable region {lo:#x}..{hi:#x} covers code or data of the image')
@@ -3116,6 +2934,10 @@ SECTIONS {
         raise ValueError('NFP Log recording workspace must be zero in final MAIN')
     if plan.get('bird_af_enabled'):
         _verify_bird_hooks(s1_img, main_bytes, spaf_mod.BIRD_AF_SITES if plan['compat_spaf_enabled'] else None)
+    if af_runtime:
+        pos = 0x40E98DF4 - BASE
+        if main_bytes[pos:pos + 4] != s1_img[pos:pos + 4]:
+            raise ValueError('z8_live_picture call site modified after linking')
     for name in ('boot_zone', 'feature_zone'):
         lo, hi = bounds[name]
         if main_bytes[lo - BASE:hi - BASE] != s1_img[lo - BASE:hi - BASE]:
@@ -3123,9 +2945,15 @@ SECTIONS {
     for lo, hi in (BOOT_MARK_FLASH, (symbols['z8_zone_state_lo'] - RW_VIEW, symbols['z8_zone_state_hi'] - RW_VIEW)):
         if any(main_bytes[lo - BASE:hi - BASE]):
             raise ValueError(f'{lo:#x}..{hi:#x} is behind writable memory and must be zero')
-    (out / 'zone.json').write_text(json.dumps(zone_report(zone_modules, symbols, placed, manifests), indent=2) + '\n', encoding='utf-8')
-    gen_sq.verify_video_parent(main_bytes, stage0_bytes, plan['compat_nfp_enabled'])
-    core2_meta = core2.verify(main_bytes, plan['xm6_dsp_enabled'])
+    for name, (lo, hi) in retired.items():
+        if any(main_bytes[lo - BASE:hi - BASE]):
+            raise ValueError(f'Retired bank {name} is not empty')
+    report = zone_report(zone_modules, symbols, placed, manifests)
+    native.complete_report(report, plan, symbols, placed, early.report())
+    (out / 'zone.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    if sq_enabled:
+        gen_sq.verify_video_parent(main_bytes, stage0_bytes, plan['compat_nfp_enabled'])
+    core2_meta = core2.verify(main_bytes, plan['xm6_dsp_enabled'] and af_runtime, pose=use_pose)
     start = CS_PATHS - BASE
     if main_bytes[start:start + len(cs_paths)] != cs_paths:
         raise ValueError('Cardslot paths changed during composition')
@@ -3214,16 +3042,24 @@ SECTIONS {
     # ── Stage 4: Pack .bin via standalone core/package ──
     pkg_name = None
     pkg_sha = None
+    eg_final = None
     if not main_only:
         pkg_name = package_filename(version)
         eg_name = eg_module_name(version, tag)
-        packet, _ = pkg.replace_main(main_bytes, eg_name)
+        if plan.get('compat_wav_enabled'):
+            eg_final = main_bytes + __import__('binascii').crc_hqx(main_bytes, 0).to_bytes(2, 'big')
+            packet = wav_mod.pack_grown(pkg, eg_final, eg_name)
+            if wav_mod.read_grown(pkg, packet, eg_name) != eg_final:
+                raise ValueError('Packaged card-WAV EG differs from the final build')
+        else:
+            packet, _ = pkg.replace_main(main_bytes, eg_name)
         pkg_out = out / pkg_name
         pkg_out.write_bytes(packet)
         pkg_sha = sha256_bytes(packet)
         (out / 'SHA256SUMS.txt').write_text(f'{pkg_sha}  {pkg_name}\n', encoding='utf-8')
         print(f'  [Stage 4 DONE] {pkg_name} SHA-256 = {pkg_sha}', flush=True)
 
+    wav_receipt = _wav_receipt(wav_report, main_bytes, eg_final) if wav_report is not None else None
     receipt = {
         'schema': 'z8-extended.build-receipt/v1',
         'ui_backend': plan.get('ui_backend', 'scene'),
@@ -3234,11 +3070,19 @@ SECTIONS {
         'plan': plan,
         'package_filename': pkg_name,
         'package_sha256': pkg_sha,
-        'main_sha256': sha256_bytes(main_bytes),
+        'main_sha256': wav_receipt['payload_sha256'] if wav_receipt is not None else sha256_bytes(main_bytes),
         'stock_package_sha256': STOCK_PACKAGE_SHA256,
         'compat_nfp_applied': bool(nfp_receipt),
+        'physical_aliases': {
+            'total_hits': alias_audit['total_hits'],
+            'alias_pages': alias_audit['alias_pages'],
+            'mandatory_pages': alias_audit['mandatory_pages'],
+            'ownership': {k: v for k, v in alias_owners.items() if k != 'references'},
+        },
         'compat_spaf_applied': bool(spaf_receipt),
         'compat_spaf': spaf_receipt,
+        'compat_wav_applied': bool(wav_receipt),
+        'compat_wav': wav_receipt,
         'bird_spaf_gates': bool(plan.get('bird_spaf_gates') or bird_spaf_gates),
         'xm6_core2': core2_meta,
     }

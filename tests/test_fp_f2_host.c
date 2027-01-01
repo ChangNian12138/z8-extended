@@ -16,7 +16,7 @@
  *   8. Multilingual UTF-16LE text lookup (0x1F6E / 0x1F6F) both directly (fp_f2_lookup_text)
  *      and via sq_native_lookup_text() forwarding across EN / zh-CN / zh-TW / JA.
  *   9. Generated fp_f2_ro_tables.c static descriptor/vector/event-program invariants.
- *  10. sq_imenu_pngs.h 14th icon (0x810D) valid 72x36 8-bit grayscale PNG verification.
+ *  10. Face Priority f2 icon (0x810D) valid 72x36 8-bit grayscale PNG verification.
  *
  * Build & run:
  *   clang -DV71R7_HOST_TEST -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -34,7 +34,6 @@
 
 #include "ext_menu.h"
 #include "fp_f2_ui.h"
-#include "sq_imenu_pngs.h"
 
 /* Host backing globals required by z8_nf_shared.h under V71R7_HOST_TEST */
 Z8NfControlState z8_nf_host_ctrl;
@@ -590,10 +589,16 @@ static void test_suite7_multilingual_text_and_forwarding(void) {
         /* Existing S&Q IDs (0x1F6C / 0x1F6D) must remain unaffected */
         const uint16_t *tsq = NULL;
         uint32_t bsq = 0u;
+#ifdef Z8_NO_SQ_VIDEO
+        assert(!sq_native_lookup_text((int32_t)langs[l], Z8_SQ_TITLE_TEXT_ID, &tsq, &bsq));
+        assert(!sq_native_lookup_text((int32_t)langs[l], Z8_SQ_HELP_TEXT_ID, &tsq, &bsq));
+        assert(!tsq && !bsq);
+#else
         assert(sq_native_lookup_text((int32_t)langs[l], Z8_SQ_TITLE_TEXT_ID, &tsq, &bsq) == 1);
         assert(tsq != NULL && bsq > 0u);
         assert(sq_native_lookup_text((int32_t)langs[l], Z8_SQ_HELP_TEXT_ID, &tsq, &bsq) == 1);
         assert(tsq != NULL && bsq > 0u);
+#endif
     }
 
     /* Unknown IDs & NULL out-pointers return 0 */
@@ -646,11 +651,11 @@ static void test_suite8_ro_tables_and_png_0x810d(void) {
     }
     assert(n118 == 2 && n119 == 2);
 
-    /* Verify 14th icon (0x810D) in sq_imenu_pngs.h: valid 72x36 8-bit grayscale PNG */
-    assert(Z8_SQ_IMENU_BMP_COUNT == 14u);
+    /* Face Priority supplies its own 72x36 grayscale PNG even without S&Q. */
     assert(Z8_FP_F2_MENU_ICON_BMP == 0x810Du);
-    const uint8_t *png = k_sq_imenu_png_ptrs[13];
-    uint32_t plen = k_sq_imenu_png_sizes[13];
+    uint32_t plen = 0;
+    const uint8_t *png = fp_f2_lookup_icon(&plen);
+    assert(fp_f2_lookup_icon(NULL) == png);
     assert(png != NULL && plen >= 48u && plen <= 1200u);
     static const uint8_t sig[8] = { 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a };
     assert(memcmp(png, sig, 8) == 0);
@@ -664,7 +669,45 @@ static void test_suite8_ro_tables_and_png_0x810d(void) {
     printf("[PASS] Suite 8: fp_f2_ro_tables.c (120 rows, 0x3012) & 0x810D PNG (%u B, 72x36 L8)\n", plen);
 }
 
+#ifdef Z8_NO_SQ_VIDEO
+extern void z8_input_key_decode(const uint8_t *raw_body, uint32_t *decoded_words);
+extern const uint8_t *z8_input_bmp_lookup(uint32_t bmp_id, uint32_t *size_out);
+static unsigned face_keys, play_keys;
+
+void z8_fp_on_key_decode(const uint8_t *raw, uint32_t *words) {
+    ++face_keys;
+    if (raw[0]) words[1] &= ~2u;
+}
+
+void filmsim_play_pressed(void) {
+    ++play_keys;
+}
+
+static void test_shared_input_without_sq(void) {
+    uint32_t words[2] = {0, 2};
+    uint8_t raw[1] = {1};
+    z8_input_key_decode(NULL, words);
+    z8_input_key_decode(raw, NULL);
+    assert(!face_keys && !play_keys);
+    z8_input_key_decode(raw, words);
+    assert(face_keys == 1 && play_keys == 0 && words[1] == 0);
+    raw[0] = 0;
+    words[1] = 2;
+    z8_input_key_decode(raw, words);
+    assert(face_keys == 2 && play_keys == 1 && words[1] == 2);
+    uint32_t size = 0;
+    for (uint32_t id = 0x8100; id < Z8_FP_F2_MENU_ICON_BMP; ++id)
+        assert(!z8_input_bmp_lookup(id, &size) && !size);
+    assert(z8_input_bmp_lookup(Z8_FP_F2_MENU_ICON_BMP, &size) == fp_f2_lookup_icon(NULL));
+    assert(size > 0 && !z8_input_bmp_lookup(Z8_FP_F2_MENU_ICON_BMP + 1u, NULL));
+    puts("[PASS] Shared key and f2 image dispatch without S&Q");
+}
+#endif
+
 int main(void) {
+#ifdef Z8_NO_SQ_VIDEO
+    test_shared_input_without_sq();
+#endif
     test_suite1_buttons_and_abi();
     test_suite2_banks_and_bindings();
     test_suite3_nvram_self_heal();

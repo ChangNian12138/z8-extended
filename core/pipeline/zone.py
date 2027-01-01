@@ -29,9 +29,9 @@ CORE_PREFIX = 'zonecore'
 
 SCHEMA = 'z8-extended.module/v1'
 KEYS = {'schema': str, 'id': str, 'units': list, 'include': list, 'exports': list, 'hooks': list}
-# Settings, menu rows, events, texts and icons are described in features.py. `absent` lists what an export returns in a
-# build without the module, so that its users need no #ifdef.
-OPTIONAL_KEYS = {'config': dict, 'menu': dict, 'events': dict, 'texts': dict, 'icons': dict, 'absent': dict}
+# Settings, menu rows, events, texts, icons and pure-integer NEON kernel units are described in features.py/zone.py.
+# `absent` lists what an export returns in a build without the module, so that its users need no #ifdef.
+OPTIONAL_KEYS = {'config': dict, 'menu': dict, 'events': dict, 'texts': dict, 'icons': dict, 'absent': dict, 'neon': list}
 HOOK_KEYS = {'va', 'stock', 'kind', 'handler', 'before', 'why'}
 ID_RE = re.compile(r'[a-z0-9]+(-[a-z0-9]+)*')
 
@@ -44,6 +44,15 @@ CFLAGS = [
     # The alias check reads the instructions in order. It cannot follow an address that is put together
     # in an outlined function.
     '-mno-outline', '-mno-outline-atomics', '-Wall', '-Wextra', '-Werror',
+]
+# Pure-integer AArch64 NEON worker kernels (no FP, no auto-vectorize, no Q-spills).
+NEON_CFLAGS = [
+    '--target=aarch64-none-elf', '-mcpu=cortex-a53', '-Os', '-std=c11', '-ffreestanding', '-fno-builtin',
+    '-mcmodel=large', '-fno-pic', '-fno-common',
+    '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
+    '-ffunction-sections', '-fdata-sections', '-mstrict-align',
+    '-fno-vectorize', '-fno-slp-vectorize', '-mno-outline', '-mno-outline-atomics',
+    '-Wall', '-Wextra', '-Werror',
 ]
 
 
@@ -67,6 +76,9 @@ def check_manifest(data: dict, directory: Path) -> list[str]:
             problems.append(f'{where}: {rel} is not in the module')
     if not data['units'] or any(Path(u).suffix not in ('.c', '.S') for u in data['units']):
         problems.append(f'{where}: units must be .c or .S files')
+    neon = data.get('neon', [])
+    if any(not isinstance(u, str) or Path(u).suffix != '.c' or u not in data['units'] for u in neon):
+        problems.append(f'{where}: neon must list .c files from units')
     names = [unit_object('x', u) for u in data['units']]
     if len(set(names)) != len(names):
         problems.append(f'{where}: two units have the same name')
@@ -146,7 +158,10 @@ def unit_object(mid: str, unit: str) -> str:
 
 
 def compile_command(clang: str, directory: Path, manifest: dict, unit: str, core_include: Path, out: Path) -> list[str]:
-    flags = CFLAGS if unit.endswith('.c') else ['--target=aarch64-none-elf', '-mcpu=cortex-a53']
+    if unit.endswith('.c'):
+        flags = NEON_CFLAGS if unit in manifest.get('neon', ()) else CFLAGS
+    else:
+        flags = ['--target=aarch64-none-elf', '-mcpu=cortex-a53']
     return [clang, *flags, '-I', str(core_include), *(a for i in manifest['include'] for a in ('-I', str(directory / i))),
             '-c', str(directory / unit), '-o', str(out)]
 
@@ -158,6 +173,32 @@ class Section(NamedTuple):
     type: int
     flags: int
     size: int
+
+
+def check_load_segments(data: bytes) -> None:
+    """Reject a bad ELF64 load map even when the bank sections fit."""
+    if len(data) < 64 or data[:6] != b'\x7fELF\x02\x01':
+        raise ValueError('Expected a little-endian ELF64 payload')
+    offset, = struct.unpack_from('<Q', data, 32)
+    stride, count = struct.unpack_from('<HH', data, 54)
+    if stride != 56 or not count or offset + count * stride > len(data):
+        raise ValueError('Invalid ELF program header table')
+    loads = []
+    for index in range(count):
+        kind, _, start, va, _, size, memory, _ = struct.unpack_from(
+            '<II6Q', data, offset + index * stride)
+        if kind != 1:
+            continue
+        if start + size > len(data) or size > memory or va + memory > 1 << 64:
+            raise ValueError(f'Invalid PT_LOAD range at program header {index}')
+        if size:
+            loads.append((start, start + size))
+    if not loads:
+        raise ValueError('Missing loadable payload')
+    loads.sort()
+    for (_, end), (start, _) in zip(loads, loads[1:]):
+        if start < end:
+            raise ValueError('Overlapping PT_LOAD file ranges')
 
 
 def object_sections(data: bytes) -> list[Section]:
@@ -300,30 +341,23 @@ def zone_limits(start: int) -> tuple[int, int]:
     raise ValueError(f'The feature zone cannot start at {start:#x}')
 
 
-def linker_sections(modules: list[str], start: int, stateless: tuple[str, ...] = (), constants: tuple[str, ...] = ()) -> tuple[str, str]:
-    """Output sections for the code and for the state of the shared service and of the selected modules.
-
-    `stateless` names objects by prefix that the builder compiles itself and that have code and constants only.
-    `constants` names input sections of other objects that have no room in the bank of those.
-    """
+def linker_sections(modules: list[str], start: int, native_code: str = '', native_state: str = '') -> tuple[str, str]:
+    """Output sections for the code and for the state of the shared service and of the selected modules."""
     lo, hi = zone_limits(start)
-    code = ''.join(f'    . = ALIGN(16);\n    KEEP(*{prefix}_*.o(.z8ui.entry .z8_font.entry))\n    . = ALIGN(16);\n    *{prefix}_*.o(.text .text.*)\n    . = ALIGN(16);\n    *{prefix}_*.o(.rodata .rodata.*)\n'
-                   for prefix in (CORE_PREFIX, *(f'zone_{m}' for m in modules), *stateless))
-    code += ''.join(f'    . = ALIGN(16);\n    *({name})\n' for name in constants)
+    code = ''.join(f'    . = ALIGN(16);\n    *{prefix}_*.o(.text .text.*)\n    . = ALIGN(16);\n    *{prefix}_*.o(.rodata .rodata.*)\n'
+                   for prefix in (CORE_PREFIX, *(f'zone_{m}' for m in modules)))
     # The unused line behind each module keeps a pointer to the end of its state out of the next one.
     state = ''.join(f'    . = ALIGN(64);\n    *{prefix}_*.o(.bss .bss.*)\n    . += 64;\n' for prefix in (CORE_PREFIX, *(f'zone_{m}' for m in modules)))
     return f"""
   .feature_zone {lo:#x} : {{
     z8_zone_code_lo = .;
-{code}    . = ALIGN(16);
-    *(.z8ui.ext_menu .z8ui.ext_menu.*)
-  }}
+{native_code}{code}  }}
   z8_zone_code_hi = ALIGN(z8_zone_code_lo + SIZEOF(.feature_zone), {PAGE:#x});
   ASSERT(z8_zone_code_hi <= {hi:#x}, "feature zone is full")
 """, f"""
   .feature_state z8_zone_code_hi + {RW_VIEW:#x} (NOLOAD) : {{
     z8_zone_state_lo = .;
-{state}    . = ALIGN(64);
+{native_state}{state}    . = ALIGN(64);
     z8_zone_state_hi = .;
   }}
   ASSERT(z8_zone_state_hi <= {hi + RW_VIEW:#x}, "feature zone is full")

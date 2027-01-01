@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-/* Unit tests of modules/bird-af. They need an AArch64 processor: run_host_c_tests.sh builds them with the sanitizers on such a
- * computer, and check_bird_arm64.py builds them for the camera's processor and runs them in an emulator on any other. */
+/* Hosted tests exercise the portable lane operations by default. On AArch64
+ * define Z8_BIRD_AF_NEON_REFERENCE to cross-check the original vector path. */
 #define Z8_BIRD_AF_HOST_TEST 1
 #define V71R7_HOST_TEST 1
 
@@ -17,9 +17,9 @@
 
 #if __STDC_HOSTED__
 #include <assert.h>
+#include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
 static _Noreturn void fails(int code)
 {
@@ -150,6 +150,48 @@ static void cells(struct bird_cells *c, int step, int strip, const struct bird_b
 
         c->d[i] = x < b->x1 && x + 256 / 8256. > b->x0 && y < b->y1 && y + 96 / 5504. > b->y0 ? in : out;
         c->rank[i] = 0;
+    }
+}
+
+static void test_staged_focus_maps(void)
+{
+    static struct bird_focus f;
+    const struct bird_box body = { .4, .4, .6, .6 }, aim = { .47, .48, .52, .53 };
+
+    bird_focus_start(&f);
+    bird_lens(&f, 5.6, 0.1, 0, 0);
+    for (int k = 0; k < 3 * POOLED; k++) {
+        struct bird_map *next = bird_next_map(&f);
+        assert(next == &f.map[k % POOLED] && bird_next(&f) == &next->at);
+        cells(bird_next(&f), k & 1 ? 128 : 256, k % STRIPS, &body, 1000 * 256, 4000 * 256);
+        next->at.rank[k] = 2;
+        (void)bird_read(&f, 1000 + 16 * k, 1 + k / 5, BIRD_HEAD, &body, &aim, 0);
+        assert(f.last == next && f.k == k + 1 && f.maps == imin(k % 5 + 1, POOLED));
+        for (int age = 0; age < f.maps; age++) {
+            assert(past(&f, age) == &f.map[(k - age) % POOLED]);
+            assert(past(&f, age)->at.rank[k - age] == 2);
+        }
+    }
+}
+
+static void test_phase_footprints(void)
+{
+    for (int step = 128; step <= 256; step += 128) {
+        for (int strip = 0; strip < STRIPS; strip++) {
+            const struct bird_cells at = { .step = step, .first = step == 256 ? 0 : 7, .strip = strip };
+            for (int i = 0; i < CELLS; i++) {
+                const double x = left(&at, i % CELLS_X), y = above(&at, i / CELLS_X);
+                const struct bird_box box = { x / SENSOR_W, y / SENSOR_H, (x + CELL_W) / SENSOR_W, (y + STRIP_H) / SENSOR_H };
+                const struct bird_span s = bird_near(&at, &box, &box);
+                assert(s.x0 >= 0 && s.x1 < CELLS_X && s.y0 >= 0 && s.y1 < CELLS_Y);
+                for (int j = 0; j < CELLS_X; j++)
+                    if (touch(left(&at, j), CELL_W, x - RING * CELL_W, x + (RING + 1) * CELL_W))
+                        assert(s.x0 <= j && j <= s.x1);
+                for (int j = 0; j < CELLS_Y; j++)
+                    if (touch(above(&at, j), STRIP_H, y - RING * CELL_H, y + STRIP_H + RING * CELL_H))
+                        assert(s.y0 <= j && j <= s.y1);
+            }
+        }
     }
 }
 
@@ -768,7 +810,8 @@ static int bird_at(struct bird_hit *hit, double x, double score, int eye)
 {
     hit[0] = (struct bird_hit){ .cls = 4, .score = score, .b = { x, 0.35, x + 0.12, 0.53 } };
     hit[1] = (struct bird_hit){ .cls = 1, .score = 860.0, .b = { x + 0.04, 0.36, x + 0.08, 0.42 } };
-    if (!eye) return 2;
+    if (!eye)
+        return 2;
     hit[2] = (struct bird_hit){ .cls = 2, .score = 960.0, .b = { x + 0.05, 0.37, x + 0.07, 0.40 } };
     return 3;
 }
@@ -872,7 +915,7 @@ static void test_sits_beside_others(void)
     const struct bird_view win = { 0.0, 0.0, 1.0, 1.0, 1.0 };
     struct bird *s = ROOM(struct bird);
     struct bird_net net;
-    struct bird_hit hit[3 * 3]; /* body, head and eye for each of the three birds */
+    struct bird_hit hit[9]; /* Three birds with body, head and eye. */
     make_test_net(&net);
 
     for (int k = 0; k < 4; k++) {
@@ -1161,6 +1204,8 @@ static void test_packet_in_every_frame(void)
 static void every_test(void)
 {
     test_math_ex_and_share();
+    test_staged_focus_maps();
+    test_phase_footprints();
     test_focus_duplicate_timestamps_and_read();
     test_first_reading_is_wrong();
     test_flies_at_the_camera();

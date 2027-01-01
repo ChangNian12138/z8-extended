@@ -2,9 +2,9 @@
 
 **English** | [简体中文](features-and-usage.zh-CN.md) · [Back to README](../README.md) · [AI Agent Build Prompt](ai-build-prompt.md) · [Architecture & ROM Bank Map](architecture.md) · [External NFP Compatibility](../compat/nfp/README.md)
 
-This manual is the complete user, menu-by-menu option, button-workflow, memory-card layout, and safety reference for **`z8-extended` `C 4.71` (`04.71.p3`)** on **Nikon Z8 (`C 3.11`)**.
+This guide covers the Z8 extension menu, controls, card files and safe bypass. The module selection depends on the firmware build.
 
-Every feature compiles directly into native EL1 firmware with **no external runtime loader or plugin binaries**, and installs **zero USB PTP ROM hooks by default**.
+> Extension menu screenshots show an earlier version. Use the tables and instructions below for the current controls.
 
 ---
 
@@ -12,9 +12,9 @@ Every feature compiles directly into native EL1 firmware with **no external runt
 
 1. [Release Architecture, Public Hygiene & Frame-Rate Matrix](#1-release-architecture-public-hygiene--frame-rate-matrix)
 2. [Memory Card Layout, Dual-Slot Persistence & Safe Bypass](#2-memory-card-layout-dual-slot-persistence--safe-bypass)
-3. [Entry Point, Title Status Badges & Root Menu (Page `0x5D5`)](#3-entry-point-title-status-badges--root-menu-page-0x5d5)
+3. [Z8 Extensions](#3-z8-extensions)
 4. [VIP Face Priority Re-ID, 2×4 Avatar Grid, Photo Enrollment & Native `f2` Controls](#4-vip-face-priority-re-id-24-avatar-grid-photo-enrollment--native-f2-controls)
-5. [AI AF Strategy (`AF Strategy` 11+6+5 Menu, Core 2 HD Sub-NPU, RG45 Guard, Hook B1 & EXPEED 7 Models)](#5-ai-af-strategy-af-strategy-1165-menu-core-2-hd-sub-npu-rg45-guard-hook-b1--expeed-7-models)
+5. [AF Strategy](#5-af-strategy)
 6. [Film Simulation, 3-Style Optical HDF, HDA1 Async Grading & 10-Bit HEIF (`HIF10`)](#6-film-simulation-3-style-optical-hdf-hda1-async-grading--10-bit-heif-hif10)
 7. [Optional 3D LUT Grading & Photo Shooting Menu Row 47 (`Page 0x5D6`)](#7-optional-3d-lut-grading--photo-shooting-menu-row-47-page-0x5d6)
 8. [Live Photo (`DCIM/100LIVE_` Apple Direct Import, `PAIRQ.BIN/.BAK` & `REC` Bridge)](#8-live-photo-dcim100live_-apple-direct-import-pairqbinbak--rec-bridge)
@@ -26,6 +26,7 @@ Every feature compiles directly into native EL1 firmware with **no external runt
 14. [Optional Read-Only USB Diagnostics (`--enable usb-diag`)](#14-optional-read-only-usb-diagnostics---enable-usb-diag)
 15. [Flashing, Safe Bypass & Stock Rollback Checklist](#15-flashing-safe-bypass--stock-rollback-checklist)
 16. [FX Area with DX Lens (`DXFX0/1.CFG`)](#16-fx-area-with-dx-lens-dxfx01cfg)
+17. [AirDrop](#17-airdrop)
 
 ---
 
@@ -37,16 +38,16 @@ Every feature compiles directly into native EL1 firmware with **no external runt
 | :--- | :--- |
 | **Base Official Firmware** | Nikon Z8 **`C 3.11`** (`Z_8_0311.bin`, exact `99,051,117` bytes, SHA-256 `d67413c2ede6b9ce8887175f20700bd9fbad2a973a4820968c45503d15d80d96`) |
 | **Default Release Version / Tag** | **`C 4.71`** (`--version 04.71 --tag p3` → `Z_8_0471.BIN`) |
-| **Runtime Architecture** | **Self-contained Pure-EL1**: native compiled firmware modules; activated by an empty `FWEXT/` card folder (0-byte Safe Bypass when absent or with `SAFE.FLAG`) |
+| **Runtime Architecture** | The EL1 runtime uses `FWEXT/` or the legacy `FENESTRA/` on a card. Some features require additional files, including the [AirDrop](#17-airdrop) sender. |
 | **Default USB PTP Hygiene** | **Zero USB PTP ROM hooks by default** — all lab HIL, USB Bulk write (`0x95E4`/`0x95E5`), `AFY1` frame telemetry, Core 2 timing, and `usb_unblock` hooks are permanently stripped. Strictly read-only `0x95E0..0x95E3` diagnostics (`usb-diag`) are opt-in via `--enable usb-diag`. |
-| **Modular Profiles** | `--profile full` (all native modules) · `--profile core-no-lut` (disables `lut-3d`, links a zero-overhead scalar stub, frees `128 KiB` ROM, preserves 60 fps HDF + Grain) |
+| **Modular Profiles** | `--profile core` starts empty. `full`, `core-no-lut` and `bird-only` retain their preset selections. Use `--plan` for the exact list. |
 | **External NFP Compatibility** | Non-fork dynamic relocator for official [`XinmiaoZhao/NikonFirmwarePatch`](https://github.com/XinmiaoZhao/NikonFirmwarePatch) **`v0.5.2`** (`b01d1a6`) via `--with-nfp` |
 | **ROM Safety Gates** | Zero-collision disjoint ROM banks including `+118.75 KiB` across 9 `reserve_*` banks (via CJK tail trim, 6 duplicate language table sharing `share_tables.py`, and C64 slot padding reclamation), relocated `.auto_hd_aux` (`0x401E1000..0x401E2000`) leaving `0x40B0E000..0x40B10000` 100% zero-guarded for NFP Log recording workspace, retired/zeroed legacy `.enroll_ux` (`0x40A06000..0x40A10000`), hard `.ai_ext < 0x4097F000` cap, dual-mode physical-alias collision scanner (`ALIAS_DELTA = 0x9CF600000`), Host C11 ASan/UBSan/TSan suites, and multi-phase QEMU verification |
 
 ### 1.2 Frame-Rate & Performance Matrix (Read Before Enabling 3D LUT)
 
 > [!WARNING]
-> **3D LUT Viewfinder Advisory**: Enabling 3D LUT live preview adds `~5.7–11.7 ms` per frame under EVF (`1280×852`) or continuous AF-C and can cause `60 ↔ 30 fps` jitter. For rock-solid `60 fps` EVF and AF-C performance, build with `--profile core-no-lut` (or `--disable lut-3d`), or turn **`Viewfinder Preview`** `Off` inside `Z8 Extensions → 3D LUT Grading` while keeping Still JPEG LUT available.
+> **3D LUT Viewfinder Advisory**: Enabling 3D LUT live preview adds `~5.7–11.7 ms` per frame under EVF (`1280×852`) or continuous AF-C and can cause `60 ↔ 30 fps` jitter. For rock-solid `60 fps` EVF and AF-C performance, build with `--profile core-no-lut` (or `--disable lut-3d --disable lut-dial`), or turn **`Viewfinder Preview`** `Off` inside `Z8 Extensions → 3D LUT Grading` while keeping Still JPEG LUT available.
 
 | Feature Combination | Rear LCD (`1024×682`) | Viewfinder EVF (`1280×852`) | Recommended Guidance |
 | :--- | :--- | :--- | :--- |
@@ -59,14 +60,16 @@ Every feature compiles directly into native EL1 firmware with **no external runt
 
 ## 2. Memory Card Layout, Dual-Slot Persistence & Safe Bypass
 
-Create an empty **`FWEXT/`** folder on the root of either Card A (CFexpress Type B) or Card B (SD) to activate Pure-EL1 extensions.
+Create `FWEXT/` at the root of card A (CFexpress Type B) or card B (SD). The legacy `FENESTRA/` directory can also activate the runtime.
 
 All settings apply instantaneously in EL1 with **zero card I/O on the GUI thread**, and are committed asynchronously by the CPU2 background worker (`ext_cfg.c`) using **dual-slot alternating files protected by IEEE 802.3 CRC32**:
 
 ```text
 <Card Root>/
 ├── Z_8_0471.BIN                  # Firmware update container — delete immediately after flashing
-├── FWEXT/                        # Empty folder activates all Pure-EL1 extensions
+├── FWEXT/                        # Extension directory
+│   ├── AIRDROP.BIN               # Optional Z8 sender package, supplied separately
+│   ├── Z8SET0.CFG / Z8SET1.CFG  # Shared settings snapshots with verified writes
 │   ├── M1U480.BIN                # [Optional] Core 2 Slot 36 Auto-mode 480p 30 Hz full-frame HD detector (Photo-only)
 │   ├── FACE_C2.BIN               # [Optional] Core 2 Slot 36 People distant/small-face/RC1/crossing HD zoom (Photo & Video)
 │   ├── BODYNP.BIN                # [Optional] Body Re-ID for People tracking & occlusion recovery (Photo & Video)
@@ -79,22 +82,12 @@ All settings apply instantaneously in EL1 with **zero card I/O on the GUI thread
 │   ├── QDATA_VEH.BIN / QDATA_ANI.BIN       # [Optional] Route B Auto-mode detectors (copy *_V2.BIN)
 │   ├── VOICE.BIN                 # [Optional] 16 kHz IMA-ADPCM voice prompt pack for enrollment
 │   ├── ZF_GRAIN.BIN              # [Optional] Custom 27,588 B ZFG1 grain override (NOT required — built-in grain works out of the box)
-│   ├── LUTS/<category>/*.cube    # [Optional] 3D/1D .cube LUTs (<= 2 MiB, ASCII names; if lut-3d enabled)
+│   ├── LUTS/<category>/*.cube    # [Optional] 3D/1D .cube LUTs (<= 2 MiB, ASCII names; with lut-3d or lut-dial)
 │   ├── FACEGAL2.BIN / .BAK       # Auto-managed transactional VIP Face gallery (17,024 B)
 │   ├── FACETHM.BIN / .BAK        # Auto-managed 64x64 RGB565 face thumbnail vault (528,448 B)
-│   ├── FACECFG0.CFG / 1.CFG      # Auto dual-slot Face Priority & native f2 button bindings (64 B)
-│   ├── AFOPT0.CFG / 1.CFG        # Auto dual-slot AI AF Strategy & Core 2 HD config (64 B)
-│   ├── FLMSIM0.CFG / 1.CFG       # Auto dual-slot FilmSim / 3-Style HDF / RAW preview config (64 B)
-│   ├── FXLUT0.CFG / 1.CFG        # Auto dual-slot 3D LUT gates (32 B)
 │   ├── FXPHOTO0.CFG / 1.CFG      # Auto dual-slot active .cube relative path (96 B)
-│   ├── LUTDIAL0.CFG / 1.CFG      # Auto dual-slot LUT tiles of the photo i-Menu (64 B)
-│   ├── live-z8.0 / live-z8.1     # Auto dual-slot Live Photo config (64 B)
-│   ├── SQ0.CFG / SQ1.CFG         # Auto dual-slot S&Q master, mode, g2 & g1 bindings (32 B)
 │   ├── SLTCARD0.CFG / 1.CFG      # Auto dual-slot C64 preferred card (32 B)
-│   ├── SCSEL0.CFG / 1.CFG        # Auto dual-slot C64 active selector & proxy (32 B)
 │   ├── SC<08x>.REC               # Auto-managed C10..C64 Custom Picture Control archives
-│   ├── PORT0.CFG / PORT1.CFG     # Auto dual-slot Portrait Video toggle (32 B; 8.3 FAT32-safe, legacy PORTRAIT0/1.CFG read fallback)
-│   ├── HSRATE0.CFG / 1.CFG       # Auto dual-slot High-Speed Burst Rate config (64 B; only in --with-nfp builds)
 │   └── SAFE.FLAG                 # [Optional] Unconditional 0-byte Safe Bypass trigger
 ├── DCIM/100LIVE_/                # Default Apple iOS/macOS direct Live Photo pairs (.JPG + .MOV)
 └── LIVEDATA/                     # In-camera Live Photo manifests (.MAN/.LVP), PAIRQ.BIN/.BAK, LIVELOG.BIN
@@ -103,62 +96,61 @@ All settings apply instantaneously in EL1 with **zero card I/O on the GUI thread
 > [!TIP]
 > **Optional Model Hosting**: All EXPEED 7 NeuPro-S and ARM64 model weights (`M1U480.BIN`, `FACE_C2.BIN`, `BODYNP.BIN`, `FACENP_V3_PCS16.BIN`, `FACEA1A.BIN` / `FACEMDL_A1A.BIN`, `LAND5.BIN` / `LAND5MDL.BIN`, `BIRDFIND.BIN` + `BIRDEXAM.BIN`, `PCNNP*.BIN`, `QDATA_*.BIN`) are hosted separately in [`YCX81/expeed7-models`](https://github.com/YCX81/expeed7-models). Rename versioned model profiles to their runtime slot names inside `FWEXT/` (for example, `FACENP_V3_PCS16.BIN` → `FWEXT/FACENP.BIN`, `QDATA_VEH_V2.BIN` → `FWEXT/QDATA_VEH.BIN`, `QDATA_ANI_V2.BIN` → `FWEXT/QDATA_ANI.BIN`).
 
+**Shared settings** follow the active FWEXT source. Per-module names below identify logical records and legacy inputs. The next successful save includes loaded records in the Z8SET pair and keeps the old files intact. Older firmware will not see subsequent changes. Back up the whole FWEXT folder before switching cards. See [storage and exceptions](settings-store.md).
+
 ### 2.1 Safe Bypass Rules (`0 B` Dormant Stock Behavior)
 
-On boot, the firmware waits up to `3.0 s` for inserted cards to mount:
-1. If **`SAFE.FLAG`** exists on either Card A or Card B (at card root OR inside `FWEXT/`), all extensions unconditionally enter **0-byte Safe Bypass** (`Safe (SAFE.FLAG)`): zero extension pools are allocated, C64 returns to stock 9 slots, custom `f2`/`g2`/`g1` bindings stay clean (`None` in NVRAM), and all AI/AF/USB hooks pass straight through to stock code.
-2. If **no card** is inserted or **neither card** contains `FWEXT/`, the camera boots into **`Safe (No Card)`**. You can activate extensions directly in-camera without a computer via `Setup Menu → Z8 Extensions → Create FWEXT/ on Card`.
+At startup the camera waits up to three seconds for the cards. An empty `SAFE.FLAG` at either card root, in `FWEXT/` or in `FENESTRA/` puts extensions to sleep. Remove the flag and restart to resume.
+
+With no card or neither directory on any card, extensions also stay dormant. With a writable card inserted, choose `Setup Menu → Z8 Extensions → Create FWEXT/ on Card` to create the directory and check again.
 
 ---
 
-## 3. Entry Point, Title Status Badges & Root Menu (Page `0x5D5`)
+## 3. Z8 Extensions
 
-| Setup Menu Row 0 (`Z8 Extensions`) | `Z8 Extensions` Root *(Pure EL1 baseline UI)* | Safe Bypass (`No Card`) | Safe Bypass (`SAFE.FLAG`) |
-| :---: | :---: | :---: | :---: |
-| ![Setup Menu Row 0](images/v717r25-setup-menu-en.png) | ![Z8 Extensions Root](images/v717r25-ext-root-en.png) | ![Safe Bypass No Card](images/c471-safe-bypass-nocard-en.png) | ![Safe Bypass SAFE.FLAG](images/v717r25-safe-bypass-flag-en.png) |
+Open the first item in the Setup Menu, above Format memory card. The title shows the current page. Check `C64 Slots → Active Card` for the card in use.
 
-*(Note: `C 4.71` adds Row 6 `Face Priority & Reg` and Row 7 `AF Strategy` to the baseline rows shown above. The optional modules of the build follow, one row each, above `Diagnostics & Reset`.)*
+- **Switches** change immediately when you press `J` (OK), press right or tap the row.
+- **Submenus and choices** have an arrow. Open them the same way. A list starts on the current value. Browse with up/down, then press `J`, press right or tap a value to apply it.
+- Press left or tap the **return arrow** to go back. This cancels an unconfirmed choice and restores the previous selection. From the main list it returns to Setup. There is no separate Back row.
+- Press or tap `?` for **help** on the highlighted item.
 
-### 3.1 Entry Point (Setup Menu Page `0x297`, Row 0)
+The first eight entries are fixed. Up to six optional modules follow in build order, then Diagnostics & Reset.
 
-- **Menu Row**: **`Z8 Extensions`** (EN) / `Z8 扩展设置` (zh-CN) / `Z8 擴展設定` (zh-TW) / `Z8 拡張設定` (JA), placed at Row 0 right above `Format memory card`.
-- **Title Bar Status Badges**:
-  - **`Pure EL1 (A:)`** — Active Pure-EL1 runtime backed by Card A (CFexpress Type B) `A:\FWEXT\`.
-  - **`Pure EL1 (B:)`** — Active Pure-EL1 runtime backed by Card B (SD) `B:\FWEXT\`.
-  - **`Safe (No Card)`** — No card with `FWEXT/` detected (`0 B` dormant).
-  - **`Safe (SAFE.FLAG)`** — Physical `SAFE.FLAG` bypass active (`0 B` dormant).
-
-- **Full Multi-Line `?` Help Viewer (`Page 0x7`)**: Highlight any row anywhere inside `Z8 Extensions` (`Page 0x5D5`) and press the physical **`?`** button (or tap the top-right **`?`** icon) to open a full scrollable multi-line help sheet covering all menu items, also those of the optional modules in the build, in all 4 languages (`EN / zh-CN / zh-TW / JA`, 0 missing Stage 3 CJK glyphs).
-
-### 3.2 Complete `C 4.71` Root Menu
-
-**Normal Mode**: 8 fixed rows, one row for each optional module with a menu (up to 4), and two rows at the end.
-
-| Row | English Label | Dynamic Right-Side Value | Action on `OK` / Right |
+| Row | English Label | Dynamic Right-Side Value | Action |
 | :-: | :--- | :--- | :--- |
-| 0 | `Live Photo` | `On` / `Off` | Opens [Live Photo](#8-live-photo-dcim100live_-apple-direct-import-pairqbinbak--rec-bridge) |
-| 1 | `Film Sim / HDF` | `On` / `Off` *(On if Grain > 0 or HDF > 0)* | Opens [Film Sim / HDF](#6-film-simulation-3-style-optical-hdf-hda1-async-grading--10-bit-heif-hif10) |
-| 2 | `3D LUT Grading` | `On` / `Off` *(reflects `master_on`)* | Opens [3D LUT Grading](#7-optional-3d-lut-grading--photo-shooting-menu-row-47-page-0x5d6) |
+| 0 | `Live Photo` | `ON` / `OFF` | Opens [Live Photo](#8-live-photo-dcim100live_-apple-direct-import-pairqbinbak--rec-bridge) |
+| 1 | `Film Sim / HDF` | — | Opens [Film Sim / HDF](#6-film-simulation-3-style-optical-hdf-hda1-async-grading--10-bit-heif-hif10) |
+| 2 | `3D LUT Grading` | `ON` / `OFF` | Opens [3D LUT Grading](#7-optional-3d-lut-grading--photo-shooting-menu-row-47-page-0x5d6) |
 | 3 | `C64 Slots` | `<9\|32\|64> (A:\|B:)` | Opens [C64 Slots](#10-c64-custom-picture-control-slots-c-10c-64) |
 | 4 | `Portrait Video` | `On` / `Off` | **Inline toggle** (immediate apply + persists to `PORT0/1.CFG`) |
-| 5 | `Slow & Quick (S&Q)` | `Off` / `On` / `Slow 24p..60p` / `Fast 2x..30x` | Opens [Slow & Quick (S&Q)](#9-dual-pipeline-slow--quick-motion-sq--video-row-45-g2-row-94--g1-row-39) |
-| 6 | `Face Priority & Reg` | `Off` / `Registered VIP` / `Leftmost Face` / `Rightmost Face` + `(<n>)` | Opens [Face Priority & Reg](#4-vip-face-priority-re-id-24-avatar-grid-photo-enrollment--native-f2-controls) |
-| 7 | `AF Strategy` | `Off` / `Standard` / `Panasonic style` / `Sony style` / `Hybrid` | Opens [AF Strategy](#5-ai-af-strategy-af-strategy-1165-menu-core-2-hd-sub-npu-rg45-guard-hook-b1--expeed-7-models) |
+| 5 | `Slow & Quick (S&Q)` | `OFF` / `ON` / active mode | Opens [Slow & Quick (S&Q)](#9-dual-pipeline-slow--quick-motion-sq--video-row-45-g2-row-94--g1-row-39) |
+| 6 | `Face priority` | — | Opens [Face priority](#4-vip-face-priority-re-id-24-avatar-grid-photo-enrollment--native-f2-controls) |
+| 7 | `AF Strategy` | — | Opens [AF Strategy](#5-af-strategy) |
 | next | `FX Area with DX Lens` | `Off` / `On` | **Inline toggle**, see [FX Area with DX Lens](#16-fx-area-with-dx-lens-dxfx01cfg) |
 | next | `Video Dual-Card` | `Stock` / `Custom` | Opens [Video Dual-Card Recording](#111-video-dual-card-recording-optional-modulesvideo-dual-card) |
 | next *(NFP only)* | `Burst speed` | `30/120` / `40/120` / `30/140` / `40/140` | Opens [High-Speed Burst Rate](#high-speed-burst-rate-moduleshs-rate-c30-at-40-fps-and-c120-at-140-fps) |
-| next *(`--enable gyroflow`)* | `Gyroflow data` | `Off` / `On` / `Raw gyro` | **Inline toggle**, see [Gyroflow Data](#112-gyroflow-data---enable-gyroflow) |
-| next | `Diagnostics & Reset` | — | Opens [Diagnostics & Reset](#12-diagnostics--reset-z8-extensions--diagnostics--reset) |
-| last | `Back` | — | Returns to Setup Menu |
+| next *(`--enable gyroflow`)* | `Gyroflow data` | `Off` / `On` / `Raw gyro` | Choose from a list, see [Gyroflow Data](#112-gyroflow-data---enable-gyroflow) |
+| next | `AirDrop` | `Off` / `On` | Toggles [AirDrop](#17-airdrop) in place |
+| last | `Diagnostics & Reset` | — | Opens [Diagnostics & Reset](#12-diagnostics--reset-z8-extensions--diagnostics--reset) |
 
-**Safe Bypass Mode (4 Rows)**:
+In **Safe Bypass** the three entries are `Extensions dormant (0 B)`, `Create FWEXT/ on Card` (or the reminder `Delete SAFE.FLAG & restart`) and `Diagnostics & Reset`. Only the first four diagnostic rows are available. They are read-only.
 
-| Row | English Label | Behavior |
-| :-: | :--- | :--- |
-| 0 | `Extensions dormant (0 B)` | Read-only confirmation of zero pool allocation. |
-| 1 | `Create FWEXT/ on Card` *(No Card)* **or** `Delete SAFE.FLAG & restart` *(SAFE.FLAG)* | Press `OK` in No-Card mode to create `FWEXT/` directly in-camera and re-probe immediately. |
-| 2 | `Diagnostics & Reset` | View-only diagnostics (Reset disabled in Safe Bypass). |
-| 3 | `Back` | Returns to Setup Menu. |
+### 3.3 Four-row shooting i menu
+
+Build with `--enable imenu-rows`. Press **i** while shooting in landscape orientation to see four rows of six tiles. Portrait and playback keep their original layouts.
+
+1. In Custom Settings, open **f1 → Customize i menu** for photos or **g1 → Customize i menu** for video.
+2. Use the multi selector to highlight any of the 24 tiles. Press **OK**, choose a function and press **OK** again. Press **MENU** to finish.
+3. Return to shooting, press **i** and select the tile. Availability depends on the current shooting settings.
+
+The camera stores the first two rows. Shared settings hold the extra rows separately for photo, video and each bank A–D. IMGRID0.CFG and IMGRID1.CFG are legacy inputs.
+
+With card storage, the menu keeps two rows if the extension directory is missing.
+
+**Experimental body storage** requires both `--enable imenu-rows` and `--enable imenu-nand`. The lower two rows use internal storage across card changes, even without a card or an extension directory. A blank store starts with defaults. Existing card assignments are left untouched and are never imported. The worker saves changes in the background and recycles older snapshots automatically. Diagnostic logs remain on the card. Functions that require a card can still be unavailable.
+
+This option uses [experimental raw NAND blocks](../modules/imenu-nand/README.md). Block ownership, endurance and power-loss behavior on hardware are unverified. Use only for development. A failed initial scan keeps the stock layout. A later write fault stops saves until restart. Both variants keep the stock layout when `SAFE.FLAG` is detected at startup. The video shooting controls and touchscreen still need camera testing.
 
 ---
 
@@ -178,24 +170,24 @@ On boot, the firmware waits up to `3.0 s` for inserted cards to mount:
    - Scroll to the bottom of the function picker (Page `0x221` **Row 119**) and select **`Registered face priority`** (Nikon-style monochrome viewfinder + portrait + star icon `0x810D`).
    - Bindings are independent across Custom Settings Banks **A / B / C / D**, persisted in `FACECFG0/1.CFG`, and write stock `None` (`0`) into Nikon NVRAM so `SAFE.FLAG` or stock firmware boots never encounter an unknown enum.
 2. **One-Button Live View Operations (Photo Mode)**:
-   - **Short press**: Immediately toggles Registered Face Priority **ON / OFF** (when ON, a native-sized `60×60` yellow portrait+star HUD badge stays **persistently visible** in a strictly zero-overlap slot—upper-right on landscape LCD/HDMI/EVF and upper-left on portrait LCD/EVF—verified across all native Photo, Video, DISP, and EVF icon tables; toggling OFF briefly displays a 1.8-second gray slashed badge before hiding).
+   - **Short press**: Immediately toggles Registered Face Priority **ON / OFF** (when ON, a native-sized `60×60` framed-portrait HUD badge stays **persistently visible** in a strictly zero-overlap slot—upper-right on landscape LCD/HDMI/EVF and upper-left on portrait LCD/EVF—verified across all native Photo, Video, DISP, and EVF icon tables; toggling OFF briefly displays a 1.8-second gray badge with a slash before hiding).
    - **Dual-badge coexistence & clean auto-hide**: The `60×60` Face Priority badge displays simultaneously alongside the `LIVE` / `S&Q` badge in Live View without conflict, and all corner HUD badges automatically hide whenever you open the `i`-Menu, Info Display, Picture Control / WB / ISO / AF shortcut overlays, or camera menus.
    - **Long press (`>= 600 ms`)**: Immediately opens the **centered 2×4 Avatar Grid** directly over Live View so you can promote your `#1` VIP, enroll someone new, or manage samples without entering the Setup Menu.
 
 ### 4.2 Centered 2×4 Avatar Grid (`Registered People`, up to 8 VIPs)
 
-Open the 2×4 Avatar Grid either by **long-pressing your bound `f2` button (`>= 600 ms`)** in Photo Live View or via **`Z8 Extensions → Face Priority & Reg → Registered People: <n>/8 >`**.
+Open the 2×4 Avatar Grid either by **long-pressing your bound `f2` button (`>= 600 ms`)** in Photo Live View or via **`Z8 Extensions → Face priority → Registered People`**.
 
 - **Visual Layout (`600×380` black-background Nikon aesthetic)**:
-  - **2 rows × 4 columns** (Slots `#1` through `#8`) with enlarged `100×100` face portraits from `FACETHM.BIN`.
+  - **2 rows × 4 columns** (Slots `#1` through `#8`) in the same rounded black box as the stock playback popups. The selected tile has a yellow frame and label, people are named by position (`Person 1` to `Person 8`), the first person has a star before the name and disabled people are muted.
   - **Yellow focus frame** (`#FBD624`) marks your current cursor; **white 5-point star** on the top-left of Slot `#1` marks the current `#1` top-priority VIP.
   - **Single `+` tile**: Only the first empty slot shows a `+` add icon (hidden once all 8/8 slots are filled). Cursor navigation wraps cleanly across occupied slots plus the single `+` tile.
 - **Exact Button Controls**:
   - **Multi-Selector (`◀ / ▶ / ▲ / ▼`)**: Move cursor across occupied slots and the single `+` tile.
   - **`OK` on `+` empty slot**: Opens the **2-Source Registration Picker** (`Take a photo` / `Choose from photos`).
-  - **`OK` on occupied slot `#2..#8`**: **1-tap fast-promote to `#1` priority** (moves person to Slot `#1`, updates white star immediately, and saves transactionally via `FACEPAIR.TXN`).
-  - **`OK` on Slot `#1`**: Re-enables Slot `#1` if disabled, or opens the **person menu**.
-  - **`DISP` on any occupied slot**: Opens the **person menu** (`Add Sample`, `View Samples` [default cursor on `#1`], `Pin as #1` / `Enable-Disable`, `Delete Person` with double-`OK` confirmation).
+  - **`OK` on any registered person**: Opens the **person menu** (`Add Sample`, `View Samples`, `Pin as #1`, or `Enable-Disable` for the first person, and `Delete Person`).
+  - **`DISP` on any registered person**: Opens the sample wall directly.
+  - **Trash button, or `Delete Person` in the menu**: Opens the same dialog as stock deletion. Press trash again to confirm. Any other key cancels, so a second `OK` never deletes.
   - Select **Add Sample** to choose a new shot or an existing photo. The portrait, name, core sample count and person number stay visible while you choose. Compare the existing sample on the left with the new one on the right. If the front thumbnail is missing, another core photo represents the same person without changing the anchor.
   - Press `MENU` in the source picker to return to the person menu, then again to return to the grid. From the grid, press `MENU` or half-press the shutter to return to Live View.
 
@@ -208,21 +200,21 @@ In `C 4.71`, legacy low-resolution live-stream registration is removed so every 
    - **Dynamic White → Green Framing Guide**:
      - The white square provides live feedback for `Please aim inside box`, `Face too small — move closer`, `Face too large — step back`, `Multiple faces — shoot 1 person`, and `Hold steady`.
      - Any bystander face overlapping **`>= 15%`** of the center square blocks the green ready state.
-     - Once a single well-sized face stays steady inside the box for **3 consecutive fresh frames**, the box turns **emerald green** (`✓ Press shutter`).
+     - Once a single well-sized face stays steady inside the box for **3 consecutive fresh frames**, the box turns **emerald green** (`Press shutter`).
      - *(The white box never locks the shutter; final acceptance is always determined by the post-capture HD strict quality gate.)*
    - **Fast 1620×1080 Zero-Playback Direct Confirm**:
      - As soon as the camera finishes writing the photo, `C 4.71` extracts the high-res face directly from the DCF file **without requiring Nikon Auto Image Review to be turned on** (handling both landscape and portrait camera orientations, and guarding single-face direct confirmation against stale NPU latches).
-     - **New Person**: Displays the cropped portrait on a dark screen with a **yellow/black `Register` button** (`◀▶` selects `Cancel` / `Register`, `OK` confirms, `MENU` cancels).
+     - **New Person**: A popup asks whether to register this person and shows the cropped portrait. `OK` registers and `MENU` cancels. There are no buttons to select.
      - **Auto-Detect Existing Person / Explicit Supplement**: If the captured face matches an existing VIP (agreed by both `FACENP` and `A1A`), `C 4.71` switches cleanly to a **side-by-side Existing Sample vs. New Sample dual-avatar comparison** and adds the pose into core slots `1..3` while strictly **preserving Slot 0 as the frontal anchor**.
-     - **Quality Rejection & Retake**: If the strict HD gate rejects the shot (no face, multiple faces, too small, off-center, blurry, extreme yaw/roll, obscured eyes, LAND5 mismatch, or dual-model disagreement), a clear warning page explains the exact cause and highlights **`Reshoot`** (`OK`) alongside **`Cancel`** (`MENU`).
+     - **Quality Rejection & Retake**: If the strict HD gate rejects the shot (no face, multiple faces, too small, off-center, blurry, extreme yaw/roll, obscured eyes, LAND5 mismatch, or dual-model disagreement), a dialog with a red exclamation mark states the cause. `OK` reshoots and `MENU` closes.
 2. **Path B — `Choose from photos` (From-Album)**:
    - Opens Nikon Playback so you can browse existing photos on your card (landscape or portrait), select a face (or adjust the zoom box via the command dial), run the exact same HD quality, non-face false-detection rejection, & dual-model verification gate, and confirm saving into a new or existing VIP slot (`C 4.71` also resolves the earlier album-photo black-screen issue).
 
 ### 4.4 Sample Inspector Wall (`View Samples`)
 
-Accessible from the 2×4 Grid Quick Action Bar (`DISP → View Samples`) or `Face Priority & Reg` detail view:
-- Displays a `2×4` wall of **4 Core Samples** (top row: Front / Left / Right / Extra) and **4 Auto-Learn Samples** (bottom row) alongside a 2× enlarged right-hand detail pane showing **pose angle (yaw°)**, **eye-lock status & sharpness**, **face width (px) & occlusion check**, **neural engine coverage (`FN+A1`)**, and **anchor similarity (%)**.
-- **Controls**: `◀ / ▶ / ▲ / ▼` select sample · `OK` on a core slot opens the 2-source supplement/re-shoot picker · double-`DISP` deletes the selected sample (blocks deleting the last remaining sample) · `MENU` or `S1` closes.
+Press `DISP` in the 2×4 grid, choose `View Samples` in the person menu, or use the `Face priority` detail view:
+- Displays a `2×4` wall of **4 Core Samples** (top row: Front / Left / Right / Extra) and **4 Auto-Learn Samples** (bottom row) alongside a 2× enlarged right-hand detail pane showing **sample quality**, **anchor similarity (%)** and, when needed, a suggestion to reshoot.
+- **Controls**: `◀ / ▶ / ▲ / ▼` select sample · `OK` on a core slot opens the 2-source supplement/re-shoot picker · the trash button, pressed again in the dialog, deletes the selected sample (blocks deleting the last remaining sample) · `MENU` or `S1` closes.
 
 ### 4.5 P0 Re-ID State Machine, `Z8FaceVault` Migration & Video Mode Core 2 VIP Support
 
@@ -231,41 +223,39 @@ Under the hood (`p0_reid_fsm.h`), `C 4.71` (`04.71.p3`) stabilizes real-world mu
 - **Decoupled Identity & Crossing Conflict Pause**: Tracks VIP identity independently of Nikon's transient `group_id`. When two faces cross closely (`1.5×` box proximity), the FSM pauses the sky-blue box during ambiguity (`CONFLICT_PAUSE`, up to `1500 ms`) while retaining velocity-predicted `shadow_coast` geometry (`up to 32 frames`) so it snaps back onto the true VIP once separated.
 - **Tiered Face-Size Cold-Lock**: Normal-size faces (`>= 68` LV px) allow 1-frame fast cold-lock (`+0.100` bonus); small faces (`20..67` LV px) require multi-frame confirmation (`>= 2` valid frames); degenerate tiny faces (`< 20` LV px or IOD `< 6` px) are blocked from triggering false locks or swaps.
 - **3-Tier Dual-Model Verification, Grey-Zone `A1A` Re-Verification & `Z8FaceVault` Zero-Reenroll Migration**: `FACENP_V3_PCS16` (`96×96`, `128-D`, `pcs <= 16` zero-wrap silicon compliance) + `FACEA1A` / `FACEMDL_A1A` (`64×64` ARM64 INT8 cross-verifier, re-verifying borderline grey-zone candidates and failing closed on disagreement) + `LAND5` 5-point alignment. Existing VIP galleries upgrade automatically via **`Z8FaceVault`** without requiring re-enrollment, combining 3-tier dual-model verification for tighter reject margins.
-- **Video Mode Core 2 VIP Recognition (`Slot 35 FACENP V3 + A1A` & `BODYNP.BIN`)**: In Movie mode, VIP Face Priority runs on Core 2 `Slot 35` (`FACENP V3 + A1A`) paired with `BODYNP.BIN` body Re-ID (and `Slot 36` `FACE_C2.BIN` when `Core 2 HD Sub-NPU` is `On (Auto)` or `People Only`), automatically handling `16:9` letterbox vs Open Gate `3:2` coordinate alignment at a smooth 24 Hz cadence with 120p cadence freshness gating. Turning `Core 2 HD Sub-NPU` `Off` does not disable Video `Slot 35` VIP recognition.
+- **Video Mode Core 2 VIP Recognition (`Slot 35 FACENP V3 + A1A` & `BODYNP.BIN`)**: In Movie mode, VIP Face Priority runs on Core 2 `Slot 35` (`FACENP V3 + A1A`) paired with `BODYNP.BIN` body Re-ID (and `Slot 36` `FACE_C2.BIN` when `HD detection` is `Auto` or `People Only`), automatically handling `16:9` letterbox vs Open Gate `3:2` coordinate alignment at a smooth 24 Hz cadence with 120p cadence freshness gating. Turning `HD detection` `Off` does not disable Video `Slot 35` VIP recognition.
 - **Native Plane 3 Sky-Blue VIP Focus Box**: When the locked VIP is active (and `VIP Blue Focus Box = On`), the native Nikon yellow tracking box recolors cleanly to electric sky-blue (`#00B4FF`), leaving AF-S green in-focus lock untouched.
 
-### 4.6 `Z8 Extensions → Face Priority & Reg` Complete Menu Table (10 Rows)
+### 4.6 `Z8 Extensions → Face priority` Complete Menu Table (8 Rows)
 
-Persisted in dual-slot `FWEXT/FACECFG0.CFG` / `FACECFG1.CFG` (`64 B`, CRC32):
+Persisted in dual-slot `Z8SET0/1.CFG` (`64 B`, CRC32):
 
 | Row | English | 简体中文 | Options / Format | Default | Behavior |
 | :-: | :--- | :--- | :--- | :---: | :--- |
-| 0 | `< Back` | `< 返回上一级` | Action | — | Returns to `Z8 Extensions` root. |
 | 1 | `Priority Mode` | `优先模式` | `Off` / `Registered VIP` / `Leftmost Face` / `Rightmost Face` | **`Off`** | Master Face Priority mode (`Registered VIP` activates P0 Re-ID). |
-| 2 | `Register person >` | `人像注册 >` | Action *(shows `Cancel registration` if active)* | — | Opens 2-source Photo Registration picker (`Take a photo` / `Choose from photos`). |
-| 3 | `Registered People: <n>/8 >` | `已注册人脸: <n>/8 >` | Action | — | Launches the **centered 2×4 Avatar Grid** directly in Live View. |
+| 2 | `Register person` | `人像注册` | Action *(shows `Cancel registration` if active)* | — | Opens 2-source Photo Registration picker (`Take a photo` / `Choose from photos`). |
+| 3 | `Registered People` | `已注册人脸` | Action | — | Launches the **centered 2×4 Avatar Grid** directly in Live View. |
 | 4 | `VIP Blue Focus Box` | `识别时显示蓝框` | `On` / `Off` | **`On`** | Recolors the native Plane 3 tracking frame to sky-blue when your VIP is locked. |
 | 5 | `Match Sensitivity` | `识别灵敏度` | `Loose` / `Standard` / `Strict` | **`Standard`** | Tunes similarity threshold & margin (`Loose`: `0.40/0.06`; `Standard`: `0.46/0.08`; `Strict`: `0.54/0.10`). |
-| 6 | `Multi-VIP Priority` | `多目标优先级` | `List Order (#1..#8)` / `Best Match` | **`List Order (#1..#8)`** | Tie-break when `>= 2` registered VIPs appear in frame simultaneously. |
+| 6 | `VIP priority` | `多目标优先级` | `List order` / `Best Match` | **`List order`** | Tie-break when `>= 2` registered VIPs appear in frame simultaneously. |
 | 7 | `Auto Learn` | `自动学习` | `Off` / `On` | **`Off`** | Opt-in online anchor-verified adaptive learning (up to 4 shadow samples per person). |
 | 8 | `Reload Card Gallery` | `重新载入人脸库` | Action | — | Re-reads `FACEGAL2.BIN` + `FACETHM.BIN` from the active card. |
-| 9 | `Status` | `状态` | `[FN ] [A1 ] [L5 ] [IDLE ] P:<n> B:<n> [L:<n>] [#<vip>]` | Read-only | Shows loaded face/body AI models (`FACENP`, `A1A`, `LAND5`, `BODYNP`), VIP promotions (`P`), sky-blue frames (`B`), auto-learn updates (`L`), and active `#VIP`. |
 
 ---
 
-## 5. AI AF Strategy (`AF Strategy` 11+6+5 Menu, Core 2 HD Sub-NPU, RG45 Guard, Hook B1 & EXPEED 7 Models)
+## 5. AF Strategy
 
-`modules/ai-af` upgrades Nikon Z8's autofocus tracking and subject-detection pipeline while keeping tracking-policy overrides **opt-in (`AI AF Enhancement = Off` by default)**, enabling **`Core 2 HD Sub-NPU = On (Auto)` by default**, and remaining strictly isolated from Face Registration:
+Open `Z8 Extensions → AF Strategy`. The page adapts to the camera’s subject detection setting. It saves preferences in `Z8SET0/1.CFG`.
 
-- **Core 2 HD Sub-NPU (`Slot 36`, Default `On (Auto)`)**:
-  - **Photo Mode**:
-    - **`Auto` (`M1U480.BIN`)**: Runs 480p 30 Hz full-frame HD detection when Subject Detection is `Auto`.
-    - **`People` (`FACE_C2.BIN` + `BODYNP.BIN`)**: Runs distant/small-face/single-person (RC1)/crossing HD zoom detection paired with body Re-ID.
-  - **Video Mode**:
-    - Full People Core 2 support covering **both** `Slot 35` VIP Face Recognition (`FACENP V3 + A1A`) **and** `Slot 36` `FACE_C2.BIN` + `BODYNP.BIN` (active in Video People mode even when VIP is `Off` whenever `Core 2 HD Sub-NPU` is `On (Auto)` or `People Only`), with automatic `16:9` letterbox vs Open Gate `3:2` coordinate alignment and smooth 24 Hz cadence.
-    - Setting `Core 2 HD Sub-NPU` to `Off` leaves Video `Slot 35` VIP recognition unaffected. `M1U480.BIN` remains strictly Photo-only.
+- Select **Birds** in photo mode. If the build includes `bird-af` and `Bird AF boost` is on (default), the page shows only that switch. The bird detector uses `FWEXT/BIRDFIND.BIN` and `FWEXT/BIRDEXAM.BIN` together. It works independently of `Subject tracking`. Turn off the boost or choose another subject to see the other controls again.
+- Outside bird mode, **Subject tracking** defaults to Off. `HD detection` remains available independently. Its default, `Auto`, covers Auto and People in photos and People in video. `People Only` limits it to people in both modes. `Auto HD 480` is for photos with Auto subject detection. `Off` leaves Slot 35 VIP recognition available.
+- **With Subject tracking on**, the page adds `Link to subject type`, `AF Style` and `Advanced settings`. When linking is off (default), choose `Scene Preset` manually. When linking is on, the scene row disappears. People uses Portrait & Event, Animals uses Wildlife, and Vehicles or Airplanes use Motorsport & Air. Other detection modes use the saved manual scene. AF Style is independent of the scene.
+
+Manual scenes default to `Wildlife`. Other choices are `Portrait & Event`, `Sports & Action`, `Motorsport & Air` and `Custom CFG` (uses `SUBJPOL.CFG`). AF Style defaults to `Standard`. Choose `Panasonic style`, `Sony style` or `Hybrid` for a different tracking response.
+
+### 5.1 Tracking and detection
+
 - **RG45 Lock-Free Cross-Core Resource Guard & Core 2 Quarantine**: Hardens all 19 shared concurrency TUs across CPU0/CPU1/CPU2 and isolates Core 2 Slot 35/36 workspaces so NeuPro-S model loading and inference never race Nikon's stock CV tasks.
-- **SubjectPolicy v2 + 4 Tracking Styles**: Orthogonal `AF Style` (`Standard`, `Panasonic style`, `Sony style`, `Hybrid`) paired with 5 `Scene Presets` (`Wildlife`, `Portrait & Event`, `Sports & Action`, `Motorsport & Air`, `Custom CFG`).
 - **Hook B1 Eye-Lead & `37×25` PDAF Depth Shrink**: Tightens AF-ROI around subject eyes/heads and shrinks the `37×25` PDAF depth window to resist foreground twigs and busy backgrounds.
 - **CVT1 Per-Mode CV Threshold Engine**: Hooks both Stage 1 candidate pre-filter and Stage 2 SubjectDb admission inside ARM CV consumer `0x40FEEDF4` (100% stock passthrough unless explicitly enabled).
 - **Route B NeuPro-S & IPU Hot-Loader**: Automatically hot-loads optional upgraded detectors placed in `FWEXT/` from [`YCX81/expeed7-models`](https://github.com/YCX81/expeed7-models):
@@ -273,54 +263,23 @@ Persisted in dual-slot `FWEXT/FACECFG0.CFG` / `FACECFG1.CFG` (`64 B`, CRC32):
   - Core 2 Slot 36 HD models: `M1U480.BIN` (Photo Auto 480p 30 Hz HD), `FACE_C2.BIN` (Photo & Video People HD zoom), `BODYNP.BIN` (Photo & Video body Re-ID).
   - Route B Auto-mode NeuPro-S detectors: `QDATA_VEH.BIN` + `QDATA_ANI.BIN` (`V2` pair recommended for general + Auto-mode aircraft tracking).
 
-### 5.1 `AF Strategy` 11+6+5 Menu (`AFOPT0/1.CFG`)
+### 5.2 Advanced settings
 
-**Main View (`Z8 Extensions → AF Strategy`, 11 Rows)**:
-
-| Row | English | 简体中文 | Options | Default | Behavior |
-| :-: | :--- | :--- | :--- | :---: | :--- |
-| 0 | `< Back` | `< 返回上一级` | Action | — | Returns to `Z8 Extensions` root. |
-| 1 | `Enable Bird AF Boost (beta)` | `开启鸟类对焦增强（beta）` | `On` / `Off` | **`On`** | Birds in photo mode: `modules/bird-af` finds, holds and focuses on its own, independent of `AI AF Enhancement` and `Follow Subject Detection`. Needs `BIRDFIND.BIN` and `BIRDEXAM.BIN`. `Off`: stock AF logic. |
-| 2 | `Bird AF settings >` | `鸟类对焦设置 >` | Subview | — | Opens the 6-row page below. Gray while row 1 is off. |
-| 3 | `AI AF Enhancement` | `策略开关` | `Off` / `On` | **`Off`** | Master opt-in switch for AI AF tracking policy & optional `PCNNP*.BIN` / `QDATA_*.BIN` detector overrides. |
-| 4 | `Follow Subject Detection` | `跟随主体识别` | `Off` / `On` | **`Off`** | Locks the scene in gray with an `A`. Turn off to restore manual settings. |
-| 5 | `Scene Preset` | `场景预设` | `Wildlife` / `Portrait & Event` / `Sports & Action` / `Motorsport & Air` / `Custom CFG` | **`Wildlife`** | Loads scene-tuned SubjectPolicy v2 + Hook B1 + Wave 2 defaults (or honors card `SUBJPOL.CFG` in `Custom CFG`). |
-| 6 | `AF Style` | `对焦风格` | `Standard` / `Panasonic style` / `Sony style` / `Hybrid` | **`Standard`** | Independent tracking response style; preserved when switching Scene Presets and isolated from Face Registration. |
-| 7 | `Occlusion Coast` | `遮挡续追` | `On` / `Off` | **`On`** | Velocity-assisted subject coasting & quick reacquisition through temporary occlusions. |
-| 8 | `Part Stability` | `部位稳定` | `On` / `Off` | **`On`** | Stabilizes eye/head sub-part switching and cancels erratic bias jumps. |
-| 9 | `Core 2 HD Sub-NPU` | `副路高清加速` | `On (Auto)` / `People Only` / `Auto HD 480` / `Off` | **`On (Auto)`** | Enables Core 2 Slot 36 HD Sub-NPU (`On (Auto)`: Photo Auto/People + Video People; `People Only`: Photo & Video `FACE_C2` + `BODYNP`; `Auto HD 480`: Photo `M1U480`; `Off`: stock only, Video `Slot 35` VIP unaffected). |
-| 10 | `Advanced AF >` | `高级设置 >` | Subview | — | Opens the 5-row Advanced AF view below. |
-
-People uses Portrait & Event, Animal uses Wildlife, and Vehicle and Airplanes use Motorsport & Air. Auto and Off retain your manual scene. Birds go by `Enable Bird AF Boost (beta)`, or without it by the stock AF logic; while the subject is Birds, Scene Preset, AF Style, Occlusion Coast, Part Stability, Anti-Decoy Lock, AF Depth Shrink and the Wave 2 row are gray and have no effect. AF Style remains independent. Highlight any row and press **`?`** (or tap top-right **`?`**) for full scrollable multi-line help.
-
-**Bird View (`AF Strategy → Bird AF settings >`, 6 Rows)**. It is there in a build with `bird-af`, and its rows are gray while row 1 of the main view is off:
-
-| Row | English | 简体中文 | Options | Default | Behavior |
-| :-: | :--- | :--- | :--- | :---: | :--- |
-| 0 | `< Back` | `< 返回上一级` | Action | — | Returns to `AF Strategy` main view. |
-| 1 | `Flight from` | `飞版对焦挡位` | `1/500` … `1/8000` / `Never flight` / `Always flight` | **`1/1250`** | From this shutter speed on a bird is followed in flight, slower as one that sits. |
-| 2 | `VR while perched` | `静版减震` | `Off` / `VR off` / `Normal` / `Sport` | **`Off`** | The vibration reduction while the shutter speed counts as perched. `Off`: as the camera is set. A lens with a VR switch of its own goes by the switch, and a mode that the camera does not offer for the lens leaves its setting. |
-| 3 | `VR in flight` | `飞版减震` | `Off` / `VR off` / `Normal` / `Sport` | **`Off`** | The same while it counts as in flight. |
-| 4 | `Birds in Dynamic S/M/L` | `解锁多点SML识别` | `On` / `Off` | **`On`** | Birds are found in Dynamic-area AF, with a frame in their true size. `Off`: stock AF there. |
-| 5 | `FTZ focus limiter` | `解锁FTZ限位器` | `Off` / `On` | **`Off`** | The focus limiter of the Photo Shooting Menu can be set with a lens on the FTZ, and holds while the subject is Birds. |
-
-**On a button**: `f2 Custom controls (shooting)` offers `Bird AF on/off`, `Bird in flight / perched`, `Birds in Dynamic S/M/L` and `FTZ focus limiter` below the functions of the camera, for the 16 buttons of [4.1](#41-native-photo-f2-custom-controls--live-view-hud-badges), for `Fn` and `Fn2` of the lens, and for each of the banks A to D. One press switches, the next one switches back; `Bird in flight / perched` goes from the chosen speed to always, never and back. The buttons act on the shooting screen in photo mode.
-
-**Advanced View (`AF Strategy → Advanced AF >`, 5 Rows)**:
+Open `AF Strategy → Advanced settings` with Subject tracking on. Scene presets set the initial values for these controls.
 
 | Row | English | 简体中文 | Options / Format | Default | Behavior |
 | :-: | :--- | :--- | :--- | :---: | :--- |
-| 0 | `< Back` | `< 返回上一级` | Action | — | Returns to `AF Strategy` main view. |
 | 1 | `Anti-Decoy Lock` | `防背景抢焦` | `On` / `Off` | **`On`** | Resists false lock transfers onto high-contrast background decoys. |
-| 2 | `AF Depth Shrink` | `景深缩窗` | `On` / `Off` | Preset-dependent *(On for Wildlife/Sports/Vehicle; Off for Portrait)* | Enables Hook B1 `37×25` PDAF depth window shrink + part tighten (manual Off survives AF Style changes). |
-| 3 | `Wave 2 AI Eye` | `Wave2 眼部` | `On` / `Off` | **`On`** *(Wildlife/Portrait)* | Enables Core 2 Wave 2 mailbox for `FACENP.BIN` sub-pixel eye refinement. |
-| 4 | `Status` | `状态` | `P <n> B1 <n> W2 <n> [C2 <n>] [CFG]` | Read-only | Live counters for SubjectPolicy (`P`), Hook B1 (`B1`), Wave 2 (`W2`), Core 2 Sub-NPU inferences (`C2`), plus `CFG` if `SUBJPOL.CFG` is active. |
+| 2 | `Occlusion Coast` | `遮挡续追` | `On` / `Off` | **`On`** | Velocity-assisted subject coasting & quick reacquisition through temporary occlusions. |
+| 3 | `Part Stability` | `部位稳定` | `On` / `Off` | **`On`** | Stabilizes eye/head sub-part switching and cancels erratic bias jumps. |
+| 4 | `AF Depth Shrink` | `景深缩窗` | `On` / `Off` | Preset-dependent *(On for Wildlife/Sports/Vehicle; Off for Portrait)* | Enables Hook B1 `37×25` PDAF depth window shrink + part tighten (manual Off survives AF Style changes). |
+| 5 | `Eye tracking assist` | `眼部追踪辅助` | `On` / `Off` | **`On`** *(Wildlife/Portrait)* | Enables Core 2 Wave 2 mailbox for `FACENP.BIN` sub-pixel eye refinement. |
 
 ---
 
 ## 6. Film Simulation, 3-Style Optical HDF, HDA1 Async Grading & 10-Bit HEIF (`HIF10`)
 
-| `Film Sim / HDF` Subview | HDF `Standard` | HDF `Black Mist` | HDF `White Mist` |
+| Earlier `Film Sim / HDF` menu | HDF `Standard` | HDF `Black Mist` | HDF `White Mist` |
 | :---: | :---: | :---: | :---: |
 | ![FilmSim and HDF Subview](images/v717r25-ext-filmsim-en.png) | ![HDF Standard](images/v717r30-hdf-standard.png) | ![HDF Black Mist](images/v717r30-hdf-blackmist.png) | ![HDF White Mist](images/v717r30-hdf-whitemist.png) |
 
@@ -330,25 +289,20 @@ People uses Portrait & Event, Animal uses Wildlife, and Vehicle and Airplanes us
 
 - **HDA1 Asynchronous Background Grading (`z8_hdf_async.h`)**: Replaces blocking thumbnail waits with a dedicated bounded Class `0x24` pool (3 reusable `87.375 MiB` slots + `54.61 MiB` work slab, reserving `>= 768 MiB` contiguous headroom for Playback) and an 8-job FIFO queue. Continuous bursts capture freely (clean `0 ms` backpressure if the pool is full); pressing Playback asserts `0 ms` playback priority and defers DCF `.JPG` commits until Playback closes so browsing stays instant. Graded JPEGs preserve 100% EXIF, MakerNote, ICC, APP2 MPF offsets, and updated IFD1 thumbnails via atomic FAT rename.
 - **HIF10 10-Bit HEIF XM6 DSP Acceleration**: Accelerates 10-bit HEIF (`.HIF`, both HLG and NFP SDR HEIF) grading on EXPEED 7 CEVA-XM6 Core 0 DSP (`text_z8fx_0x418c4580.bin`).
-- **Auto Image Review & RAW Preview Support**: Supports scaled in-camera Auto Image Review previews and optional **`RAW (NEF) Preview`** grading (`Off` / `HDF Only` / `HDF + Grain`) of the embedded preview inside `.NEF` files (14-bit RAW sensor payload stays bit-identical).
+- **Image review** supports scaled previews. Film and HDF settings apply globally. NEF embedded preview grading stays off and XM6 uses Auto. These three defaults replace older overrides when the latest valid settings file loads. They are written back on the next normal save.
 
-### 6.2 `Z8 Extensions → Film Sim / HDF` Complete Menu Table (13 Rows, `FLMSIM0/1.CFG`)
+### 6.2 `Z8 Extensions → Film Sim / HDF` Complete Menu Table (8 Rows, `FLMSIM0/1.CFG`)
 
 | Row | English | 简体中文 | Options | Default | Detailed Behavior |
 | :-: | :--- | :--- | :--- | :---: | :--- |
-| 0 | `< Back` | `< 返回上一级` | Action | — | Returns to `Z8 Extensions` root. |
-| 1 | `Film Grain` | `胶片颗粒` | `Off` / `Zf Grain` | **`Off`** | Master dynamic twisted-torus silver-halide grain switch (**works out of the box via built-in clean-room procedural maps**; optional `27,588 B` `FWEXT/ZF_GRAIN.BIN` overrides automatically if present). Turning On sets strength to `3` if currently `0`. |
-| 2 | `Grain Strength` | `颗粒强度` | `0`, `1`, `2`, `3`, `4`, `5`, `6` | **`0`** | 6 intensities × 3 sizes = 18 levels (`1..6` enables `Zf Grain`; `0` turns it Off). |
+| 1 | `Film Grain` | `胶片颗粒` | `Off` / `On` | **`Off`** | Master dynamic twisted-torus silver-halide grain switch (**works out of the box via built-in clean-room procedural maps**; optional `27,588 B` `FWEXT/ZF_GRAIN.BIN` overrides automatically if present). Turning On sets strength to `3` if currently `0`. |
+| 2 | `Grain Strength` | `颗粒强度` | `0`, `1`, `2`, `3`, `4`, `5`, `6` | **`0`** | 6 intensities × 3 sizes = 18 levels (`1..6` enables grain; `0` turns it Off). |
 | 3 | `Grain Size` | `颗粒尺寸` | `Small` / `Medium` / `Large` | **`Medium`** | Physical clump size (`Small` ≈ ISO 100–200, `Medium` ≈ ISO 400, `Large` ≈ pushed ISO 1600–3200). |
 | 4 | `Grain Sharpness` | `颗粒锐度` | `Sharp` / `Zf Exact` | **`Sharp`** | **`Sharp` (default)**: softens only the signed grain delta, preserving 100% 45.4MP acutance. `Zf Exact`: bit-exact Zf `BlurLineRing`. |
 | 5 | `Optical HDF` | `光学柔焦 HDF` | `Off` / `Weak` / `Medium` / `Strong` | **`Off`** | Linear-light Highlight Diffusion Filter (`1/8`, `1/4`, `1/2`). **Works independently of Film Grain.** |
 | 6 | `HDF Style` | `光学柔焦风格` | `Standard` / `Black Mist` / `White Mist` | **`Standard`** | `Standard` (balanced halo), `Black Mist` (crisp shadows, tight cinematic bloom), or `White Mist` (lifted dreamy veil). |
-| 7 | `Apply Mode` | `应用模式` | `Global` / `Per-NP3` | **`Global`** | `Global` applies to all profiles; `Per-NP3` reads 95-slot `FLMREC0/1.CFG` & `SC*.REC` recipe bindings. |
-| 8 | `RAW (NEF) Preview` | `RAW 预览应用` | `Off` / `HDF Only` / `HDF + Grain` | **`Off`** | Applies HDF (or HDF + Grain) to embedded `.NEF` preview images while keeping 14-bit RAW sensor data strictly `0-diff` untouched. |
-| 9 | `Live Link` | `实况视频联动` | `Off` / `On` | **`Off`** | Applies active 3-Style HDF & dynamic Grain to `1280×852` `12 Mbps` HEVC Live Photo clips. |
-| 10 | `Live View Preview` | `取景实时预览` | `Off` / `On` | **`Off`** | Real-time EVF & LCD Layer 0 WYSIWYG preview of 3-Style HDF & Grain. |
-| 11 | `XM6 Engine` | `XM6 加速` | `Auto` / `ARM Only` | **`Auto`** | **`Auto` (recommended)**: EXPEED 7 CEVA-XM6 Core 0 DSP with automatic ARM NEON fallback. |
-| 12 | `XM6 Self-Test` | `XM6 硬件自检` | `Run` → `Running...` → `PASS 4/4` / `FAIL` | `Run` | 4-case 0-diff XM6 vs ARM verification (`PASS 4/4` on real Z8; `FAIL` in QEMU without XM6 silicon is normal). |
+| 7 | `Live Link` | `实况视频联动` | `Off` / `On` | **`Off`** | Applies active 3-Style HDF & dynamic Grain to `1280×852` `12 Mbps` HEVC Live Photo clips. |
+| 8 | `Live View Preview` | `取景实时预览` | `Off` / `On` | **`Off`** | Real-time EVF & LCD Layer 0 WYSIWYG preview of 3-Style HDF & Grain. |
 
 ---
 
@@ -358,13 +312,12 @@ People uses Portrait & Event, Animal uses Wildlife, and Vehicle and Airplanes us
 | :---: | :---: | :---: | :---: |
 | ![Photo Menu Row 47](images/v717-lut-photo-menu-en.png) | ![LUT Categories](images/v717-lut-categories-en.png) | ![LUT File List](images/v717-lut-list-en.png) | ![Live View LUT Active](images/v717r25-liveview-lut-active.png) |
 
-`modules/lut-3d` is **compile-time toggleable**: build with `--profile core-no-lut` or `--disable lut-3d` to replace it with a zero-overhead scalar stub, free `128 KiB` of ROM across Bank 1 & Bank 2, and omit Photo Menu Row 47 while keeping full 60 fps Optical HDF + Zf Film Grain.
+The `lut-3d` browser and `lut-dial` controls are independent. Omit both to remove LUT processing. Either can use the shared engine without FilmSim or Live Photo.
 
-### 7.1 `Z8 Extensions → 3D LUT Grading` (8 Rows, `FXLUT0/1.CFG`)
+### 7.1 `Z8 Extensions → 3D LUT Grading` (7 Rows, `FXLUT0/1.CFG`)
 
 | Row | English | 简体中文 | Options | Default | Behavior |
 | :-: | :--- | :--- | :--- | :---: | :--- |
-| 0 | `< Back` | `< 返回上一级` | Action | — | Returns to `Z8 Extensions` root. |
 | 1 | `3D LUT Master` | `3D LUT 总开关` | `On` / `Off` | **`On`** | Master LUT gate; turning Off suspends Photo Menu Row 47. |
 | 2 | `Viewfinder Preview` | `实时取景预览` | `On` / `Off` | **`On`** | Layer 0 EVF/LCD preview gate. **Turn Off to eliminate EVF/AF-C frame-rate jitter while keeping Still JPEG LUT active.** |
 | 3 | `Still JPEG` | `照片直出应用` | `On` / `Off` | **`On`** | Stage 0 LUT gate for 45.4MP JPEG stills (`14-bit .NEF` strictly untouched). |
@@ -381,35 +334,33 @@ People uses Portrait & Event, Animal uses Wildlife, and Vehicle and Airplanes us
 
 ### 7.3 LUTs on the Front Dial and in the Photo `i`-Menu (`modules/lut-dial`)
 
-Everything here works only while `Z8 Extensions → 3D LUT Grading → 3D LUT Master` is on. With the master off, and in movie mode, the buttons, menus and names are the stock ones.
+With the LUT browser installed, the dial follows `Z8 Extensions → 3D LUT Grading → 3D LUT Master`. A dial-only build uses the default LUT settings. Movie mode, safe bypass and an explicit master-off setting in a build with the browser retain stock controls.
 
 - **Hold and turn**: assign `Set Picture Control/LUT` to a button in `f2` (the stock `Set Picture Control`, which has this name while the master is on). Hold the button, turn the rear dial for the Picture Control and the front dial for the LUT. The list is `OFF`, `L01`, `L02` and so on, in the order of the `Select LUT` page, and the file name is shown below it. The dial stops at both ends.
 - **Creative Picture Controls**: with one of the 20 creative ones, the front dial changes the effect level as on the stock camera. The selected LUT stays. All others, the monochrome ones too, have the LUT list.
 - **Photo `i`-Menu tile**: `f1` has the additional function `Select LUT`. On that tile, `OK`, a tap and both dials go through the LUTs, around the ends. Each custom settings bank has its own tiles.
 
-The list is read in the background after the card is inserted, so with many files the LUTs appear on the dial a little later. The tile assignment is saved in `FWEXT/LUTDIAL0.CFG` and `LUTDIAL1.CFG`. In the settings of the camera such a tile is `None`, so it is empty in a build without this module.
+The list is read in the background after the card is inserted, so with many files the LUTs appear on the dial a little later. The tile assignment is saved in `Z8SET0/1.CFG`. In the settings of the camera such a tile is `None`, so it is empty in a build without this module.
 
 ---
 
 ## 8. Live Photo (`DCIM/100LIVE_` Apple Direct Import, `PAIRQ.BIN/.BAK` & `REC` Bridge)
 
-| `Live Photo` Subview | Live View `◎ LIVE` Ready | Playback `◎ LIVE` Badge | `REC` Native Movie Player |
+| Earlier `Live Photo` menu | Live View `◎ LIVE` Ready | Playback `◎ LIVE` Badge | `REC` Native Movie Player |
 | :---: | :---: | :---: | :---: |
 | ![Live Photo Subview](images/v717r25-ext-livephoto-en.png) | ![Live View Ready](images/v717r25-liveview-ready.png) | ![Playback LIVE Badge](images/v717r25-playback-live-badge.png) | ![Playback Movie Player](images/playback-mov-player.png) |
 
 Continuous `1280×852` **`12 Mbps` HEVC** + `48 kHz 24-bit` stereo PCM Live Photo (`~1.5 s` pre-roll + `~1.5 s` post-roll). **Set Image Quality to `JPEG` or `RAW + JPEG`**.
 
-### 8.1 `Z8 Extensions → Live Photo` (7 Rows, `live-z8.0` / `live-z8.1`)
+### 8.1 `Z8 Extensions → Live Photo` (5 Rows, `live-z8.0` / `live-z8.1`)
 
 | Row | English | 简体中文 | Options | Default | Detailed Behavior |
 | :-: | :--- | :--- | :--- | :---: | :--- |
-| 0 | `< Back` | `< 返回上一级` | Action | — | Returns to `Z8 Extensions` root. |
-| 1 | `Live Capture` | `实况开关` | `Off` / `On` | **`Off`** | Master Live Photo capture switch. |
-| 2 | `Shutter Mute` | `快门静音` | `Off` / `On` | **`Off`** | `Off` = normal shutter sound; `On` = mutes shutter beep while Live Capture is active so shutter clicks do not enter audio (Nikon Silent Mode always takes priority). |
-| 3 | `Playback Key` | `回放按键` | `REC` / `Off` | **`REC`** | Pressing `REC` on any `◎ LIVE` photo in Playback launches Nikon's native movie player (`Page 0x56c`) with full audio and returns cleanly to the still. |
-| 4 | `Live Folder` | `实况存储位置` | `Primary 100LIVE_` / `Legacy LIVE\` | **`Primary 100LIVE_`** | **`Primary 100LIVE_` (default)**: Writes paired `.MOV` + `.JPG` with matching Apple Content Identifier UUID into `DCIM/100LIVE_/` for direct **iPhone / iPad / macOS Photos Live Photo import** (hidden inside Z8 playback by native DCF filter so you never see duplicates). **`Legacy LIVE\`**: writes `LIVE/<folder>/DSC_xxxx.MOV`. |
-| 5 | `Export Live Log` | `导出实况诊断日志` | Action | — | Exports in-RAM `LLG2` ring log to `<drive>:\LIVEDATA\LIVELOG.BIN`. |
-| 6 | `Stats` | `统计` | `<PHASE> TX <ok> [E<err>] ENC <frames> PB <pb>` | Read-only | Phase codes: `OFF`, `PRP` (filling 12-segment pre-roll), `WRM` (short warm clip), `RDY` (12/12 bright white `◎ LIVE`), `BSY` (saving post-roll, `~1.7–2.0 s`), `ERR`, `CRD`. |
+| 1 | `Live Photo` | `实况照片` | `Off` / `On` | **`Off`** | Master Live Photo capture switch. |
+| 2 | `Live Format` | `实况格式` | `Apple Live Photo` / `Android Motion Photo` / `Dual output` | **`Apple Live Photo`** | Choose the file format for new captures. |
+| 3 | `Shutter Mute` | `快门静音` | `Off` / `On` | **`Off`** | `Off` = normal shutter sound; `On` = mutes shutter beep while Live Photo is active so shutter clicks do not enter audio (Nikon Silent Mode always takes priority). |
+| 4 | `Playback Key` | `回放按键` | `REC` / `Off` | **`REC`** | Pressing `REC` on any `◎ LIVE` photo in Playback launches Nikon's native movie player (`Page 0x56c`) with full audio and returns cleanly to the still. |
+| 5 | `Live Folder` | `实况存储位置` | `100LIVE_` / `Legacy LIVE\` | **`100LIVE_`** | **`100LIVE_` (default)**: Writes paired `.MOV` + `.JPG` with matching Apple Content Identifier UUID into `DCIM/100LIVE_/` for direct **iPhone / iPad / macOS Photos Live Photo import** (hidden inside Z8 playback by native DCF filter so you never see duplicates). **`Legacy LIVE\`**: writes `LIVE/<folder>/DSC_xxxx.MOV`. |
 
 ### 8.2 `◎ LIVE` HUD Gate & Crash-Safe `PAIRQ.BIN/.BAK` Resume
 
@@ -436,17 +387,15 @@ Hardware-level **Dual-Pipeline Overcrank (Slow Motion) & Undercrank (Fast Motion
 2. **`g2` Custom Controls (`Page 0x1F6` + `Page 0x235` Row 94)**: Bind S&Q to any of **16 dial-capable buttons** (`Fn1`, `Fn2`, `V-Fn`, `Fn3`, `AF-ON`, `Sub-C`, `DISP`, `Play`, `V-MS`, `V-AF`, `REC`, `+/-`, `ISO`, `WB`, `BKT`, `Rel`) per Custom Bank **A / B / C / D**. Hold the button + rotate Main/Sub Command Dial (or enable Nikon `f6` latch) in Video LiveView standby to cycle speeds with a yellow `[S&Q]` pill.
 3. **`g1` Custom `i`-Menu (`Page 0x1F4` + `Page 0x1F5` Row 39)**: Place the native `0x810C` S&Q filmstrip tile on any of the 12 Video `i`-Menu slots (isolated from Photo `f1`). Tap the tile on the rear touchscreen, press `OK`, or spin a Command Dial directly on the tile to cycle S&Q speeds live (in both landscape `Page 0x5D8` and portrait `Page 0x61F` layouts).
 
-### 9.2 `Z8 Extensions → Slow & Quick (S&Q)` Control & Diagnostics (7 Rows, `SQ0/1.CFG`)
+### 9.2 `Z8 Extensions → Slow & Quick (S&Q)` Controls (5 Rows, `SQ0/1.CFG`)
 
 | Row | English | 简体中文 | Options / Format | Default | Behavior |
 | :-: | :--- | :--- | :--- | :---: | :--- |
-| 0 | `< Back` | `< 返回上一级` | Action | — | Returns to `Z8 Extensions` root. |
 | 1 | `S&Q Master` | `S&Q 总开关` | `On` / `Off` | **`On`** | Master enable switch (turning Off hides Video Row 45, `g2` Row 94, and `g1` Row 39). |
 | 2 | `Active Mode` | `当前模式` | Read-only (`Off` / `Slow -> 24p..60p` / `Fast 2x..30x`) | `Off` | Displays active mode selected via Video Menu Row 45, `g2` hotkey, or `g1` Video `i`-Menu. |
 | 3 | `Reset Mode to Off` | `重置当前模式 (关闭)` | Action | — | Immediately resets S&Q mode to `Off` and saves `SQ0/1.CFG`. |
 | 4 | `Hotkey (g2)` | `快捷键 (g2)` | `[A..D] <btns> [(f6)]` / `None` | `[A] None` | Live readout of active bank `g2` Row 94 bindings + `(f6)` latch status. |
 | 5 | `i-Menu (g1)` | `i 菜单 (g1)` | `#<1..12>...` / `None` | `None` | Live readout of Video `i`-Menu slots bound in `g1` Row 39. |
-| 6 | `Stats` | `统计` | `R <n> D <n> K <n> i <n>` | Read-only | `R`: S&Q recordings started · `D`: ISP frames dropped · `K`: `g2` switches · `i`: `g1` `i`-Menu switches. |
 
 ---
 
@@ -461,16 +410,17 @@ Expands Photo & Video Custom Picture Controls from 9 stock slots (`C-1..C-9`) up
 - **SHOOT A/B/C/D Bank Isolation**: Switching between Photo Shooting Banks (`SHOOT A/B/C/D`) cleanly restores each target bank's own Picture Control without carrying over or overwriting it with the previous bank's extended `C-10..C-64` slot.
 - **Reliable Power-Off Selector Persistence**: Active `SCSEL` slot changes are tracked with independent 100 ms polling and 250 ms debounce, write-success-guarded state updates, strict boot restore matching (`store_id`, `base_gen`, and proxy checks), and a synchronous pre-shutdown flush so even an immediate Picture Control switch followed by power-off preserves your chosen slot.
 
-### `Z8 Extensions → C64 Slots` (6 Rows)
+### `Z8 Extensions → C64 Slots` (7 Rows)
 
 | Row | English | 简体中文 | Options / Format | Default | Behavior |
 | :-: | :--- | :--- | :--- | :---: | :--- |
-| 0 | `< Back` | `< 返回上一级` | Action | — | Returns to `Z8 Extensions` root. |
-| 1 | `C64 Slot Limit` | `C64 槽位上限` | `64` / `32` / `9` | **`64`** | Cycles `64 → 32 → 9 (stock) → 64` immediately without reboot and syncs to card. |
-| 2 | `Preferred Card` | `首选存储卡` | `Auto` / `CFx (A)` / `SD (B)` | **`Auto`** | Selects preferred `FWEXT/` card on next boot when both cards contain `FWEXT/`. |
-| 3 | `Sync C64 to Card` | `立即同步到存储卡` | Action | — | Immediately commits dirty `C10..C64` slots (otherwise auto-commits ~5 s after edits). |
-| 4 | `Slots` | `已载入` | `<used>  Gen <n>  Save <n>` | Read-only | Populated extended slots (`0..110`), active `SC*.REC` generation, and session commit count. |
-| 5 | `Active Card` | `活动存储卡` | `A: (CFx)` / `B: (SD)` | Read-only | Active card currently hosting `FWEXT/`. |
+| 1 | `C64 Slot Limit` | `C64 槽位上限` | `9` / `32` / `64` | **`64`** | Choose a limit to apply immediately. |
+| 2 | `Hide Stock C20` | `屏蔽原厂 C20` | `Off` / `On` | **`Off`** | Hide the 20 built-in Creative Picture Controls in shooting menus, the i menu and Fn dial selection. |
+| 3 | `Delete C10-64` | `删除机内 C10-64` | Action | — | Choose an occupied slot, check the slot number and press OK again to remove the in-camera copy. The card file is retained. |
+| 4 | `Preferred Card` | `首选存储卡` | `Auto` / `CFexpress` / `SD` | **`Auto`** | Selects preferred `FWEXT/` card on next boot when both cards contain `FWEXT/`. |
+| 5 | `Sync C64 to Card` | `立即同步到存储卡` | Action | — | Immediately commits dirty `C10..C64` slots (otherwise auto-commits ~5 s after edits). |
+| 6 | `Slots` | `已载入` | `<used>  Gen <n>  Save <n>` | Read-only | Populated extended slots (`0..110`), active `SC*.REC` generation, and session commit count. |
+| 7 | `Active Card` | `活动存储卡` | `A: (CFx)` / `B: (SD)` | Read-only | Active card currently hosting `FWEXT/`. |
 
 ---
 
@@ -481,11 +431,11 @@ Expands Photo & Video Custom Picture Controls from 9 stock slots (`C-1..C-9`) up
 | ![Portrait Video Standby](images/portrait-video-standby.png) | ![Portrait Video Recording](images/portrait-video-rec.png) |
 
 - **Location**: **`Z8 Extensions` Root Row 4 (`Portrait Video: Off / On`)**. Default: **`On`** (disabled automatically in Safe Bypass / No Card).
-- **Behavior**: Pressing `OK` toggles persistent 9:16 portrait video recording immediately (`tkhd` rotation matrix + `NCTG 0x0018` upright metadata, native 90° vertical OSD & histogram alignment, upright in-camera playback & thumbnails, NFP-aware playback aspect fix) and persists across reboots in `FWEXT/PORT0.CFG` / `PORT1.CFG` (8.3 FAT32-safe, with automatic boot-time migration from legacy `PORTRAIT0.CFG` / `PORTRAIT1.CFG` on exFAT).
+- **Behavior**: Pressing `OK` toggles persistent 9:16 portrait video recording immediately (`tkhd` rotation matrix + `NCTG 0x0018` upright metadata, native 90° vertical OSD & histogram alignment, upright in-camera playback & thumbnails, NFP-aware playback aspect fix) and persists across reboots in `Z8SET0/1.CFG` (8.3 FAT32-safe, with automatic boot-time migration from legacy `PORTRAIT0.CFG` / `PORTRAIT1.CFG` on exFAT).
 
 ### 11.1 Video Dual-Card Recording (Optional `modules/video-dual-card`)
 
-- **Location**: **`Z8 Extensions` → `Video Dual-Card`**, persisted across reboots in `FWEXT/VIDEODU0.CFG` / `VIDEODU1.CFG` (omitted when built with `--disable video-dual-card`).
+- **Location**: **`Z8 Extensions` → `Video Dual-Card`**, persisted across reboots in `Z8SET0/1.CFG` (omitted when built with `--disable video-dual-card`).
 - **Always-Editable Settings** (matched automatically to the active video format at record start; primary vs secondary slot follows the stock Video Recording Menu `Destination`):
   - **`RAW Proxy`** (N-RAW / ProRes RAW HQ): `Primary Only` (stock default), `Secondary Only`, `Dual-Card`, or `Off` (omits proxy allocation cleanly). Primary RAW always records to the primary slot only.
   - **`Standard Video`** (H.264 / H.265 / ProRes 422 HQ): `Primary Only` (stock default) or `Dual-Card` (simultaneous single-segment recording to both slots).
@@ -493,7 +443,7 @@ Expands Photo & Video Custom Picture Controls from 9 stock slots (`C-1..C-9`) up
 
 ### 11.2 Gyroflow Data (`--enable gyroflow`)
 
-- **Location**: **`Z8 Extensions` → `Gyroflow data`**: `Off` (default), `On` or `Raw gyro`. Saved in `FWEXT/GYROFLO0.CFG` / `GYROFLO1.CFG`.
+- **Location**: **`Z8 Extensions` → `Gyroflow data`**: `Off` (default), `On` or `Raw gyro`. Saved in `Z8SET0/1.CFG`.
 - **What it does**: shortly after a recording (later for a long one) the movie file contains the data that Gyroflow needs. Open the movie in Gyroflow; no other file and no synchronization is needed. For N-RAW, load the `.gcsv` file with the same name as motion data.
 - **`On` or `Raw gyro`**: with in-body stabilization, `On` subtracts the movement of the image sensor from the gyro data. `Raw gyro` keeps the data as measured. Without in-body stabilization both are the same. With a stabilized lens nothing is subtracted, so switch the lens stabilization off.
 - **While the data is written** you can record, take photos and switch the camera off. The camera continues later, also after a restart or when you insert the card again. The movie can be played at any time.
@@ -503,14 +453,21 @@ Expands Photo & Video Custom Picture Controls from 9 stock slots (`C-1..C-9`) up
 
 ## 12. Diagnostics & Reset (`Z8 Extensions → Diagnostics & Reset`)
 
+Live Photo, S&Q, face and tracking counters are grouped here, along with the Live Photo log export and XM6 self-test.
+
 | Row | English Format | Meaning & Action |
 | :-: | :--- | :--- |
-| 0 | `< Back` | Returns to `Z8 Extensions` root. |
-| 1 | `Firmware: C 4.71r2 AI+S&Q EL1` | Confirms active `C 4.71` Pure-EL1 runtime (matches `Setup Menu → Firmware version`). |
+| 1 | `Firmware` | Shows the build identifier. |
 | 2 | `Config Saves: OK <n> ERR <n>` | Cumulative dual-slot `.CFG` persistence successes (`OK`) and failures (`ERR`). |
 | 3 | `LP:<tx> FS:<stills> XM6:<xm6_ok>` | Live Photo transactions (`LP`), graded stills (`FS`), and CEVA-XM6 hardware-accelerated stills (`XM6`). |
 | 4 | `LUT:<grades> C64:<slots> USB:<ON\|OFF>[(<reqs>)]` | LUT grades, populated C64 slots, and optional read-only USB responder state (`USB:OFF` in default public builds; `USB:ON` only when built with `--enable usb-diag`). |
-| 5 | `Reset All Defaults` | **Double-OK confirmation** (`Tap OK again to Reset!` → `Defaults Restored`): resets Live Photo, FilmSim/HDF, LUT (+ clears active LUT), Portrait, FX Area with DX Lens, S&Q, Face Priority settings, AF Strategy settings, Preferred Card, and C64=64. Disabled in Safe Bypass. |
+| 5 | `Live` | Capture phase, completed shots (`TX`), errors (`E`), encoded frames (`ENC`) and playback frames (`PB`). |
+| 6 | `S&Q` | Recording sessions (`R`), dropped frames (`D`), hotkey changes (`K`) and i-menu changes (`i`). |
+| 7 | `VIP` | Loaded face models, promotions (`P`), blue frames (`B`), learning updates (`L`) and active person number. |
+| 8 | `AF` | Tracking interventions (`P`), depth adjustments (`B1`), eye assists (`W2`), Core 2 submissions (`C2`) and custom policy status (`CFG`). |
+| 9 | `Export Live Log` | Export the Live Photo log to `LIVEDATA/LIVELOG.BIN` on the card. |
+| 10 | `XM6 Self-Test` | Run the four XM6 comparisons. The result appears on this row. |
+| 11 | `Reset All Defaults` | Press OK twice to reset extension settings, including optional modules. This also clears the active LUT. |
 
 ---
 
@@ -529,7 +486,7 @@ This option appears only in builds that include `--with-nfp` (or `--with-nfp-bun
 
 1. Open `Setup Menu → Z8 Extensions → Burst speed`.
 2. Select `C30 speed` to switch between `30 fps` (default) and `40 fps`.
-3. Select `C120 speed` to switch between `120 fps` (default) and `140 fps`. Both settings save to `FWEXT/HSRATE0.CFG` and `HSRATE1.CFG`.
+3. Select `C120 speed` to switch between `120 fps` (default) and `140 fps`. Both settings save to `Z8SET0/1.CFG`.
 4. Select `Status` to read the live C40/C140 override and gate-miss counts since boot.
 
 Keep these limits in mind while `40 fps` or `140 fps` is active:
@@ -672,8 +629,8 @@ Going on when the buffer is full is an idea of [Born2Ski/NikonFirmwarePatch](htt
 2. **Prepare card**: Copy `Z_8_0471.BIN` to the root of a CFexpress or SD card and create an empty `FWEXT/` folder at the card root (plus any optional EXPEED 7 models from `YCX81/expeed7-models`, `.cube` LUTs, or an optional custom `ZF_GRAIN.BIN` override — Film Grain already works out of the box without one). Safely eject the card.
 3. **Update on camera**: Use a charged battery → insert card → `Setup Menu → Firmware version → Update` → wait until the camera prompts you to turn power off.
 4. **Clean up**: Power off, remove the card, and **delete `Z_8_0471.BIN` from the card root immediately** (keep `FWEXT/`).
-5. **Confirm active runtime**: Power on → verify `Setup Menu → Firmware version` shows `C 4.71` and `Setup Menu → Z8 Extensions` shows `Pure EL1 (A:)` or `Pure EL1 (B:)`.
-6. **Emergency Safe Bypass**: Boot with no card, rename/remove `FWEXT/`, or place an empty `SAFE.FLAG` at card root or `FWEXT/SAFE.FLAG` for instant `0 B` stock passthrough.
+5. Check `Setup Menu → Firmware version` for the version you built. Open `Z8 Extensions → C64 Slots → Active Card` to check which card is in use.
+6. To enter safe bypass, restart without a card, remove both extension directories from all cards, or place `SAFE.FLAG` at the card root and restart.
 7. **Reverting to Stock**: If you used `--with-nfp` still crop ratios, switch `Choose image area` back to **`FX`** first, then flash official `Z_8_0311.bin` normally.
 
 ---
@@ -685,7 +642,7 @@ Stock firmware `C 3.11` switches the image area to DX as soon as a DX lens with 
 - **Location**: **`Z8 Extensions`, below `AF Strategy`**: `FX Area with DX Lens` (EN) / `DX 镜头允许 FX 画幅` (zh-CN) / `DX 鏡頭允許 FX 畫幅` (zh-TW) / `DXレンズでFXを許可` (JA). Default: **`Off`**. The row is hidden in Safe Bypass / No Card.
 - **`Off`**: Stock behavior. A DX lens forces the DX image area, and the image-area and the movie frame-size options for FX turn gray.
 - **`On`**: The image area and the movie frame size you chose stay in use when a DX lens is attached. `FX` and the other areas stay selectable for photos and movies.
-- **Behavior**: Press `OK` to toggle in place. The new state applies at once without a restart. It persists across reboots in `FWEXT/DXFX0.CFG` / `DXFX1.CFG` (dual slot, `64 B`, CRC32).
+- **Behavior**: Press `OK` to toggle in place. The new state applies at once without a restart. It persists across reboots in `Z8SET0/1.CFG` (dual slot, `64 B`, CRC32).
 - **With a non-DX lens**: Non-DX lenses are meant to behave exactly as stock. This has not been verified on a camera yet.
 - **With an F mount DX lens on the FTZ**: This combination is supported by design. This has not been verified on a camera yet.
 - **Limits**:
@@ -693,4 +650,16 @@ Stock firmware `C 3.11` switches the image area to DX as soon as a DX lens with 
   - The viewfinder frame and the `DX` badge may still follow the DX lens.
   - EXIF lens identification is unchanged. Functions that depend on the lens being DX, such as the Image Dust Off reference photo, keep their stock behavior.
   - Switching during a movie recording or a burst is undefined, the same as changing the lens in the middle of a shot on the stock firmware.
-- **Reset and Safe Bypass**: `Reset All Defaults` sets the switch to `Off`. A `SAFE.FLAG` on the card or a missing `FWEXT/` also sets it to `Off` and hides the row.
+- **Reset and Safe Bypass**: `Reset All Defaults` sets the switch to `Off`. A `SAFE.FLAG` on the card or the absence of both extension directories also sets it to `Off` and hides the row.
+
+---
+
+## 17. AirDrop
+
+The `full` profile includes the [AirDrop module](../modules/airdrop/README.md). Use `--enable airdrop` for another profile or `--disable airdrop` to omit it. The switch defaults to **Off**. The camera needs a compatible Z8 sender package at `FWEXT/AIRDROP.BIN`, supplied separately. Use a trusted source. The checksum cannot verify the publisher.
+
+1. Turn on `Setup Menu → Z8 Extensions → AirDrop`. The current settings format (`ZAD2`) ignores older `ZAD1` settings, including Demo. Enable the switch again after upgrading from that version.
+2. Open a JPEG or HEIF in full-frame playback. With a NEF pair, only the accompanying JPEG or HEIF is sent. Movies and NEF-only shots are skipped.
+3. Tap **AirDrop** on the rear monitor to start discovery. The picker opens only by touch on the LCD. You can then use the viewfinder and physical controls. All physical buttons keep their normal playback functions until the picker opens.
+4. Select the Mac with up/down and press right or OK. Check the device and filename. **Cancel** is selected initially. Choose **Send** and press OK, or tap **Send**.
+5. At confirmation, MENU returns to the device list. Left or MENU exits the list. During transfer, press MENU or choose **Cancel** to cancel the request.

@@ -1,0 +1,31 @@
+{
+  "schema": "z8-extended.module/v1",
+  "id": "fwext-internal",
+  "units": [
+    "store.c",
+    "nand.c"
+  ],
+  "include": [],
+  "exports": [
+    "fx_mount",
+    "fx_detach",
+    "fx_request",
+    "fx_step",
+    "fx_status",
+    "fx_maintenance",
+    "fx_source",
+    "fx_internal",
+    "fx_boot_drive",
+    "fx_airdrop_read",
+    "fx_open",
+    "fx_close",
+    "fx_read",
+    "fx_write",
+    "fx_remove",
+    "fx_rename",
+    "fx_dir_open",
+    "fx_dir_next",
+    "fx_dir_close"
+  ],
+  "hooks": []
+}

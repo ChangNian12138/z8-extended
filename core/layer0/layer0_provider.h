@@ -303,6 +303,7 @@ uint64_t  v71r7_host_disp_programmed(void);
 
 int       v71r7_host_pool_lock_timed(uint32_t tmout_ms);
 void      v71r7_host_pool_unlock(void);
+uint32_t  v71r7_host_gui_drive(void);
 uint32_t  v71r7_host_gui_release_mode(void);
 int       v71r7_host_pool_owns_source(uintptr_t y, uintptr_t *rec_io,
                                       uintptr_t *owner_io, uint32_t *slot_io);

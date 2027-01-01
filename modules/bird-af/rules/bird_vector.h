@@ -3,6 +3,11 @@
 #ifndef BIRD_VECTOR_H
 #define BIRD_VECTOR_H
 
+/* The camera uses general registers only. Native NEON is a hosted test oracle. */
+#if defined(Z8_BIRD_AF_NEON_REFERENCE)
+#if !defined(Z8_BIRD_AF_HOST_TEST) || !defined(__aarch64__) || !defined(__ARM_NEON)
+#error "The Bird AF NEON reference requires an AArch64 host test"
+#endif
 #include <arm_neon.h>
 
 #define VECTOR(name, type, of, how) \
@@ -25,5 +30,9 @@ VECTOR(u32x4, uint32x4_t, uint32_t, "4s")
 VECTOR(s32x4, int32x4_t, int32_t, "4s")
 VECTOR(f32x4, float32x4_t, float, "4s")
 VECTOR(f64x2, float64x2_t, double, "2d")
+
+#else
+#include "bird_scalar.h"
+#endif
 
 #endif

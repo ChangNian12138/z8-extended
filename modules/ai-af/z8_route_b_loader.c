@@ -596,33 +596,8 @@ void z8_route_b_run_with_ops(
     /* r110: Keep stock Nikon NeuPro Animal/Vehicle QData untouched when AI AF Optimization is OFF,
      * unless user opted in via AFOPT0/1.CFG (master_on==1) or ROUTEB_FORCE.REQ! */
     if (!rb_file_exists(ops, chosen_drv, 1, "ROUTEB_FORCE.REQ")) {
-        _Alignas(64) uint8_t af_buf[64];
-        uint32_t best_seq = 0u;
-        uint8_t  master_on = 0u;
-        int      found_af  = 0;
-        for (uint32_t s = 0u; s < 2u; ++s) {
-            char af_path[64];
-            rb_make_path(af_path, chosen_drv, 1, s ? "AFOPT1.CFG" : "AFOPT0.CFG");
-            int32_t fd = rb_card_open(ops, af_path);
-            if (fd >= 0) {
-                uint32_t got = 0u;
-                rb_dcache_civac(ops, af_buf, 64u);
-                uint32_t rrc = rb_card_read(ops, fd, af_buf, 64u, &got);
-                rb_card_close(ops, fd);
-                if (rrc == 0u && got == 64u) {
-                    rb_dcache_civac(ops, af_buf, 64u);
-                    if (rb_rd_u32_le(af_buf + 0x00u) == 0x3146415Au && af_buf[0x10u] <= 1u) {
-                        uint32_t seq = rb_rd_u32_le(af_buf + 0x08u);
-                        if (!found_af || seq > best_seq) {
-                            best_seq  = seq;
-                            master_on = af_buf[0x10u];
-                            found_af  = 1;
-                        }
-                    }
-                }
-            }
-        }
-        if (!master_on) {
+        extern int ext_cfg_early_af(char drive);
+        if (!ext_cfg_early_af(chosen_drv)) {
             if (rb) {
                 rb->veh_state = (uint32_t)Z8_RB_ST_SKIPPED;
                 rb->ani_state = (uint32_t)Z8_RB_ST_SKIPPED;

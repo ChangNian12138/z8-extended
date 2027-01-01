@@ -45,6 +45,7 @@ static void on_shutdown(void) { note('d'); }
 static void on_resume(void) { note('r'); }
 static void on_card(void) { note('c'); }
 static void on_tick(void) { note('t'); }
+static void on_body_tick(void) { note('b'); }
 
 /* ---- the tables ---- */
 
@@ -60,6 +61,7 @@ Z8FeatureState z8_feature_state[FEATURES];
 const Z8FeatureEvent z8_feature_events[] = {
     {Z8_EVENT_START, on_start}, {Z8_EVENT_SHUTDOWN, on_shutdown}, {Z8_EVENT_RESUME, on_resume},
     {Z8_EVENT_CARD, on_card}, {Z8_EVENT_TICK, on_tick}, {Z8_EVENT_START, on_start_too},
+    {Z8_EVENT_BODY_TICK, on_body_tick},
 };
 const uint32_t z8_feature_event_count = COUNT(z8_feature_events);
 const Z8Text z8_feature_texts[] = {
@@ -512,7 +514,7 @@ uint64_t z8_system_dispatch(void *message, uint32_t sync);
 
 static void test_events(void)
 {
-    static const char *const want[] = {"", "sS", "d", "r", "c", "t", ""};
+    static const char *const want[] = {"", "sS", "d", "r", "c", "t", "b", ""};
 
     for (uint32_t event = 0; event < COUNT(want); event++) {
         order[0] = 0;

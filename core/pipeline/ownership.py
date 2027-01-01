@@ -40,7 +40,13 @@ def changed_words(old: bytes | bytearray, new: bytes | bytearray) -> list[tuple[
             else:
                 runs.append([at, end])
 
-    descend(0, total, WORD * 16 ** 5)
+    # The recursive closure can survive until cyclic GC. Release the views
+    # now so a subsequent registered append can resize the previous image.
+    try:
+        descend(0, total, WORD * 16 ** 5)
+    finally:
+        a.release()
+        b.release()
     return [(lo, hi) for lo, hi in runs]
 
 
@@ -132,6 +138,7 @@ class Area:
     shared: tuple[str, ...] = ()
     bank: bool = False
     symbol: str = ''
+    requires_module: str | None = None
 
     def allows(self, owner: str) -> bool:
         return owner == self.owner or owner in self.shared
@@ -148,11 +155,34 @@ class WriteLedger:
         self.hooks: dict[int, Hook] = {}
         self.hook_owner: dict[int, str] = {}
         self.unchecked: dict[int, str] = {}
-        self.gates: dict[int, tuple[int, int]] = {}
+        self.gates: dict[int, list[tuple[int, int, bool, int | None]]] = {}
+        self.extensions: list[dict] = []
         for a in areas:
             for _, _, b in self.areas.overlapping(a.lo, a.hi):
                 raise ValueError(f'{a.owner} {a.lo:#x}..{a.hi:#x} overlaps {b.owner} {b.lo:#x}..{b.hi:#x}')
             self.areas.put(a.lo, a.hi, a)
+
+    def extend(self, owner: str, image: bytes | bytearray | memoryview, start: int) -> None:
+        """Account for one appended payload, preceded only by zero alignment padding.
+
+        Keep the old prefix in self.last. The next step must account for all
+        writes to that prefix, including any changes to shared hooks.
+        """
+        old_end, end = BASE + len(self.last), BASE + len(image)
+        if not old_end <= start < end or start % WORD:
+            raise ValueError(f'Invalid appended range for {owner}')
+        if any(image[old_end - BASE:start - BASE]):
+            raise ValueError(f'Nonzero padding before {owner}')
+        spans = self.areas.overlapping(old_end, end)
+        if len(spans) != 1:
+            raise ValueError(f'Expected one registered bank for {owner}')
+        lo, hi, area = spans[0]
+        if not area.bank or area.owner != owner or lo != start or end > hi:
+            raise ValueError(f'Appended payload outside registered bank for {owner}')
+        self.last.extend(image[old_end - BASE:])
+        self.written.put(start, end, owner)
+        self.extensions.append({'owner': owner, 'padding': start - old_end,
+                                'lo': hex(start), 'hi': hex(end)})
 
     def _take(self, image: bytes | bytearray) -> Iterator[tuple[int, int, Area | None]]:
         """Yield the changes since the previous step, split at area borders."""
@@ -232,12 +262,26 @@ class WriteLedger:
             if not h.reached_by(self._bytes(image, h)):
                 self.problems.append(f'Hook {h.at:#x} does not reach {h.name}')
 
-    def gate(self, at: int, lo: int, hi: int) -> None:
-        """Another owner put its code [lo, hi) in front of the hook at `at`.
+    def gate(self, at: int, lo: int, hi: int, *, indirect_tail: bool = False,
+             resume: int | None = None) -> None:
+        """Prepend a checked wrapper to an existing hook, preserving earlier wrappers."""
+        if at not in self.hooks or lo % WORD or hi % WORD or lo < BASE or not lo < hi <= BASE + len(self.last):
+            raise ValueError(f'Invalid gate at {at:#x}')
+        if resume is not None and (indirect_tail or resume % WORD or not lo <= resume < hi):
+            raise ValueError(f'Invalid gate continuation at {at:#x}')
+        self.gates.setdefault(at, []).append((lo, hi, indirect_tail, resume))
 
-        The site must now lead to `lo`, and that code must still branch to the hook's handler.
-        """
-        self.gates[at] = (lo, hi)
+    @staticmethod
+    def _tail_target(data: bytes | bytearray) -> int | None:
+        """Recognize the exact MOVZ Wn, MOVK Wn LSL 16, BR Xn tail call."""
+        if len(data) != 12:
+            return None
+        low, high, jump = (int.from_bytes(data[i:i + WORD], 'little') for i in (0, 4, 8))
+        reg = low & 31
+        if (reg == 31 or low & 0xFFE00000 != 0x52800000 or high & 0xFFE0001F != (0x72A00000 | reg)
+                or jump != (0xD61F0000 | reg << 5)):
+            return None
+        return (low >> 5 & 0xFFFF) | (high >> 5 & 0xFFFF) << 16
 
     def move(self, at: int, to: int | None) -> None:
         """Another owner replaced the code around the hook at `at`: the hook is at `to` now, or gone for a value of that owner (None)."""
@@ -256,12 +300,20 @@ class WriteLedger:
             self.problems.append(f'{lo:#x}..{hi:#x} changed after the last recorded step')
         self.problems += self.unchecked.values()
         for h in self.hooks.values():
-            lo, hi = self.gates.get(h.at, (h.target, h.target))
-            if not h._replace(target=lo).reached_by(self._bytes(image, h)):
+            target = h.target
+            for lo, hi, indirect, resume in self.gates.get(h.at, ()):
+                if indirect:
+                    ok = hi - lo >= 12 and self._tail_target(image[hi - BASE - 12:hi - BASE]) == target
+                elif resume is not None:
+                    ok = Hook(resume, h.name, target, 'B').reached_by(image[resume - BASE:resume - BASE + WORD])
+                else:
+                    ok = any(Hook(at, h.name, target, 'B').reached_by(image[at - BASE:at - BASE + WORD])
+                             for at in range(lo, hi, WORD))
+                if not ok:
+                    self.problems.append(f'The gate {lo:#x}..{hi:#x} does not continue to {h.name} at {target:#x}')
+                target = lo
+            if not h._replace(target=target).reached_by(self._bytes(image, h)):
                 self.problems.append(f'Hook {h.at:#x} no longer reaches {h.name}')
-            elif h.at in self.gates and not any(
-                    Hook(at, h.name, h.target, 'B').reached_by(image[at - BASE:at - BASE + WORD]) for at in range(lo, hi, WORD)):
-                self.problems.append(f'The gate {lo:#x}..{hi:#x} does not continue to {h.name}')
         if self.problems:
             more = f' (+{len(self.problems) - 12} more)' if len(self.problems) > 12 else ''
             raise ValueError('Image ownership: ' + '; '.join(self.problems[:12]) + more)
@@ -271,7 +323,11 @@ class WriteLedger:
                            'owner': self.hook_owner[h.at]} for h in self.hooks.values()],
                 'written': [{'lo': f'0x{lo:08X}', 'hi': f'0x{hi:08X}', 'owner': owner}
                             for lo, hi, owner in self.written.items],
-                'unregistered': self.unregistered}
+                'unregistered': self.unregistered,
+                'extensions': self.extensions,
+                'gates': [{'site': hex(at), 'lo': hex(lo), 'hi': hex(hi), 'indirect_tail': indirect,
+                           'resume': hex(resume) if resume is not None else None}
+                          for at, chain in self.gates.items() for lo, hi, indirect, resume in chain]}
 
 
 def source_owner(source: Path, root: Path) -> str:

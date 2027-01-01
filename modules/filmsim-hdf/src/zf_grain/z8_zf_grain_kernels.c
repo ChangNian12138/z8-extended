@@ -167,62 +167,10 @@ static inline uint8x16_t live_grain_apply16_srshr(uint8x16_t y, int8x16_t g, uin
 
 #endif /* ZF_GRAIN_NEON */
 
-void zf_grain_copy_u8_fast(uint8_t *dst, const uint8_t *src, uint32_t n)
-{
-    uint32_t i = 0U;
-#if ZF_GRAIN_NEON
-    const uint8_t *ps = src;
-    uint8_t *pd = dst;
-    ZF_NO_UNROLL
-    for (; i + 64U <= n; i += 64U) {
-        __asm__ volatile(
-            "prfm pldl1strm, [%0, #256]\n\t"
-            "ld1 {v0.16b, v1.16b, v2.16b, v3.16b}, [%0], #64\n\t"
-            "st1 {v0.16b, v1.16b, v2.16b, v3.16b}, [%1], #64"
-            : "+r"(ps), "+r"(pd)
-            :
-            : "v0", "v1", "v2", "v3", "memory");
-    }
-    ZF_NO_UNROLL
-    for (; i + 16U <= n; i += 16U) {
-        zf_st1_u8_inc(&pd, zf_ld1_u8_inc(&ps));
-    }
-    ZF_NO_VEC_TAIL
+#ifndef Z8_PHOTO_PIPELINE
+#define Z8_PHOTO_COPY_EMBEDDED
+#include "../../../../core/runtime/photo/photo_copy.c"
 #endif
-    for (; i < n; ++i) {
-        dst[i] = src[i];
-    }
-}
-
-void zf_grain_copy_u8_nontemporal(uint8_t *dst, const uint8_t *src, uint32_t n)
-{
-#if ZF_GRAIN_NEON
-    if ((((uintptr_t)dst) & 15U) != 0U) {
-        zf_grain_copy_u8_fast(dst, src, n);
-        return;
-    }
-    const uint8_t *ps = src;
-    uint8_t *pd = dst;
-    uint32_t i = 0U;
-    ZF_NO_UNROLL
-    for (; i + 64U <= n; i += 64U) {
-        __asm__ volatile(
-            "prfm pldl1strm, [%0, #256]\n\t"
-            "ld1 {v0.16b, v1.16b, v2.16b, v3.16b}, [%0], #64\n\t"
-            "stnp q0, q1, [%1]\n\t"
-            "stnp q2, q3, [%1, #32]\n\t"
-            "add %1, %1, #64"
-            : "+r"(ps), "+r"(pd)
-            :
-            : "v0", "v1", "v2", "v3", "memory");
-    }
-    if (i < n) {
-        zf_grain_copy_u8_fast(pd, ps, n - i);
-    }
-#else
-    zf_grain_copy_u8_fast(dst, src, n);
-#endif
-}
 
 void zf_grain_scale_map_s16(const int16_t *map_a, uint32_t count,
                             uint32_t blend_w, int16_t *out)

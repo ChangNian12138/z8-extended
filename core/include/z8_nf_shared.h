@@ -109,7 +109,10 @@ _Static_assert(Z8_NF_FP_F2_STATE_VA + 256u <= Z8_NF_C2L3_STATE_VA, "FPF2 overlap
 #define Z8_NF_MOD_FACEPRIO         (1u << 6)
 #define Z8_NF_MOD_SUBJ_POLICY      (1u << 7)
 #define Z8_NF_MOD_AF_B1            (1u << 8)
-#define Z8_NF_MOD_ALL              0x1FFu
+#ifndef Z8_COMPILED_MODULES
+#define Z8_COMPILED_MODULES        0x1FFu
+#endif
+#define Z8_NF_MOD_ALL              Z8_COMPILED_MODULES
 
 /* Boot phases */
 #define Z8_NF_BOOT_PENDING         0u
@@ -162,7 +165,6 @@ _Static_assert(Z8_NF_FP_F2_STATE_VA + 256u <= Z8_NF_C2L3_STATE_VA, "FPF2 overlap
 #define Z8_NF_SLOTS_LIMIT_VA       UINT64_C(0xA116D3400)
 #define Z8_NF_SLOTS_HIDE_C20_VA    UINT64_C(0xA116D3404)
 #define Z8_NF_PORTRAIT_GATE_VA     UINT64_C(0xA116D3480)
-#define Z8_NF_SLOTS_INVALIDATE     UINT64_C(0x40B53400)
 
 typedef struct {
     uint32_t  magic;            /* +0x00: Z8_NF_CTRL_MAGIC once initialized */
@@ -183,13 +185,52 @@ typedef struct {
     uint32_t  cfg_saves_err;    /* +0x3C: failed config saves */
     uint32_t  xm6_diag_state;   /* +0x40: Z8_NF_XM6_DIAG_* */
     uint32_t  xm6_diag_mask;    /* +0x44: passed_mask (0..15) */
-    uint32_t  card_change_seen; /* +0x48: card re-probe count */
+    uint32_t  card_change_seen; /* +0x48: re-probe count, bit 31 waits for mount in WAV builds */
     uint32_t  boot_cfg_loaded;  /* +0x4C: bitmask of loaded configs */
     uintptr_t ext_cfg_ctx;      /* +0x50: ExtCfgCtx * (heap) */
     uintptr_t ext_ui_ctx;       /* +0x58: ExtUiCtx * (heap) */
     uint32_t  init_dir_err;     /* +0x60: last mkdir error (0=ok) */
     uint32_t  reserved[3];      /* +0x64..+0x6F: [0]=FacePrio mode (0xA1171B0F4), [1]=AF reset epoch (0xA1171B0F8), [2]=Core2 menu word (0xA1171B0FC) */
 } Z8NfControlState;
+
+#ifdef Z8_CARD_WAV
+/* Last word in the optional card WAV reservation. The worker publishes
+ * the complement of the probed card generation. Zero is dormant at boot. */
+#define Z8_NF_WAV_PROBED_VA UINT64_C(0xA04B8AFFC)
+/* Only CardMountComplete (24) starts a new generation. CardInsert (22)
+ * and CardRemove (23) immediately invalidate both the old selected PCM
+ * and its probe. Leave outstanding completions and other modules alone.
+ * An admitted publication has bit 31 set, so it cannot match a suspended
+ * generation, even if a worker finishes a stale store after withdrawal. */
+#define Z8_NF_WAV_WAIT_MOUNT (UINT32_C(1) << 31)
+#define Z8_NF_WAV_LAST_EPOCH (Z8_NF_WAV_WAIT_MOUNT - 2u)
+static inline void z8_nf_wav_card_edge(volatile Z8NfControlState *c, uint32_t event) {
+    if (event == 22u || event == 23u)
+        __atomic_fetch_or(&c->card_change_seen, Z8_NF_WAV_WAIT_MOUNT, __ATOMIC_ACQ_REL);
+}
+
+static inline void z8_nf_wav_card_mounted(volatile Z8NfControlState *c) {
+    uint32_t old = __atomic_load_n(&c->card_change_seen, __ATOMIC_ACQUIRE);
+    uint32_t next;
+    do {
+        next = (old & ~Z8_NF_WAV_WAIT_MOUNT) + 1u;
+        /* Never wrap to a previous selection or complement to cold zero. */
+        if (next > Z8_NF_WAV_LAST_EPOCH)
+            next = Z8_NF_WAV_WAIT_MOUNT | Z8_NF_WAV_LAST_EPOCH;
+    } while (!__atomic_compare_exchange_n(&c->card_change_seen, &old, next, 0,
+                                           __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+}
+
+static inline int z8_nf_wav_publish_probe(const volatile Z8NfControlState *c,
+                                           uint32_t observed, volatile uint32_t *publication) {
+    if (observed != __atomic_load_n(&c->card_change_seen, __ATOMIC_ACQUIRE) ||
+        (__atomic_load_n(&c->save_dirty_mask, __ATOMIC_ACQUIRE) & Z8_NF_ACT_REPROBE)) return 0;
+    /* Other configuration probes can finish without admitting WAV. */
+    if (!(observed & Z8_NF_WAV_WAIT_MOUNT))
+        __atomic_store_n(publication, ~observed, __ATOMIC_RELEASE);
+    return 1;
+}
+#endif
 
 #define Z8_NF_RES_FP_MODE_MIRROR   0u
 #define Z8_NF_RES_AF_RESET_EPOCH   1u
@@ -252,7 +293,8 @@ typedef struct {
     uint32_t f2_btn_mask[4];   /* +0x08..+0x17: Per-bank A/B/C/D 16-bit button masks  */
     uint32_t sync_count;       /* +0x18: Diagnostic counter of NVRAM syncs            */
     uint32_t heal_count;       /* +0x1C: Diagnostic counter of self-healed bits       */
-    uint32_t reserved[8];      /* +0x20..+0x3F: Future expansion (e.g., Photo f1)     */
+    uint32_t last_sync_ms;     /* +0x20: f2 poll on the UI worker                     */
+    uint32_t reserved[7];      /* +0x24..+0x3F: Future expansion (e.g., Photo f1)     */
 } Z8FpF2State;
 _Static_assert(sizeof(Z8FpF2State) == 64u, "Z8FpF2State must be 64 B");
 _Static_assert(offsetof(Z8FpF2State, f2_btn_mask) == 0x08u, "f2_btn_mask offset");

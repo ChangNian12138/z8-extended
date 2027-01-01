@@ -119,6 +119,7 @@ typedef enum p0_modality_regime {
 
 /* Per-tick input flags (p0_tick_in_t.tick_flags; 0 = legacy default behavior) */
 #define P0_TICK_FLAG_HD_ZOOM_ACTIVE   (1u << 0)  /* Active People HD Local-Zoom (lowers min_body_lv_h -> 64 px) */
+#define P0_TICK_FLAG_VIP_HEAD_TRACKED (1u << 1)  /* The person locked last is still followed by the head, only the face is gone */
 
 /* ============================================================================
  * 3. Base Face Structs + BODYNP Fusion Config & Observation Structs

@@ -15,9 +15,10 @@ typedef unsigned long u64;
 #define FS_UNLINK ((int (*)(const char *))0x402dada8)
 // The recorder keeps the current file's path here; the cave itself is read-only.
 #define SAVED_PATH (*(char **)0xa03194f00 + 0x68)
-// Empty functions at fixed addresses, so a trace point shows how far the hook got.
-#define MARK(n) ((void (*)(long))(0x40a02024 + (n) * 4))(0)
-#define MARKV(n, v) ((void (*)(long))(0x40a02024 + (n) * 4))(v)
+// Each trace point is a single RET. Link the base of the table with this object.
+extern const u32 live_marks[40];
+#define MARKV(n, v) ((void (*)(long))&live_marks[n])(v)
+#define MARK(n) MARKV(n, 0)
 #define TAG(a, b, c, d) ((u32)(a) << 24 | (b) << 16 | (c) << 8 | (d))
 #define SAMPLE_BOX 17
 
@@ -589,8 +590,8 @@ __asm__(
     ".rept 40\n"
     "  ret\n"
     ".endr\n"
-    ".global live_press_entry\n"
-    "live_press_entry:\n"
+    ".global live_old_movie_press\n"
+    "live_old_movie_press:\n"
     "  stp x29, x30, [sp, #-16]!\n"
     "  stp x0, x1, [sp, #-16]!\n"
     "  stp x2, x3, [sp, #-16]!\n"

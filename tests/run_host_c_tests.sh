@@ -19,10 +19,94 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   GC_LD_FLAGS=(-Wl,-dead_strip)
 fi
 
+echo "Host ASan+UBSan: shared settings snapshots on card and internal FWEXT"
+for store in settings_store settings_internal; do
+  "$CC" "${ASAN_FLAGS[@]}" -fno-sanitize-recover=all -I"$ROOT/core/include" \
+    "$ROOT/tests/test_${store}.c" -lz -o "$TMPDIR_TESTS/$store"
+  "$TMPDIR_TESTS/$store"
+done
+
+echo "Host ASan+UBSan: internal FWEXT import and recovery"
+"$CC" "${ASAN_FLAGS[@]}" -fno-sanitize-recover=all -I"$ROOT/core/include" \
+  "$ROOT/tests/test_fwext_store.c" -lz -o "$TMPDIR_TESTS/fwext"
+"$TMPDIR_TESTS/fwext"
+"$CC" "${ASAN_FLAGS[@]}" -fno-sanitize-recover=all -DFWEXT_INSPECT_ONLY -I"$ROOT/core/include" \
+  "$ROOT/tests/test_fwext_store.c" -lz -o "$TMPDIR_TESTS/fwext-inspect"
+"$TMPDIR_TESTS/fwext-inspect"
+bash "$ROOT/tests/ui/menu.sh" fwext
+
+echo "Host ASan+UBSan: standalone Pose 18 B1 and L4 mailbox"
+"$CC" "${ASAN_FLAGS[@]}" -DZ8_AF_B1_HOST_TEST=1 -DZ8_POSE18_HOST_TEST=1 \
+  -DZ8_WITH_POSE18=1 -DZ8_NO_AI_AF=1 -DZ8_NO_FACE_PRIORITY=1 \
+  -I"$ROOT/core/include" -I"$ROOT/modules/ai-af" -I"$ROOT/modules/ai-af/include" \
+  -I"$ROOT/modules/face-priority/include" -I"$ROOT/modules/pose18/include" -I"$ROOT/modules/pose18/src" \
+  "$ROOT/tests/test_af_pose_only_host.c" "$ROOT/modules/ai-af/z8_hook_b1_af_roi.c" \
+  "$ROOT/modules/pose18/src/z8_pose18_decode.c" \
+  "$ROOT/modules/pose18/src/z8_pose18_pupil.c" \
+  "$ROOT/modules/pose18/src/z8_pose18_stick.c" \
+  -o "$TMPDIR_TESTS/test_af_pose_only"
+"$TMPDIR_TESTS/test_af_pose_only"
+
+echo "Host ASan+UBSan: AF model selection without optional providers"
+for af_mode in ai bird face pose; do
+  af_flags=(-DZ8_AF_RUNTIME=1 -DZ8_AI_HUB_HOST_TEST=1 -DV71R7_HOST_TEST=1)
+  if [[ "$af_mode" != ai ]]; then af_flags+=(-DZ8_NO_AI_AF=1); fi
+  if [[ "$af_mode" != face ]]; then af_flags+=(-DZ8_NO_FACE_PRIORITY=1); fi
+  if [[ "$af_mode" == bird ]]; then af_flags+=(-DZ8_WITH_BIRD_AF=1); fi
+  "$CC" "${ASAN_FLAGS[@]}" "${af_flags[@]}" "${GC_LD_FLAGS[@]}" \
+    -I"$ROOT/core/include" -I"$ROOT/modules/ai-af" -I"$ROOT/modules/ai-af/include" \
+    -I"$ROOT/modules/face-priority/include" -I"$ROOT/modules/face-priority/ui" \
+    "$ROOT/tests/test_af_loader_selection.c" "$ROOT/modules/ai-af/z8_ai_async_loader.c" \
+    -o "$TMPDIR_TESTS/test_af_loader_$af_mode"
+  "$TMPDIR_TESTS/test_af_loader_$af_mode"
+done
+
+echo "Host ASan+UBSan: playback, settings and key handling without Face Priority"
+for af_mode in enabled disabled; do
+  af_flags=(-DV71R7_HOST_TEST=1 -DZ8_NO_FACE_PRIORITY=1)
+  if [[ "$af_mode" == disabled ]]; then
+    af_flags+=(-DZ8_NO_AI_AF=1)
+  fi
+  "$CC" "${ASAN_FLAGS[@]}" "${af_flags[@]}" \
+    -I"$ROOT/core/include" -I"$ROOT/core/display/include" -I"$ROOT/core/layer0" \
+    -I"$ROOT/core/runtime/ext_menu" -I"$ROOT/modules/ai-af" -I"$ROOT/modules/ai-af/include" \
+    -I"$ROOT/modules/face-priority/include" -I"$ROOT/modules/face-priority/ui" \
+    -I"$ROOT/modules/c64-slots/src" -I"$ROOT/modules/sq-video/src" \
+    -I"$ROOT/modules/filmsim-hdf/src/include" -I"$ROOT/modules/live-photo/src/ui" \
+    "$ROOT/tests/test_af_absent_host.c" "$ROOT/core/runtime/af_absent.c" \
+    "$ROOT/core/runtime/ext_menu/ext_cfg.c" -o "$TMPDIR_TESTS/test_af_absent_$af_mode"
+  "$TMPDIR_TESTS/test_af_absent_$af_mode"
+done
+
+echo "Host ASan+UBSan: photo DCF, shared primitives and stale effects with Live and FilmSim disabled"
+"$CC" "${ASAN_FLAGS[@]}" "${DARWIN_SEC_FLAG[@]}" "${GC_LD_FLAGS[@]}" \
+  -DV71R7_HOST_TEST=1 -DZ8_NO_LIVE_PHOTO=1 -DZ8_NO_FILMSIM_HDF=1 -DZ8_PHOTO_PIPELINE=1 \
+  -I"$ROOT/modules/live-photo/src/capture" -I"$ROOT/modules/live-photo/src/codec" \
+  -I"$ROOT/modules/filmsim-hdf/src/include" -I"$ROOT/modules/filmsim-hdf/src/pipeline" \
+  -I"$ROOT/modules/filmsim-hdf/src/hdf" -I"$ROOT/modules/filmsim-hdf/src/zf_grain" \
+  "$ROOT/tests/test_photo_service_host.c" "$ROOT/core/runtime/photo/z8_filmsim_pipeline.c" \
+  "$ROOT/core/runtime/photo/photo_crc.c" "$ROOT/core/runtime/photo/photo_copy.c" \
+  -o "$TMPDIR_TESTS/test_photo_service"
+"$TMPDIR_TESTS/test_photo_service"
+
+echo "Host ASan+UBSan: shared DCF observer and omitted FilmSim / S&Q services"
+"$CC" "${ASAN_FLAGS[@]}" -DV71R7_HOST_TEST=1 -DZ8_NO_FACE_PRIORITY=1 \
+  -I"$ROOT/core/include" -I"$ROOT/modules/sq-video/src" \
+  -I"$ROOT/modules/filmsim-hdf/src/runtime" -I"$ROOT/modules/filmsim-hdf/src/include" \
+  "$ROOT/tests/test_media_absent_host.c" "$ROOT/core/runtime/media/no_sq.c" \
+  "$ROOT/core/runtime/media/no_filmsim.c" -o "$TMPDIR_TESTS/test_media_absent"
+"$TMPDIR_TESTS/test_media_absent"
+
 echo "Host ASan+UBSan: card directory and model group selection"
 "$CC" "${ASAN_FLAGS[@]}" ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"} \
   "$ROOT/tests/test_cardslot_paths.c" -o "$TMPDIR_TESTS/test_cardslot_paths"
 "$TMPDIR_TESTS/test_cardslot_paths"
+
+echo "Host ASan+UBSan: landscape shooting i-menu"
+"$CC" "${ASAN_FLAGS[@]}" -I"$ROOT/core/include" -fno-sanitize-recover=all \
+  -DV71R7_HOST_TEST "$ROOT/core/runtime/features/z8_body.c" \
+  "$ROOT/tests/test_imenu_rows_host.c" "$ROOT/core/runtime/features/z8_imenu.c" -o "$TMPDIR_TESTS/test_imenu_rows_host"
+"$TMPDIR_TESTS/test_imenu_rows_host"
 
 echo "Host ASan+UBSan: landscape S&Q badge clearance"
 "$CC" "${ASAN_FLAGS[@]}" -I"$ROOT/modules/live-photo/src/ui" \
@@ -58,7 +142,7 @@ echo "Host ASan+UBSan: S&Q playback reorder group fix (Hook 22 + Hook 19)"
   -I"$ROOT/modules/live-photo/src/ui" \
   -I"$ROOT/modules/face-priority/include" \
   -I"$ROOT/modules/face-priority/ui" \
-  "$ROOT/tests/test_sq_pb_group_host.c" \
+  "$ROOT/tests/test_sq_pb_group_host.c" "$ROOT/core/runtime/features/z8_imenu.c" \
   "$ROOT/modules/sq-video/src/sq_engine.c" \
   "$ROOT/core/runtime/ext_menu/ext_cfg.c" \
   -o "$TMPDIR_TESTS/test_sq_pb_group_host"
@@ -76,7 +160,7 @@ echo "Host ASan+UBSan: Video i-Menu rear touchscreen S&Q switch (Hook 23: 0x4048
   -I"$ROOT/modules/live-photo/src/ui" \
   -I"$ROOT/modules/face-priority/include" \
   -I"$ROOT/modules/face-priority/ui" \
-  "$ROOT/tests/test_sq_imenu_touch_host.c" \
+  "$ROOT/tests/test_sq_imenu_touch_host.c" "$ROOT/core/runtime/features/z8_imenu.c" \
   "$ROOT/modules/sq-video/src/sq_engine.c" \
   "$ROOT/core/runtime/ext_menu/ext_cfg.c" \
   -o "$TMPDIR_TESTS/test_sq_imenu_touch_host"
@@ -93,10 +177,10 @@ echo "Host ASan+UBSan: Nikon MakerNote Tag 0x006B Film Grain metadata (photo_hoo
   -I"$ROOT/modules/filmsim-hdf/src/hdf" \
   -I"$ROOT/modules/filmsim-hdf/src/zf_grain" \
   -I"$ROOT/modules/filmsim-hdf/src/xm6" \
-  -I"$ROOT/modules/lut-3d/lut_core" \
+  -I"$ROOT/core/runtime/lut" \
   -I"$ROOT/modules/live-photo/src" \
   "$ROOT/tests/test_mn_film_grain_host.c" \
-  "$ROOT/modules/filmsim-hdf/src/photo/photo_hooks.c" \
+  "$ROOT/core/runtime/photo/photo_hooks.c" \
   -o "$TMPDIR_TESTS/test_mn_film_grain_host"
 "$TMPDIR_TESTS/test_mn_film_grain_host"
 
@@ -115,7 +199,7 @@ echo "[1/9] Host ASan+UBSan: modules/lut-3d/stub + core/layer0 symbol contract (
 "$CC" "${ASAN_FLAGS[@]}" -DV71R7_HOST_TEST=1 \
   -I"$ROOT/core/include" \
   -I"$ROOT/core/layer0" \
-  -I"$ROOT/modules/lut-3d/lut_core" \
+  -I"$ROOT/core/runtime/lut" \
   "$ROOT/tests/test_lut_stub_host.c" \
   "$ROOT/modules/lut-3d/stub/lut_stub.c" \
   "$ROOT/core/layer0/neon_sentinel.c" \
@@ -126,10 +210,10 @@ echo "[1/9] Host ASan+UBSan: modules/lut-3d/stub + core/layer0 symbol contract (
 
 # Also compile layer0_provider.c & lut_stub.c as objects and prove 0 unresolved LUT/copy symbols
 "$CC" -std=c11 -O2 -c -DV71R7_HOST_TEST=1 \
-  -I"$ROOT/core/include" -I"$ROOT/core/layer0" -I"$ROOT/modules/lut-3d/lut_core" \
+  -I"$ROOT/core/include" -I"$ROOT/core/layer0" -I"$ROOT/core/runtime/lut" \
   "$ROOT/core/layer0/layer0_provider.c" -o "$TMPDIR_TESTS/layer0_provider.o"
 "$CC" -std=c11 -O2 -c -DV71R7_HOST_TEST=1 \
-  -I"$ROOT/core/include" -I"$ROOT/core/layer0" -I"$ROOT/modules/lut-3d/lut_core" \
+  -I"$ROOT/core/include" -I"$ROOT/core/layer0" -I"$ROOT/core/runtime/lut" \
   "$ROOT/modules/lut-3d/stub/lut_stub.c" -o "$TMPDIR_TESTS/lut_stub.o"
 python3 - "$TMPDIR_TESTS/layer0_provider.o" "$TMPDIR_TESTS/lut_stub.o" <<'PY'
 import subprocess, sys
@@ -178,12 +262,13 @@ echo "[3/9] Host ASan+UBSan: modules/lut-3d Photo Menu Row 47 (Page 0x5D6)"
 "$CC" "${ASAN_FLAGS[@]}" -DV71R7_HOST_TEST=1 \
   -I"$ROOT/core/include" \
   -I"$ROOT/core/layer0" \
-  -I"$ROOT/modules/lut-3d/lut_core" \
+  -I"$ROOT/core/runtime/lut" \
   -I"$ROOT/modules/lut-3d/lut_menu" \
-  "$ROOT/modules/lut-3d/lut_menu/photo_catalog.c" \
-  "$ROOT/modules/lut-3d/lut_menu/photo_journal.c" \
+  "$ROOT/core/runtime/lut/photo_catalog.c" \
+  "$ROOT/core/runtime/lut/photo_journal.c" \
   "$ROOT/modules/lut-3d/lut_menu/photo_ui.c" \
-  "$ROOT/modules/lut-3d/lut_menu/photo_worker.c" \
+  "$ROOT/core/runtime/lut/photo_text.c" \
+  "$ROOT/core/runtime/lut/photo_worker.c" \
   "$ROOT/modules/lut-3d/lut_menu/photo_menu_ro_tables.c" \
   "$ROOT/modules/lut-3d/lut_menu/test_photo_menu_host.c" \
   -o "$TMPDIR_TESTS/test_photo_menu_host"
@@ -201,12 +286,12 @@ bash "$ROOT/modules/filmsim-hdf/tests/run_xm6_bridge_test.sh"
   -I"$ROOT/modules/filmsim-hdf/src/xm6" \
   -I"$ROOT/core/include" \
   -I"$ROOT/core/layer0" \
-  -I"$ROOT/modules/lut-3d/lut_core" \
+  -I"$ROOT/core/runtime/lut" \
   -I"$ROOT/modules/live-photo/src" \
   "$ROOT/modules/filmsim-hdf/tests/test_review_scaler_host.c" \
-  "$ROOT/modules/filmsim-hdf/src/photo/z8_native_filmsim_photo.c" \
-  "$ROOT/modules/filmsim-hdf/src/photo/z8_photo_source.c" \
-  "$ROOT/modules/filmsim-hdf/src/pipeline/z8_filmsim_pipeline.c" \
+  "$ROOT/core/runtime/photo/z8_native_filmsim_photo.c" \
+  "$ROOT/core/runtime/photo/z8_photo_source.c" \
+  "$ROOT/core/runtime/photo/z8_filmsim_pipeline.c" \
   "$ROOT/modules/filmsim-hdf/src/pipeline/z8_filmsim_stage_hdf.c" \
   "$ROOT/modules/filmsim-hdf/src/pipeline/z8_filmsim_stage_grain.c" \
   "$ROOT/modules/filmsim-hdf/src/pipeline/z8_filmsim_assets.c" \
@@ -228,12 +313,12 @@ echo "[5/9] Host ASan+UBSan: modules/filmsim-hdf HDA1 Async Burst & Fault-Inject
   -I"$ROOT/modules/filmsim-hdf/src/xm6" \
   -I"$ROOT/core/include" \
   -I"$ROOT/core/layer0" \
-  -I"$ROOT/modules/lut-3d/lut_core" \
+  -I"$ROOT/core/runtime/lut" \
   -I"$ROOT/modules/live-photo/src" \
   "$ROOT/modules/filmsim-hdf/tests/test_hdf_async_burst.c" \
-  "$ROOT/modules/filmsim-hdf/src/photo/z8_hdf_async.c" \
-  "$ROOT/modules/filmsim-hdf/src/photo/z8_photo_source.c" \
-  "$ROOT/modules/filmsim-hdf/src/pipeline/z8_filmsim_pipeline.c" \
+  "$ROOT/core/runtime/photo/z8_hdf_async.c" \
+  "$ROOT/core/runtime/photo/z8_photo_source.c" \
+  "$ROOT/core/runtime/photo/z8_filmsim_pipeline.c" \
   "$ROOT/modules/filmsim-hdf/src/pipeline/z8_filmsim_stage_hdf.c" \
   "$ROOT/modules/filmsim-hdf/src/pipeline/z8_filmsim_stage_grain.c" \
   "$ROOT/modules/filmsim-hdf/src/pipeline/z8_filmsim_assets.c" \
@@ -245,18 +330,32 @@ echo "[5/9] Host ASan+UBSan: modules/filmsim-hdf HDA1 Async Burst & Fault-Inject
 "$TMPDIR_TESTS/test_hdf_async_burst"
 
 echo "[6/9] Host ASan+UBSan: modules/ai-af + modules/face-priority + core/runtime/ext_menu (C 4.71)"
-# The menu with the generated tables: without modules, and with as many as the main list holds.
+# Exercise both sides of the six-module threshold and a full second page.
 (cd "$ROOT" && python3 -B - "$TMPDIR_TESTS") <<'PY'
 import sys
 from pathlib import Path
 from core.pipeline import features, zone
 manifests = zone.load_manifests(Path('.'))
-for name, modules in (('none', []), ('four', ['hs-rate', 'burst-precapture', 'video-dual-card', 'dx-fx', 'dx-fx-sim'])):
+full_menu = ['hs-rate', 'burst-precapture', 'video-dual-card', 'dx-fx', 'dx-fx-sim', 'gyroflow', 'airdrop']
+for name, modules in (('none', []), ('six', full_menu)):
     Path(sys.argv[1], f'features_{name}.c').write_text(features.generate_c(modules, manifests), encoding='utf-8')
+for count in (7, 20):
+    fixtures = {}
+    for i in range(count):
+        label = {'title': f'Example {i}', 'help': f'Help {i}'}
+        row = {**label, 'key': 'mode'}
+        if i % 3 != 1:
+            row['choices'] = ['Zero', 'One', 'Two']
+        fixtures[f'm{i}'] = {
+            'config': {'apply': 'demo_apply', 'magic': f'M{i:03}', 'values': [{'key': 'mode', 'max': 1 if i % 3 == 1 else 2}]},
+            'menu': {**label, 'rows': [row]} if i % 3 == 0 else row,
+        }
+    Path(sys.argv[1], f'features_{count}.c').write_text(features.generate_c(list(fixtures), fixtures), encoding='utf-8')
 PY
-for tables in none four; do
+for tables in none six 7 20; do
   extra=()
-  if [ "$tables" = four ]; then extra=(-DMODULES); fi
+  if [ "$tables" = six ]; then extra=(-DMODULES); fi
+  if [[ "$tables" = 7 || "$tables" = 20 ]]; then extra=("-DOVERFLOW=$tables"); fi
   # Sections with a name of their own would keep code that this test does not link.
   "$CC" "${ASAN_FLAGS[@]}" "-Dsection(x)=unused" -ffunction-sections -fdata-sections ${extra[@]+"${extra[@]}"} \
     -I"$ROOT/core/include" \
@@ -275,6 +374,7 @@ for tables in none four; do
     -I"$ROOT/modules/face-priority/integration" \
     -I"$ROOT/modules/face-priority/reid_engine" \
     -I"$ROOT/modules/face-priority/ui" \
+    "$ROOT/modules/bird-af/bird_menu.c" \
     "$ROOT/tests/test_ext_help_host.c" \
     "$ROOT/core/ui/z8_ui.c" \
     "$ROOT/core/ui/root_page.c" \
@@ -320,31 +420,36 @@ CC="$CC" bash "$ROOT/tests/ui/menu.sh" check
 "$TMPDIR_TESTS/test_ai_af_faceprio_host"
 
 echo "[7/9] Host ASan+UBSan: Native Photo f2 Face Priority UI (Pages 0x1D1 & 0x221)"
-"$CC" "${ASAN_FLAGS[@]}" ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"} -DV71R7_HOST_TEST=1 \
-  -I"$ROOT/core/include" \
-  -I"$ROOT/core/display/include" \
-  -I"$ROOT/core/layer0" \
-  -I"$ROOT/core/runtime/ext_menu" \
-  -I"$ROOT/modules/c64-slots/src" \
-  -I"$ROOT/modules/sq-video/src" \
-  -I"$ROOT/modules/live-photo/src/ui" \
-  -I"$ROOT/modules/ai-af" \
-  -I"$ROOT/modules/ai-af/include" \
-  -I"$ROOT/modules/ai-af/m1" \
-  -I"$ROOT/modules/face-priority" \
-  -I"$ROOT/modules/face-priority/include" \
-  -I"$ROOT/modules/face-priority/reid_engine" \
-  -I"$ROOT/modules/face-priority/ui" \
-  -I"$ROOT/modules/face-priority/ui" \
-  -I"$ROOT/modules/usb-diag/el1" \
-  -I"$ROOT/modules/filmsim-hdf/src/include" \
-  -I"$ROOT/modules/lut-3d/lut_core" \
-  "$ROOT/tests/test_fp_f2_host.c" \
-  "$ROOT/modules/face-priority/ui/fp_f2_ui.c" \
-  "$ROOT/modules/face-priority/ui/fp_f2_ro_tables.c" \
-  "$ROOT/modules/sq-video/src/sq_native_ui.c" \
-  -o "$TMPDIR_TESTS/test_fp_f2_host"
-"$TMPDIR_TESTS/test_fp_f2_host"
+for sq in enabled disabled; do
+  fp_providers=("$ROOT/modules/sq-video/src/sq_native_ui.c")
+  if [[ "$sq" == disabled ]]; then
+    fp_providers=(-DZ8_NO_SQ_VIDEO=1 "$ROOT/core/runtime/media/no_sq.c" "$ROOT/core/runtime/media/input.c")
+  fi
+  "$CC" "${ASAN_FLAGS[@]}" ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"} -DV71R7_HOST_TEST=1 \
+    -I"$ROOT/core/include" \
+    -I"$ROOT/core/display/include" \
+    -I"$ROOT/core/layer0" \
+    -I"$ROOT/core/runtime/ext_menu" \
+    -I"$ROOT/modules/c64-slots/src" \
+    -I"$ROOT/modules/sq-video/src" \
+    -I"$ROOT/modules/live-photo/src/ui" \
+    -I"$ROOT/modules/ai-af" \
+    -I"$ROOT/modules/ai-af/include" \
+    -I"$ROOT/modules/ai-af/m1" \
+    -I"$ROOT/modules/face-priority" \
+    -I"$ROOT/modules/face-priority/include" \
+    -I"$ROOT/modules/face-priority/reid_engine" \
+    -I"$ROOT/modules/face-priority/ui" \
+    -I"$ROOT/modules/usb-diag/el1" \
+    -I"$ROOT/modules/filmsim-hdf/src/include" \
+    -I"$ROOT/core/runtime/lut" \
+    "$ROOT/tests/test_fp_f2_host.c" \
+    "$ROOT/modules/face-priority/ui/fp_f2_ui.c" \
+    "$ROOT/modules/face-priority/ui/fp_f2_ro_tables.c" \
+    "${fp_providers[@]}" \
+    -o "$TMPDIR_TESTS/test_fp_f2_host"
+  "$TMPDIR_TESTS/test_fp_f2_host"
+done
 
 echo "Host ASan+UBSan: C1/C2 native primary and AF packets"
 "$CC" "${ASAN_FLAGS[@]}" ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"} \
@@ -362,9 +467,31 @@ echo "Host ASan+UBSan: C1/C2 native primary and AF packets"
   -DZ8_AF_B1_HOST_TEST=1 -DZ8_SILICON_EXACT_REPLAY=1 \
   -DZ8_SUBJ_POLICY_HOST_TEST=1 \
   "$ROOT/modules/ai-af/z8_subject_policy_v2.c" \
+  "$ROOT/modules/ai-af/z8_people_keep.c" \
+  "$ROOT/modules/ai-af/z8_people_link.c" \
   "$ROOT/modules/ai-af/z8_hook_b1_af_roi.c" \
   "$ROOT/tests/test_custom_wide.c" -o "$TMPDIR_TESTS/test_custom_wide"
 "$TMPDIR_TESTS/test_custom_wide"
+
+echo "Host ASan+UBSan: the chosen person stays while people cross"
+"$CC" "${ASAN_FLAGS[@]}" ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"} \
+  -DZ8_SUBJ_POLICY_HOST_TEST=1 -DZ8_AF_B1_HOST_TEST=1 -DZ8_SILICON_EXACT_REPLAY=1 \
+  -I"$ROOT/core/include" -I"$ROOT/core/layer0" -I"$ROOT/modules/ai-af" -I"$ROOT/modules/ai-af/include" \
+  -I"$ROOT/modules/ai-af/m1" -I"$ROOT/modules/face-priority" -I"$ROOT/modules/face-priority/include" \
+  -I"$ROOT/modules/face-priority/reid_engine" -I"$ROOT/modules/face-priority/ui" -I"$ROOT/modules/face-priority/el1_hook" \
+  "$ROOT/modules/ai-af/z8_people_keep.c" "$ROOT/modules/ai-af/z8_people_link.c" \
+  "$ROOT/modules/ai-af/z8_subject_policy_v2.c" "$ROOT/modules/ai-af/z8_hook_b1_af_roi.c" \
+  "$ROOT/tests/test_people_keep_host.c" -o "$TMPDIR_TESTS/test_people_keep_host"
+"$TMPDIR_TESTS/test_people_keep_host"
+
+echo "Host ASan+UBSan: one eye at a time in the focus packet"
+"$CC" "${ASAN_FLAGS[@]}" ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"} \
+  -DZ8_AF_B1_HOST_TEST=1 -DZ8_SUBJ_POLICY_HOST_TEST=1 -DZ8_FACEPRIO_HOST_TEST=1 \
+  -I"$ROOT/core/include" -I"$ROOT/modules/ai-af" -I"$ROOT/modules/ai-af/include" \
+  -I"$ROOT/modules/face-priority/include" \
+  "$ROOT/modules/ai-af/z8_hook_b1_af_roi.c" "$ROOT/tests/test_eye_side_host.c" \
+  -o "$TMPDIR_TESTS/test_eye_side_host"
+"$TMPDIR_TESTS/test_eye_side_host"
 
 echo "[8/9] Host ASan+UBSan: P0 Re-ID FSM + Worker + A0/A1/B1 Integration"
 "$CC" "${ASAN_FLAGS[@]}" ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"} \
@@ -396,6 +523,8 @@ echo "[8/9] Host ASan+UBSan: P0 Re-ID FSM + Worker + A0/A1/B1 Integration"
   "$ROOT/modules/face-priority/bodynp/z8_bodynp_runtime.c" \
   "$ROOT/modules/face-priority/bodynp/z8_bodynp_neon.c" \
   "$ROOT/modules/face-priority/el1_hook/z8_faceprio_hook.c" \
+  "$ROOT/modules/ai-af/z8_people_keep.c" \
+  "$ROOT/modules/ai-af/z8_people_link.c" \
   "$ROOT/modules/ai-af/z8_face_geom_v2.c" \
   "$ROOT/modules/face-priority/ui/z8_ai_bluebox.c" \
   "$ROOT/modules/face-priority/ui/fp_f2_ui.c" \
@@ -430,7 +559,7 @@ CONC_COMMON=(
   -I"$ROOT/modules/usb-diag/el1"
   -I"$ROOT/modules/sq-video/src"
   -I"$ROOT/modules/filmsim-hdf/src/include"
-  -I"$ROOT/modules/lut-3d/lut_core"
+  -I"$ROOT/core/runtime/lut"
   -I"$ROOT/modules/ai-af"
   -I"$ROOT/modules/ai-af/include"
   -I"$ROOT/modules/ai-af/m1"
@@ -458,6 +587,8 @@ CONC_SRCS=(
   "$ROOT/modules/face-priority/bodynp/z8_bodynp_runtime.c"
   "$ROOT/modules/face-priority/bodynp/z8_bodynp_neon.c"
   "$ROOT/modules/face-priority/el1_hook/z8_faceprio_hook.c"
+  "$ROOT/modules/ai-af/z8_people_keep.c"
+  "$ROOT/modules/ai-af/z8_people_link.c"
   "$ROOT/modules/face-priority/ui/z8_ai_bluebox.c"
   "$ROOT/modules/face-priority/ui/fp_f2_ui.c"
   "$ROOT/modules/face-priority/ui/z8_enroll_hud_card.c"
@@ -706,34 +837,36 @@ echo "Host ASan+UBSan: CEVA-XM6 Core 2 Slot 36 unified/HD runtime (z8_m1_u384_xm
   -o "$TMPDIR_TESTS/test_xm6_c2_runtime_host"
 "$TMPDIR_TESTS/test_xm6_c2_runtime_host"
 
-echo "Host ASan+UBSan: Display Layer 0 WYSIWYG Preview 26-suite provider (layer0_provider.c)"
+echo "Host ASan+UBSan: Display Layer 0 WYSIWYG Preview 28-suite provider (layer0_provider.c)"
 "$CC" "${ASAN_FLAGS[@]}" -O2 -DV71R7_HOST_TEST=1 \
+  -Wno-unused-function -Wno-unused-parameter \
+  -I"$ROOT/core/include" \
   -I"$ROOT/core/layer0" \
   "$ROOT/core/layer0/test_layer0_host.c" \
   "$ROOT/core/layer0/layer0_provider.c" \
   "$ROOT/core/layer0/photo_workspace.c" \
+  -lm \
   -o "$TMPDIR_TESTS/test_layer0_host"
 "$TMPDIR_TESTS/test_layer0_host"
 
-echo "modules/bird-af rules, focus, tracking, frames & packet (test_bird_af_host.c)"
+echo "Host ASan+UBSan: Bird AF integer soft-float differential tests"
+"$CC" -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror \
+  "$ROOT/tests/test_bird_soft_host.c" -lm -o "$TMPDIR_TESTS/test_bird_soft_host"
+"$TMPDIR_TESTS/test_bird_soft_host"
+
+echo "Host ASan+UBSan: Bird AF rules, focus, tracking, frames and packets"
+run_bird_host() {
+  local variant="$1"
+  shift
+  "$CC" -std=gnu17 -O1 -g -ffp-contract=off -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Wno-unused-function \
+    -I"$ROOT/core/include" -I"$ROOT/modules/bird-af" -I"$ROOT/modules/ai-af/include" -I"$ROOT/modules/face-priority/include" \
+    "$@" "$ROOT/tests/test_bird_af_host.c" -lm -o "$TMPDIR_TESTS/test_bird_af_$variant"
+  "$TMPDIR_TESTS/test_bird_af_$variant"
+  echo "[PASS] Bird AF $variant"
+}
+run_bird_host scalar
 case "$(uname -m)" in
-  arm64|aarch64)
-    "$CC" -std=gnu17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -Wno-unused-function \
-      -I"$ROOT/core/include" \
-      -I"$ROOT/modules/bird-af" \
-      -I"$ROOT/modules/ai-af/include" \
-      -I"$ROOT/modules/face-priority/include" \
-      "$ROOT/tests/test_bird_af_host.c" \
-      -o "$TMPDIR_TESTS/test_bird_af_host"
-    "$TMPDIR_TESTS/test_bird_af_host"
-    ;;
-  *)
-    if python3 -c 'import unicorn' 2>/dev/null; then
-      python3 -B "$ROOT/tests/check_bird_arm64.py" --clang "$CC"
-    else
-      echo "SKIP: test_bird_af_host.c (needs an AArch64 host, or unicorn for tests/check_bird_arm64.py)"
-    fi
-    ;;
+  arm64|aarch64) run_bird_host neon -DZ8_BIRD_AF_NEON_REFERENCE=1 ;;
 esac
 
 echo "Host ASan+UBSan: start-up copy, version check and state of the feature zone (test_boot_zone_host.c)"
@@ -767,7 +900,7 @@ echo "Host ASan+UBSan: settings files, menu presses and events of the modules (t
 echo "Host ASan+UBSan: modules/lut-dial catalogue, dial, i-menu tile and pages (test_lut_dial_host.c)"
 "$CC" -std=c11 -D_POSIX_C_SOURCE=200809L -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror \
   -include "$ROOT/tests/test_lut_dial_host.h" -I"$ROOT/core/include" \
-  "$ROOT/tests/test_lut_dial_host.c" \
+  "$ROOT/tests/test_lut_dial_host.c" "$ROOT/core/runtime/features/z8_imenu.c" \
   "$ROOT/modules/lut-dial/src/catalog.c" "$ROOT/modules/lut-dial/src/dial.c" \
   "$ROOT/modules/lut-dial/src/imenu.c" "$ROOT/modules/lut-dial/src/pages.c" \
   -o "$TMPDIR_TESTS/test_lut_dial_host"
@@ -802,6 +935,85 @@ for SAN in address,undefined thread; do
   "$TMPDIR_TESTS/test_gyroflow_host"
 done
 
+echo "Host ASan+UBSan: pose tensor metadata and workspace"
+"$CC" "${ASAN_FLAGS[@]}" -DZ8_WITH_POSE18=1 -I"$ROOT/modules/ai-af" \
+  "$ROOT/tests/test_pose18_meta.c" -o "$TMPDIR_TESTS/test_pose18_meta"
+"$TMPDIR_TESTS/test_pose18_meta"
+
+echo "Host ASan+UBSan + TSan: pose settings, worker and AF publication"
+for san_mode in address,undefined thread; do
+  "$CC" -std=c11 -D_POSIX_C_SOURCE=200809L -O1 -g -pthread -fsanitize="$san_mode" \
+    -fno-sanitize-recover=all -Wall -Wextra -Werror -DZ8_POSE18_HOST_TEST=1 \
+    -I"$ROOT/core/include" -I"$ROOT/modules/pose18/include" -I"$ROOT/modules/pose18/src" \
+    "$ROOT/tests/test_pose18_host.c" "$ROOT/modules/pose18/src/z8_pose18_decode.c" \
+    "$ROOT/modules/pose18/src/z8_pose18_pupil.c" "$ROOT/modules/pose18/src/z8_pose18_stick.c" \
+    -o "$TMPDIR_TESTS/test_pose18_${san_mode}"
+  "$TMPDIR_TESTS/test_pose18_${san_mode}"
+done
+
+echo "Host ASan+UBSan + TSan: Portrait-AF v2 (A7R6 skeleton, BirdAF dual-path, pupil_roi, CVT1 & Plane 3 live overlay)"
+for san_mode in asan tsan; do
+  if [[ "$san_mode" == "asan" ]]; then
+    SFLAGS=(-fsanitize=address,undefined -fno-sanitize-recover=all)
+  else
+    SFLAGS=(-fsanitize=thread)
+  fi
+  "$CC" -std=c11 -D_POSIX_C_SOURCE=200809L -O1 -g -pthread "${SFLAGS[@]}" ${DARWIN_SEC_FLAG[@]+"${DARWIN_SEC_FLAG[@]}"} \
+    -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+    -DZ8_WITH_POSE18=1 -DZ8_POSE18_HOST_TEST=1 -DZ8_AF_B1_HOST_TEST=1 \
+    -DZ8_CV_THRESH_HOST_TEST=1 -DZ8_SUBJ_POLICY_HOST_TEST=1 -DZ8_FC2Z_HOST_TEST=1 -DV71R7_HOST_TEST=1 \
+    -I"$ROOT/core/include" \
+    -I"$ROOT/core/display/include" \
+    -I"$ROOT/core/layer0" \
+    -I"$ROOT/core/runtime/ext_menu" \
+    -I"$ROOT/core/runtime/lut" \
+    -I"$ROOT/modules/pose18/include" \
+    -I"$ROOT/modules/c64-slots/src" \
+    -I"$ROOT/modules/sq-video/src" \
+    -I"$ROOT/modules/filmsim-hdf/src/include" \
+    -I"$ROOT/modules/live-photo/src/ui" \
+    -I"$ROOT/modules/usb-diag/el1" \
+    -I"$ROOT/modules/ai-af" \
+    -I"$ROOT/modules/ai-af/include" \
+    -I"$ROOT/modules/ai-af/m1" \
+    -I"$ROOT/modules/face-priority" \
+    -I"$ROOT/modules/face-priority/include" \
+    -I"$ROOT/modules/face-priority/integration" \
+    -I"$ROOT/modules/face-priority/reid_engine" \
+    -I"$ROOT/modules/face-priority/xm6_neupro" \
+    -I"$ROOT/modules/face-priority/bodynp" \
+    -I"$ROOT/modules/face-priority/ui" \
+    "$ROOT/tests/test_portrait_af_v2_host.c" \
+    "$ROOT/modules/pose18/src/z8_pose18_decode.c" \
+    "$ROOT/modules/pose18/src/z8_pose18_anchor.c" \
+    "$ROOT/modules/pose18/src/z8_pose18_pupil.c" \
+    "$ROOT/modules/pose18/src/z8_pose18_stick.c" \
+    "$ROOT/modules/face-priority/integration/z8_face_c2_zoom.c" \
+    "$ROOT/modules/ai-af/z8_hook_b1_af_roi.c" \
+    "$ROOT/modules/ai-af/z8_cv_thresh.c" \
+    "$ROOT/modules/ai-af/z8_subject_policy_v2.c" \
+    "$ROOT/modules/ai-af/z8_people_keep.c" \
+    "$ROOT/modules/ai-af/z8_people_link.c" \
+    "$ROOT/modules/ai-af/z8_face_geom_v2.c" \
+    "$ROOT/modules/face-priority/ui/z8_ai_bluebox.c" \
+    "$ROOT/modules/face-priority/ui/z8_enroll_hud_card.c" \
+    "$ROOT/modules/face-priority/ui/z8_face_vault.c" \
+    "$ROOT/modules/face-priority/ui/z8_face_inspector.c" \
+    "$ROOT/modules/face-priority/ui/fp_f2_ui.c" \
+    "$ROOT/modules/face-priority/ui/p0_face_grid.c" \
+    "$ROOT/modules/face-priority/ui/p0_strict_enroll.c" \
+    "$ROOT/modules/face-priority/ui/p0_enroll_plan.c" \
+    "$ROOT/modules/face-priority/ui/p0_vault_auto_migrate.c" \
+    "$ROOT/modules/face-priority/ui/z8_p0_ux_bridge.c" \
+    "$ROOT/core/runtime/ext_menu/ext_cfg.c" \
+    -o "$TMPDIR_TESTS/test_portrait_af_v2_${san_mode}"
+  "$TMPDIR_TESTS/test_portrait_af_v2_${san_mode}"
+done
+
+echo "Host ASan+UBSan: cardless FWEXT storage with the C64 state machine"
+"$CC" "${ASAN_FLAGS[@]}" -fno-sanitize-recover=all -I"$ROOT/core/include" \
+  "$ROOT/tests/test_fwext_slots.c" "$ROOT/modules/c64-slots/src/slotcard.c" -lz -o "$TMPDIR_TESTS/fwext-slots"
+"$TMPDIR_TESTS/fwext-slots"
 echo "Host ASan+UBSan: Z8UI dynamic manifest features model (5 & 6 modules, native fallback)"
 (cd "$ROOT" && python3 -B - "$TMPDIR_TESTS/features_five_only.c") <<'PY'
 import sys
@@ -887,6 +1099,12 @@ echo "Host ASan+UBSan: Z8UI LiveView release-pending transition & shared font in
   "$ROOT/modules/face-priority/ui/z8_face_lvgl_bridge.c" \
   -o "$TMPDIR_TESTS/test_z8ui_lifecycle_host"
 "$TMPDIR_TESTS/test_z8ui_lifecycle_host"
+
+for live_flag in -DZ8_NO_LIVE_PHOTO=1 -UZ8_NO_LIVE_PHOTO; do
+  "$CC" "${ASAN_FLAGS[@]}" "$live_flag" "$ROOT/tests/test_media_dispatch_host.c" \
+    "$ROOT/core/runtime/media/dispatch.c" -o "$TMPDIR_TESTS/test_media_dispatch_host"
+  "$TMPDIR_TESTS/test_media_dispatch_host"
+done
 
 echo "Host ASan+UBSan: modules/card-wav adapter, burst types A-E, Live Photo hook, relocated IDs and WAV/profile codec (test_card_wav_host.c)"
 "$CC" "${ASAN_FLAGS[@]}" -DCARD_WAV_HOST_TEST=1 \

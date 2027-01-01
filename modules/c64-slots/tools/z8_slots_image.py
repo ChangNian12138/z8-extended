@@ -10,12 +10,7 @@ No Nikon update container is produced.
 import hashlib
 import struct
 from z8_slots_layout import Layout
-from z8_slots_core import build_plan
-from z8_slots_imenu import build_menu_plan
-from z8_slots_main_menu import build_main_menu_plan
-from z8_slots_labels import build_label_plan
 from z8_c10_memory import reservation_patch
-from z8_c10_image import source_offset
 from z8_picture_control import _assemble,_constant as c
 
 HOOK=0x4016E6A8
@@ -116,7 +111,13 @@ def build_boot_init(L,data):
     return blob,dict(spans=len(ops),payload_bytes=len(payload),blob_bytes=len(blob))
 
 
-def compose(source,layout=Layout(),*,extend_copy_page=True):
+def compose(source,layout=Layout(),*,extend_copy_page=True,pack_rx=False):
+    # Common boot mapping also runs when the Picture Control module is absent.
+    from z8_slots_core import build_plan
+    from z8_slots_imenu import build_menu_plan
+    from z8_slots_main_menu import build_main_menu_plan
+    from z8_slots_labels import build_label_plan
+    from z8_c10_image import source_offset
     L=layout
     core=build_plan(source,L)
     plans=dict(core=core,imenu=build_menu_plan(source,L),labels=build_label_plan(source,L),
@@ -138,6 +139,21 @@ def compose(source,layout=Layout(),*,extend_copy_page=True):
                 if not 0<=at<=len(data)-size or any(data[at:at+size]):
                     raise ValueError('Owned data overlay overlaps initialized state')
                 data[at:at+size]=r['data']
+    if pack_rx:
+        # The assembler scratch buffers include trailing capacity. Export
+        # only the written sections (including complete last instructions).
+        packed=[]
+        for r in regions:
+            body=r['data']
+            pieces=[(0, body)]
+            if r['address']==L.main_code:
+                if any(body[0x3000:0x4000]):
+                    raise ValueError('C64 menu split contains code')
+                pieces=[(0,body[:0x3000]),(0x4000,body[0x4000:])]
+            for delta, part in pieces:
+                n=(len(part.rstrip(b'\0'))+3)&~3
+                packed.append(dict(r,address=r['address']+delta,data=part[:n]))
+        regions=packed
     spans=sorted((r['address'],r['address']+len(r['data'])) for r in regions)
     if any(a[1]>b[0] for a,b in zip(spans,spans[1:])):raise ValueError('Overlapping code regions')
     for start,end in spans:

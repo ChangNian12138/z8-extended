@@ -208,13 +208,14 @@ shasum -a 256 /tmp/z8-out/Z_8_0471.bin
 2. 本次配置摘要（`full` / `core-no-lut`、纯净版 / `+NFP v0.5.2`、`usb-diag` 开/关状态）。
 3. 实机刷机与存卡 checklist：
    - 将 `Z_8_0471.bin` 拷到机内格式化过的 CFexpress Type B 或 SD 卡**根目录**，电量 ≥ 70% 时进入 **设定菜单 → 固件版本** 完成更新，重启后**立即删除卡根 `Z_8_0471.bin`**。
-   - 在卡根目录新建一个**空文件夹 `FWEXT/`** 即可激活全部 Pure-EL1 扩展。
-   - *（可选 — 副路高清加速与 VIP 人脸优先模型）* 副路高清加速在 **设定菜单 → Z8 扩展设置 → AI 对焦优化** 中默认开启为 **`开启 (自动联动)`**（第 8 行 `副路高清加速`：`开启 (自动联动)` / `仅人像` / `自动 480 高清` / `关闭`）。在全部 91 项扩展菜单中按机身 `?` 键（`Page 0x7`）即可查看 4 语言（`EN/zh-CN/zh-TW/JA`）自动换行帮助说明。从 [`YCX81/expeed7-models`](https://github.com/YCX81/expeed7-models) 下载所需模型并按运行时文件名放入 `FWEXT/`：
-     - **`FWEXT/M1U480.BIN`** — Core 2 `自动 480 高清` 全画面检测模型（拍照模式，30 Hz 全画幅高清）
+   - 在卡根目录新建一个**空文件夹 `FWEXT/`** 即可激活扩展运行时。
+   - 「设定菜单 → Z8 扩展设置 → 对焦策略」中的「高清主体检测」默认为「自动」。照片模式下鸟类对焦增强生效时，页面只显示该开关。按 `?` 可以查看当前项目说明。可从 [YCX81/expeed7-models](https://github.com/YCX81/expeed7-models) 下载所需的对焦和人脸模型，按下列名称放在卡上。
+     - **`FWEXT/M1U480.BIN`** — Core 2 `仅自动高清` 全画面检测模型（拍照模式，30 Hz 全画幅高清）
      - **`FWEXT/FACE_C2.BIN`** — Core 2 远距/小脸/RC1/交错局部高清放大模型（拍照与视频人像；视频模式 24 Hz 自动适配 `16:9` 黑边与 Open Gate `3:2` 对齐）
      - **`FWEXT/BODYNP.BIN`** — 人体 ReID 连续性追踪模型（拍照与视频人像）
      - **`FWEXT/BIRDFIND.BIN`** + **`FWEXT/BIRDEXAM.BIN`** — `modules/bird-af` 的主路与副路网络（照片鸟类），须成对放置
-     - **`FWEXT/FACENP.BIN`**（`FACENP_V3_PCS16`）、**`FWEXT/FACEA1A.BIN`**（`FACEMDL_A1A`）、**`FWEXT/LAND5.BIN`**（`LAND5MDL`） — VIP 人脸优先三层双模型校验（支持 `Z8FaceVault` 零重录自动特征迁移及相册照片选脸修复；完整模型说明见 [完整功能与菜单手册](features-and-usage.zh-CN.md#5-ai-对焦策略75-精简菜单rg45-跨核守卫hook-b1cvt1-与-expeed-7-模型)）
+     - **`FWEXT/FACENP.BIN`**（`FACENP_V3_PCS16`）、**`FWEXT/FACEA1A.BIN`**（`FACEMDL_A1A`）、**`FWEXT/LAND5.BIN`**（`LAND5MDL`） — VIP 人脸优先三层双模型校验（支持 `Z8FaceVault` 零重录自动特征迁移及相册照片选脸修复；完整模型说明见 [完整功能与菜单手册](features-and-usage.zh-CN.md#5-对焦策略)）
    - *（可选 — 3D LUT / 自定义颗粒覆盖）* 胶片颗粒已由固件内置洁净室算法直接提供、免外置文件开箱即用；按需可将 `.cube` LUT 放入 `FWEXT/LUTS/<分类名>/`，或放入自定义 `27,588` 字节 `ZFG1` 文件 `FWEXT/ZF_GRAIN.BIN` 覆盖默认颗粒。
-   - **安全旁路**：无 `FWEXT/` 目录或在卡根 / `FWEXT/` 内放入空文件 `SAFE.FLAG`，开机即进入 0 字节安全旁路（等同原厂）。
+   - [AirDrop](features-and-usage.zh-CN.md#17-airdrop) 默认关闭，需另备可信的 `FWEXT/AIRDROP.BIN`。在单张照片回放时轻触背屏 AirDrop 进入。
+   - 如需安全旁路，移除所有卡上的 `FWEXT/` 与 `FENESTRA/`，或在卡根目录或这两个目录之一放置 `SAFE.FLAG`，然后重启相机。
    - **合体版回退原厂必读**：若打包了 `--with-nfp` 并使用过 `4:3 / 2.39:1 / 65:24` 裁切画幅，日后如需刷回官方 `Z_8_0311.bin`，务必先在 **照片拍摄菜单 → 选择影像区域** 切回 **`FX`**！

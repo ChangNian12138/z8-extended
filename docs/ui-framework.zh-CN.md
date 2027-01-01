@@ -4,9 +4,11 @@
 
 [子模块版本与双仓联调](ui-integration.zh-CN.md) · 接入 LVGL 或自定义 OpenVG 效果时，参见[直绘后端和刷新调度](https://github.com/YCX81/z8-ui/blob/main/docs/ui-backend.zh-CN.md)。
 
-这是修改 `设置 → Z8 扩展设置` 菜单的统一标准。一个页面就是一张行表：你只写这张表，以及模块特有的小函数；行数、绘制、置灰、隐藏、`?` 说明、`OK` / `LEFT` 按键和光标都由框架处理。
+相机的「设定菜单 → Z8 扩展设置」使用 [原厂控制器](../core/runtime/ext_menu/ext_menu_ui.c)。在 [module.json](modules.md) 中声明新功能的行、选项与说明。生成器决定显示顺序，原厂控制器负责开关、选项、帮助与返回位置。
 
-不需要改 `ext_menu_ui.c`，也不需要碰原生页号、文本 ID、ROM 地址或链接脚本。
+本页介绍可选的表格呈现器。它读取设置快照，支持本地预览、输入映射和插件管理。根页、实况、胶片与 LUT 的表格是独立的显示模型。只改行表不会改变默认固件。
+
+原厂选项、模块和更多扩展页使用编号 14、15、16。实况格式呈现器使用 17。启用 `Z8_UI_PLUGIN_MANAGER` 的测试还包含 18 至 22。根页有空位时可直接进入插件设置，满页时从「信息与重置」进入。无卡与 SAFE.FLAG 下均隐藏。
 
 | 文件 | 用途 |
 | :--- | :--- |
@@ -73,20 +75,21 @@ static void apply(ExtSnapshot *s) { ext_cfg_apply_live(s->live_req, s->live_mute
    Z8UI_DEFINE_PAGE(example, ROOT, rows);   /* 名称、上级页面、行表 */
    ```
 
-2. 在 `core/ui/pages.def` 里加一行，编号取下一个空号：
+2. 在 `core/ui/pages.def` 的插件段末尾添加页面。以下示例仅在插件测试中启用。
 
    ```c
-   Z8UI_PAGE(EXAMPLE, 15, example, "modules/<name>/ui/example_page.c")
+   Z8UI_PAGE(EXAMPLE, 23, example, "modules/<name>/ui/example_page.c")
    ```
 
-3. 在上级页面（这里是 `core/ui/root_page.c`）加一行 `Z8UI_LINK(label, help, EXAMPLE, .state = when_awake)`。
+3. 在启用相同编译开关的上级表格中添加 `Z8UI_LINK(label, help, EXAMPLE)`，并测试进入和返回。
 
-构建、测试和字形检查都通过 `pages.def` 找到这个文件。页面在所有构建配置里都会链接；如果模块可以关闭，它的空桩要像 `modules/lut-3d/stub/` 那样，保证 `ext_cfg_apply_*` 仍然可用。
+表格检查和字形检查根据 `pages.def` 找到源码。默认固件使用原厂控制器。
 
 ## 预览与检查
 
 ```bash
-tests/ui/menu.sh show EXAMPLE
+tests/ui/menu.sh show OPTIONS
+tests/ui/menu.sh show MORE
 tests/ui/menu.sh check
 tests/ui/menu.sh update
 ```
@@ -103,7 +106,7 @@ tests/ui/menu.sh update
 - **行文字**超过 62 个字符会被截断。屏幕上能看到的更短，长度请参考现有的行。
 - **`?` 说明**用 `\n` 自己换行。现有文字最多 32 列、12 行（中文最多 28 列；一个汉字或假名算两列）。
 - **字形**：相机只能显示字库里有的字。带中日韩字体构建时，如果新增文字不在字库里，构建会失败并列出缺的字。
-- **每页最多 14 个可见行**。可能超过时 `check` 会失败，请拆成两页。
+- **每页最多 15 个可见行**。可能超过时 `check` 会失败，请拆成两页。
 - **不能有可写全局变量，不能用浮点**。固件代码没有 `.data` 和 `.bss`。
 - **不能阻塞**。回调运行在 GUI 线程；读写卡或编解码要用 `ext_cfg_request_action` 发起。
 - **字段**只能是 1 或 4 字节，也就是 `uint8_t` 或 `uint32_t`。
@@ -122,13 +125,7 @@ tests/ui/menu.sh update
 
 | 界面 | 所在位置 |
 | :--- | :--- |
-| `pages.def` 中标为 `Z8UI_LEGACY` 的扩展页（C64、诊断、S&Q、人脸优先、AF） | `ext_menu_ui.c`。修 bug 直接改那里；要加较多内容，先把页面迁到行表 |
+| 原厂功能页、选项和更多扩展 | `ext_menu_ui.c` 与生成的模块行 |
 | LUT 浏览页（`0x5D6`）、S&Q 页（`0x551`）及其原生行 | `lut-3d` 与 `sq-video` 的生成脚本 |
 | 自定义按键 `f2` / `g1` / `g2` 和 `i` 菜单 | `modules/face-priority/ui`、`modules/sq-video` |
 | 取景画面上的叠加显示 | 由绘制它的模块负责 |
-
-### 把旧页面迁到行表
-
-1. 按原来的文字和顺序写好页面文件，把 `pages.def` 中对应行的 `Z8UI_LEGACY` 改成 `Z8UI_PAGE`，编号不变。
-2. 删除 `ext_menu_ui.c` 里对应的分支，以及 `ext_help.h`、`ext_help.inc` 里的条目。
-3. 运行 `tests/ui/menu.sh check`，不要先运行 `update`。没有差异就说明用户看到的菜单没有变化。

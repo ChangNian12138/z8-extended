@@ -14,7 +14,7 @@
 #include "z8_native_filmsim_photo.h"
 #include "z8_photo_perf_telem.h"
 
-/* Production symbols under test in modules/filmsim-hdf/src/photo/photo_hooks.c */
+/* Production symbols under test in core/runtime/photo/photo_hooks.c */
 typedef struct {
     uint16_t tag;
     uint16_t type;

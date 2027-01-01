@@ -111,10 +111,10 @@ Z8UI_DEFINE_PAGE(plugins, ROOT, plugin_rows);
 Z8UI_DEFINE_PAGE(plugin_lcd, PLUGINS, lcd_rows);
 Z8UI_DEFINE_PAGE(plugin_evf, PLUGINS, evf_rows);
 
-/* Native lists have fourteen slots. Keep Back, native and paging in
+/* Native lists have fifteen slots. Keep Back, native and paging in
  * fixed positions, then fill the remaining slots from the registry. */
 enum { PER_PAGE = EXT_CHILD_ROWS - 3 };
-_Static_assert(PER_PAGE == 11, "update the picker row list");
+_Static_assert(PER_PAGE == 12, "update the picker row list");
 static const ZpRegistration *choice(unsigned screen, unsigned row) {
     ZpStore *store = zp_menu_store();
     return store && row ? at(store->page_offset[screen] + row - 1) : NULL;
@@ -147,7 +147,7 @@ static void more_evf(ExtSnapshot *s) { more(1, s); }
     } \
     static void press_##t##_##i(ExtSnapshot *s) { pick(t, i, s); } \
     static void text_##t##_##i(const ExtSnapshot *s, Z8UiLine *l) { (void)s; show_choice(t, i, l); }
-#define EACH(f, t) f(t,1) f(t,2) f(t,3) f(t,4) f(t,5) f(t,6) f(t,7) f(t,8) f(t,9) f(t,10) f(t,11)
+#define EACH(f, t) f(t,1) f(t,2) f(t,3) f(t,4) f(t,5) f(t,6) f(t,7) f(t,8) f(t,9) f(t,10) f(t,11) f(t,12)
 CHOICE(0,0) EACH(CHOICE, 0)
 CHOICE(1,0) EACH(CHOICE, 1)
 #define OPTION(t, i) Z8UI_ACTION(ui, h_choose, press_##t##_##i, .state = state_##t##_##i, .value = text_##t##_##i),

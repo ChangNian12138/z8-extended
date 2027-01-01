@@ -67,14 +67,6 @@ typedef struct {
 _Static_assert(sizeof(ZfLiveBakeScratch) <= Z8_ZF_GRAIN_WORKSPACE_BYTES,
                "ZfLiveBakeScratch must fit inside 80 KiB Z8_ZF_GRAIN_WORKSPACE_BYTES");
 
-/* Read-only 16-entry IEEE 802.3 CRC32 nibble table (64 B in .rodata). */
-static const uint32_t k_crc32_nibble[16] = {
-    0x00000000U, 0x1DB71064U, 0x3B6E20C8U, 0x26D930ACU,
-    0x76DC4190U, 0x6B6B51F4U, 0x4DB26158U, 0x5005713CU,
-    0xEDB88320U, 0xF00F9344U, 0xD6D6A3E8U, 0xCB61B38CU,
-    0x9B64C2B0U, 0x86D3D2D4U, 0xA00AE278U, 0xBDBDF21CU
-};
-
 /* ARM64 DspFrameworkWrapper::FilmGrain (FUN_40e44bec) 18-byte DSP LUTs @ RAM 0xa02aec1f8 */
 static const uint8_t k_full_weights_q4[6]  = { 2U, 3U, 7U, 11U, 16U, 16U };
 static const uint8_t k_full_blur_sizes[3]  = { 3U, 5U, 9U };
@@ -214,17 +206,10 @@ static void pad_row_s16(int16_t *row, uint32_t len, uint32_t r, int pad_left, in
  * Public Utility, ZFG1 Asset Validator, Preset & Fuji Mapping Helpers
  * ============================================================================ */
 
-uint32_t z8_zf_grain_crc32_update(uint32_t crc, const void *data, size_t bytes)
-{
-    const uint8_t *p = (const uint8_t *)data;
-    uint32_t c = ~crc;
-    for (size_t i = 0U; i < bytes; ++i) {
-        uint8_t b = p[i];
-        c = k_crc32_nibble[(c ^ b) & 0x0FU] ^ (c >> 4);
-        c = k_crc32_nibble[(c ^ (b >> 4)) & 0x0FU] ^ (c >> 4);
-    }
-    return ~c;
-}
+#ifndef Z8_PHOTO_PIPELINE
+/* Standalone builds supply these shared operations locally. */
+#include "../../../../core/runtime/photo/photo_crc.c"
+#endif
 
 int z8_zf_grain_validate_bin(const void *buffer, size_t bytes, z8_zf_grain_maps *maps_out)
 {

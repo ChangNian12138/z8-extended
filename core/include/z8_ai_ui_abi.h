@@ -248,6 +248,7 @@ static inline uint8_t z8_ai_enroll_target_flags(uint32_t packed) {
 #define Z8_AI_HUD_ENROLL_DUP       6u /* "MATCH P#? OK:ADD MENU:X" */
 #define Z8_AI_HUD_ENROLL_SAVED     7u /* "REG P# SAVED! (BLUE)"    */
 #define Z8_AI_HUD_ENROLL_ERR       8u /* "REG ERR: NO MODEL/FACE"  */
+#define Z8_AI_HUD_POSE_DUAL       16u /* Dual-Path / Pose18 Skeleton LiveView 60x60 badge */
 
 /* Active loaded AI model bitmask */
 #define Z8_AI_MDL_R3               (1u << 0)
@@ -442,7 +443,7 @@ void z8_af_preset_params(uint32_t preset, uint32_t *out_pol_profile,
                          uint32_t *out_pol_feat, uint32_t *out_b1_feat,
                          uint8_t *out_wave2);
 
-/* Photo LiveView hotkey + enrollment key hook (called from sq_on_key_decode @ 0x41020F80) */
+/* Photo LiveView hotkey + enrollment key hook (called from z8_input_key_decode @ 0x41020F80) */
 void z8_fp_on_key_decode(const uint8_t *raw_body, uint32_t *decoded_words);
 
 /* LiveView HUD status query + RGBA8 pill compositor (called from live_ui.c in Photo LV) */

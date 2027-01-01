@@ -9,7 +9,7 @@
  *   - 23-row paginated submenu controller for Page 0x5D6 (rows 0x4800..0x4816),
  *     LUT-only (BURST 0x5D5 excluded), with category folder browsing & back-to-focus.
  */
-#include "photo_menu.h"
+#include "photo_text.h"
 
 #define FN(address, type) ((type)(uintptr_t)UINT64_C(address))
 #define ROM_CURRENT_PAGE      FN(0x403dbdb4, void *(*)(void))
@@ -21,7 +21,6 @@
 #define ROM_SET_TEXT          FN(0x403f2920, void (*)(const char *, uint32_t, uint32_t))
 #define ROM_SET_WIDE          FN(0x403f2a58, void (*)(const uint16_t *, uint32_t, uint32_t))
 #define ROM_BIND_TEXT         FN(0x4031e178, int (*)(void *, uint32_t, uint32_t))
-#define ROM_LANGUAGE          FN(0x4032db54, uint32_t (*)(void))
 #define ROM_TEXT_FONT         FN(0x4032e19c, uint32_t (*)(uint32_t, uint32_t))
 #define ROM_ROW_COUNT         FN(0x403afed4, uint32_t (*)(void *))
 #define ROM_ROW_DISABLE       FN(0x403b1ed0, void (*)(void *, uint32_t, uint32_t))
@@ -56,74 +55,6 @@ enum {
 /* ============================================================================
  * 1. Multilingual UTF-16LE String Tables (100% pure .rodata, Stage 3 CJK audited)
  * ============================================================================ */
-typedef struct {
-    const uint16_t *en;
-    const uint16_t *sc;
-    const uint16_t *tc;
-    const uint16_t *ja;
-} Labels4;
-
-#define WIDE(text) ((const uint16_t *)u##text)
-#define LABEL4(en_s, sc_s, tc_s, ja_s) \
-    { WIDE(en_s), WIDE(sc_s), WIDE(tc_s), WIDE(ja_s) }
-
-static const Labels4 k_labels[] = {
-    /* 0x1F40 (reserved) */
-    LABEL4("Continuous shooting speed",
-           "连拍速度",
-           "連拍速度",
-           "連続撮影速度"),
-    /* 0x1F41 (reserved) */
-    LABEL4("Set C30 and C120 shooting speeds.",
-           "设置 C30 和 C120 的连拍速度。",
-           "設定 C30 與 C120 的連拍速度。",
-           "C30/C120 の連続撮影速度を設定します。"),
-    /* 0x1F42 (Photo Shooting Menu Row 47 title + Page 0x5D6 header) */
-    LABEL4("Select LUT",
-           "选择 LUT",
-           "選擇 LUT",
-           "LUT 選択"),
-    /* 0x1F43 (Photo Shooting Menu Row 47 help text) */
-    LABEL4("Choose a LUT for the rear display and JPEG photos.",
-           "选择用于显示屏和 JPEG 照片的 LUT。",
-           "選擇用於顯示螢幕與 JPEG 照片的 LUT。",
-           "モニター表示と JPEG 画像に適用する LUT を選びます。"),
-    /* 0x1F44 (reserved) */
-    LABEL4("Continuous shooting speed",
-           "连拍速度",
-           "連拍速度",
-           "連続撮影速度"),
-    /* 0x1F45 (reserved) */
-    LABEL4("C30 shooting speed",
-           "C30 连拍速度",
-           "C30 連拍速度",
-           "C30 連続撮影速度"),
-    /* 0x1F46 (reserved) */
-    LABEL4("C120 shooting speed",
-           "C120 连拍速度",
-           "C120 連拍速度",
-           "C120 連続撮影速度"),
-    /* 0x1F47 (Page 0x5D6 Row 0: clear / Off) */
-    LABEL4("Off",
-           "无LUT",
-           "無LUT",
-           "OFF"),
-    /* 0x1F48 (Page 0x5D6 Row 21: Previous page) */
-    LABEL4("Prev",
-           "上一页",
-           "上一頁",
-           "前へ"),
-    /* 0x1F49 (Page 0x5D6 Row 22: Next page) */
-    LABEL4("Next",
-           "下一页",
-           "下一頁",
-           "次へ"),
-    /* 0x1F4A (Dynamic placeholder / empty) */
-    LABEL4("", "", "", "")
-};
-_Static_assert(sizeof(k_labels) / sizeof(k_labels[0]) == PHOTO_TEXT_END - PHOTO_FIRST_TEXT,
-               "published text ID count");
-
 static const Labels4 k_back_label =
     LABEL4("Back", "返回上一级", "返回上一層", "戻る");
 static const Labels4 k_flat_label =
@@ -167,27 +98,6 @@ static const Labels4 k_status_resources =
 static const Labels4 k_status_close_error =
     LABEL4("Card close failed", "存储卡关闭失败", "記憶卡關閉失敗", "カード終了エラー");
 
-/* Dynamic Row 47 / Page 0x5D6 disabled & master-off labels (Pure-EL1, Stage 3 audited). */
-static const Labels4 k_title_mod_disabled =
-    LABEL4("Select LUT (Off)",
-           "选择 LUT (未启用)",
-           "選擇 LUT (未啟用)",
-           "LUT 選択 (無効)");
-static const Labels4 k_help_mod_disabled =
-    LABEL4("Insert card with FWEXT/ or check Setup > Z8 Extensions.",
-           "请插入含 FWEXT 目录的卡，或在 设定 > Z8 扩展设置 中查看。",
-           "請插入含 FWEXT 目錄的卡，或在 設定 > Z8 擴展設定 中查看。",
-           "セットアップ > Z8 拡張設定を確認してください。");
-static const Labels4 k_title_master_off =
-    LABEL4("Select LUT (Off)",
-           "选择 LUT (已关闭)",
-           "選擇 LUT (已關閉)",
-           "LUT 選択 (OFF)");
-static const Labels4 k_help_master_off =
-    LABEL4("Turn on 3D LUT in Setup > Z8 Extensions > 3D LUT.",
-           "请在 设定 > Z8 扩展设置 > 3D LUT 中开启。",
-           "請在 設定 > Z8 擴展設定 > 3D LUT 中開啟。",
-           "セットアップ > Z8 拡張設定で 3D LUT をオンにしてください。");
 static const Labels4 k_status_master_off =
     LABEL4("3D LUT Off",
            "3D LUT 已关闭",
@@ -203,34 +113,6 @@ static const Labels4 k_row_master_off =
            "请在 Z8 扩展设置中开启 3D LUT",
            "請在 Z8 擴展設定中開啟 3D LUT",
            "Z8 拡張設定で 3D LUT をオン");
-
-/* 0 = enabled, 1 = lut.wlm module disabled/unloaded, 2 = lut.wlm loaded & master_on == 0 */
-static uint32_t lut_ui_disabled_mode(void) {
-    if (!v71r7_lut_is_module_loaded()) return 1u;
-    if (!v71r7_lut_effective_master_on()) return 2u;
-    return 0u;
-}
-
-static const uint16_t *select_locale(const Labels4 *label, uint32_t language) {
-    if (language == PHOTO_LANG_ZH_CN) return label->sc;
-    if (language == PHOTO_LANG_ZH_TW) return label->tc;
-    if (language == PHOTO_LANG_JA)    return label->ja;
-    return label->en;
-}
-
-/* ============================================================================
- * 2. Platform Abstraction Wrappers (direct ROM calls on EL1, mockable on Host)
- * ============================================================================ */
-static uint32_t ui_get_language(PhotoMenuCtx *ctx) {
-#ifdef V71R7_HOST_TEST
-    if (ctx && ctx->plat && ctx->plat->get_language)
-        return ctx->plat->get_language(ctx->plat->user);
-    return PHOTO_LANG_EN;
-#else
-    (void)ctx;
-    return ROM_LANGUAGE();
-#endif
-}
 
 static void *ui_current_page(PhotoMenuCtx *ctx) {
 #ifdef V71R7_HOST_TEST
@@ -553,49 +435,6 @@ static void *ui_disabled_flags(PhotoMenuCtx *ctx) {
     (void)ctx;
     return (void *)(uintptr_t)(UINT64_C(0xa032aa850) + PHOTO_LUT_ROW - 0x2921u);
 #endif
-}
-
-/* ============================================================================
- * 3. Public Text Resolution APIs (for live_ui_menu_text & v71r7_lut_abi.h)
- * ============================================================================ */
-int v71r7_photo_menu_lookup_text(int32_t language, uint32_t text_id,
-                                 const uint16_t **text_out, uint32_t *bytes_out) {
-    if (!text_out || !bytes_out) return 0;
-    uint32_t index = text_id - PHOTO_FIRST_TEXT;
-    if (index >= (uint32_t)(sizeof(k_labels) / sizeof(k_labels[0]))) return 0;
-    const Labels4 *lbl = &k_labels[index];
-    uint32_t dis = lut_ui_disabled_mode();
-    if (dis == 1u) {
-        if (text_id == 0x1F42u) lbl = &k_title_mod_disabled;
-        else if (text_id == 0x1F43u) lbl = &k_help_mod_disabled;
-    } else if (dis == 2u) {
-        if (text_id == 0x1F42u) lbl = &k_title_master_off;
-        else if (text_id == 0x1F43u) lbl = &k_help_master_off;
-    }
-    const uint16_t *s = select_locale(lbl, (uint32_t)language);
-    uint32_t n = 0;
-    while (s[n]) ++n;
-    *text_out = s;
-    *bytes_out = n * (uint32_t)sizeof(uint16_t);
-    return 1;
-}
-
-uint32_t photo_text_lookup(int32_t language, int32_t id, const uint16_t **text, uint32_t *bytes) {
-    if (id < (int32_t)PHOTO_FIRST_TEXT || id >= (int32_t)PHOTO_TEXT_END) return FX_ARGUMENT;
-    return v71r7_photo_menu_lookup_text(language, (uint32_t)id, text, bytes) ? FX_OK : FX_ARGUMENT;
-}
-
-int v71r7_photo_menu_resolve_text(uint32_t text_id, uint16_t *dst_utf16, uint32_t max_chars) {
-    if (!dst_utf16 || max_chars == 0u) return -1;
-    const uint16_t *src = NULL;
-    uint32_t bytes = 0u;
-    uint32_t lang = ui_get_language(photo_menu_ctx());
-    if (!v71r7_photo_menu_lookup_text((int32_t)lang, text_id, &src, &bytes)) return -1;
-    uint32_t chars = bytes / (uint32_t)sizeof(uint16_t);
-    if (chars >= max_chars) chars = max_chars - 1u;
-    for (uint32_t i = 0; i < chars; ++i) dst_utf16[i] = src[i];
-    dst_utf16[chars] = 0u;
-    return (int)chars;
 }
 
 /* ============================================================================

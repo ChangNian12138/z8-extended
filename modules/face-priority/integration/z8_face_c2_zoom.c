@@ -8,6 +8,9 @@
  */
 
 #include "z8_face_c2_zoom.h"
+#ifdef Z8_WITH_POSE18
+#include "z8_pose18_abi.h"
+#endif
 
 #if defined(__aarch64__) && defined(__ELF__) && !defined(Z8_FC2Z_HOST_TEST)
 #define FC2Z_SEC(nm)    __attribute__((section(".face_c2_zoom.text." #nm)))
@@ -260,9 +263,16 @@ FC2Z_SEC(z8_fc2z_select_crop_roi) void z8_fc2z_select_crop_roi(
     }
     if (rc1_idx >= 0) {
         const z8_fc2z_ipu_person_t *p = &ipu_people[rc1_idx];
-        /* Center on upper torso/head: cy = body_cy - 0.30 * body_h */
+        /* Center on upper torso/head: cy = body_cy - 0.30 * body_h, steered by Pose18 RC1 hint when fresh! */
         int32_t cx = (int32_t)p->body_cx;
         int32_t cy = (int32_t)p->body_cy - ((int32_t)p->body_h * 30) / 100;
+#ifdef Z8_WITH_POSE18
+        int16_t hint_cx = 0, hint_cy = 0;
+        if (z8_pose18_get_rc1_crop_hint(p->gid, st->mbox.frame_id, &hint_cx, &hint_cy)) {
+            cx = (int32_t)hint_cx;
+            cy = (int32_t)hint_cy;
+        }
+#endif
         /* Default 2.67x (144x96 CV = native 384x256 L0); escalate to 3.33x (115x77) on miss! */
         int32_t cw = (st->rc1_miss_streak >= 1u) ? 115 : 144;
         int32_t ch = (st->rc1_miss_streak >= 1u) ?  77 :  96;
@@ -354,7 +364,43 @@ FC2Z_SEC(z8_fc2z_select_crop_roi) void z8_fc2z_select_crop_roi(
         return;
     }
 
-    /* All visible faces are large & clean (> 32 cv384 px) -> 0 ms idle skip! */
+    /* Priority 4: Medium/large face (> 32 cv384 px) missing native EyeInd
+     * (heavy smoky makeup, false eyelashes, eyeglasses, hair bangs, or 60-90 deg profile) */
+    int32_t miss_idx = -1;
+    for (uint32_t i = 0u; i < n_people; ++i) {
+        const z8_fc2z_ipu_person_t *p = &ipu_people[i];
+        if (!p->has_face || p->has_eye || p->face_w <= 0 || p->face_h <= 0) continue;
+        int32_t fdim = fc2z_max32((int32_t)p->face_w, (int32_t)p->face_h);
+        if (fdim > 32) {
+            if (miss_idx < 0 || (p->is_vip && !ipu_people[miss_idx].is_vip) ||
+                (p->is_vip == ipu_people[miss_idx].is_vip &&
+                 fdim > fc2z_max32(ipu_people[miss_idx].face_w, ipu_people[miss_idx].face_h))) {
+                miss_idx = (int32_t)i;
+            }
+        }
+    }
+    if (miss_idx >= 0) {
+        const z8_fc2z_ipu_person_t *p = &ipu_people[miss_idx];
+        int32_t fdim = fc2z_max32((int32_t)p->face_w, (int32_t)p->face_h);
+        int32_t cx   = (int32_t)p->face_cx;
+        int32_t cy   = fc2z_clamp32((int32_t)p->face_cy - ((int32_t)p->face_h / 12), 0, 255);
+        if (!st->has_anchor || fc2z_abs32(cx - (int32_t)st->anchor_cx) > 12 ||
+            fc2z_abs32(cy - (int32_t)st->anchor_cy) > 12) {
+            st->anchor_cx  = (int16_t)cx;
+            st->anchor_cy  = (int16_t)cy;
+            st->has_anchor = 1u;
+        }
+        int32_t cw = fc2z_clamp32((fdim * 9) / 4, 192, 336);
+        int32_t ch = (cw * 2) / 3;
+        out_roi->active     = 1u;
+        out_roi->trigger    = Z8_FC2Z_TRIG_EYE_MISS;
+        out_roi->target_gid = p->gid;
+        fc2z_finalize_roi((int32_t)st->anchor_cx, (int32_t)st->anchor_cy, cw, ch, l0_w, l0_h, out_roi);
+        st->tiny_face_refines++;
+        return;
+    }
+
+    /* All visible faces are large & already have clean native eyes -> 0 ms idle skip! */
     st->idle_skips++;
 }
 
@@ -605,6 +651,15 @@ int32_t fc2z_find_priority_anchor(
     int32_t rx = ip->has_face ? (int32_t)ip->face_cx : (int32_t)ip->body_cx;
     int32_t ry = ip->has_face ? (int32_t)ip->face_cy
                               : ((int32_t)ip->body_cy - ((int32_t)ip->body_h * 30) / 100);
+#ifdef Z8_WITH_POSE18
+    if (!ip->has_face) {
+        int16_t hint_cx = 0, hint_cy = 0;
+        if (z8_pose18_get_rc1_crop_hint(ip->gid, 0u, &hint_cx, &hint_cy)) {
+            rx = (int32_t)hint_cx;
+            ry = (int32_t)hint_cy;
+        }
+    }
+#endif
     int32_t best_a = -1, best_d2 = 36 * 36 + 1;
     for (uint32_t i = 0u; i < n_dets; ++i) {
         if (crop_dets[i].cls_id != Z8_FC2Z_CLS_FACE && crop_dets[i].cls_id != Z8_FC2Z_CLS_HEAD) continue;
@@ -660,7 +715,26 @@ FC2Z_SEC(z8_fc2z_associate_and_map) uint32_t z8_fc2z_associate_and_map(
 
     if (st) {
         if (roi->trigger == Z8_FC2Z_TRIG_RC1) {
-            if (n_out == 0u) {
+            /* G4 Deadlock Fix: ONLY reset rc1_miss_streak = 0 when FC2Z finds a real Face or Eye
+             * (never let head-only CLS_HEAD reset rc1_miss_streak and permanently deadlock Pose18!). */
+            int found_face_or_eye = 0;
+            for (uint32_t k = 0u; k < n_out; ++k) {
+                const z8_fc2z_det_t *fd = &crop_dets[anchors[k]];
+                if (fd->cls_id == Z8_FC2Z_CLS_FACE) {
+                    found_face_or_eye = 1;
+                    break;
+                }
+                for (uint32_t i = 0u; i < n_dets; ++i) {
+                    const z8_fc2z_det_t *d = &crop_dets[i];
+                    if ((d->cls_id == Z8_FC2Z_CLS_LEYE || d->cls_id == Z8_FC2Z_CLS_REYE) &&
+                        fc2z_eye_in_face(d, fd)) {
+                        found_face_or_eye = 1;
+                        break;
+                    }
+                }
+                if (found_face_or_eye) break;
+            }
+            if (!found_face_or_eye) {
                 if (st->rc1_miss_streak < 255u) st->rc1_miss_streak++;
             } else {
                 st->rc1_miss_streak = 0u;
@@ -670,6 +744,7 @@ FC2Z_SEC(z8_fc2z_associate_and_map) uint32_t z8_fc2z_associate_and_map(
         }
     }
 
+    uint32_t used_ipu_mask = 0u;
     for (uint32_t k = 0u; k < n_out; ++k) {
         const z8_fc2z_det_t *fd = &crop_dets[anchors[k]];
         z8_fc2z_person_out_t *po = &out_people[k];
@@ -719,12 +794,19 @@ FC2Z_SEC(z8_fc2z_associate_and_map) uint32_t z8_fc2z_associate_and_map(
         }
         po->eye_score = (best_le > best_re) ? best_le : best_re;
 
-        /* Associate nearest IPU0 person gid in CV384 space (for multi-person crossings!) */
+        /* Associate nearest unused IPU0 person gid in CV384 space (1-to-1 scale-checked for crossings!) */
         if (ipu_people && n_ipu > 0u) {
-            int32_t best_d2 = 0x7FFFFFFF;
+            int32_t best_d2  = 0x7FFFFFFF;
             int32_t best_gid = po->matched_gid;
+            int32_t best_idx = -1;
             for (uint32_t i = 0u; i < n_ipu; ++i) {
+                if (i < 32u && (used_ipu_mask & (1u << i)) != 0u) continue;
                 const z8_fc2z_ipu_person_t *ip = &ipu_people[i];
+                if (ip->has_face && ip->face_w > 0 && po->face_cv_w > 0 &&
+                    ((int32_t)po->face_cv_w * 3 < (int32_t)ip->face_w ||
+                     (int32_t)po->face_cv_w > (int32_t)ip->face_w * 3)) {
+                    continue;
+                }
                 int32_t ref_x = ip->has_face ? (int32_t)ip->face_cx : (int32_t)ip->body_cx;
                 int32_t ref_y = ip->has_face ? (int32_t)ip->face_cy
                                              : ((int32_t)ip->body_cy - ((int32_t)ip->body_h * 30) / 100);
@@ -734,10 +816,15 @@ FC2Z_SEC(z8_fc2z_associate_and_map) uint32_t z8_fc2z_associate_and_map(
                 if (d2 < best_d2) {
                     best_d2  = d2;
                     best_gid = ip->gid;
+                    best_idx = (int32_t)i;
                 }
             }
-            if (best_d2 <= (36 * 36)) po->matched_gid = best_gid;
-            else po->matched_gid = -1;
+            if (best_d2 <= (36 * 36) && best_idx >= 0) {
+                po->matched_gid = best_gid;
+                if ((uint32_t)best_idx < 32u) used_ipu_mask |= (1u << (uint32_t)best_idx);
+            } else {
+                po->matched_gid = -1;
+            }
         }
     }
     return n_out;

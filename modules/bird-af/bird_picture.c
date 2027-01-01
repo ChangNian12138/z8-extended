@@ -22,6 +22,8 @@ struct bird_field bird_field_of(int w, int h, struct bird_frame frame)
     return (struct bird_field){ all_w, all_h, (all_w - w) / 2, (all_h - h) / 2 };
 }
 
+/* Host tests use only bird_field_of. No hardware entry exists in that build. */
+#ifndef Z8_BIRD_AF_HOST_TEST
 int bird_tap(struct bird_tap *t, struct bird_frame frame)
 {
     const uint32_t seq = __atomic_load_n(&TAP->seq, __ATOMIC_ACQUIRE);
@@ -333,3 +335,4 @@ int bird_crop(const struct bird_tap *t, int x, int y, int w, int h, int to_w, in
     }
     return 1;
 }
+#endif

@@ -129,8 +129,25 @@ static void check_page(const char *name, uint32_t number) {
     CHECK(leaves, "no way back: add Z8UI_BACK");
 }
 
+/* The optional presenter must not bring back the old troubleshooting rows.
+ * The first row is the presenter's own Back action. */
+static void stock_fields(void) {
+    const Z8UiPage *live = z8ui_page(VIEW_LIVE);
+    const Z8UiPage *film = z8ui_page(VIEW_FILMSIM);
+    assert(live && live->count == 6u && film && film->count == 9u);
+    static const size_t fields[] = {
+        offsetof(ExtSnapshot, fs_cfg.film_style), offsetof(ExtSnapshot, fs_cfg.zf_intensity),
+        offsetof(ExtSnapshot, fs_cfg.zf_size), offsetof(ExtSnapshot, fs_cfg.zf_blur_mode),
+        offsetof(ExtSnapshot, fs_cfg.hdf_level), offsetof(ExtSnapshot, fs_cfg.hdf_style),
+        offsetof(ExtSnapshot, fs_cfg.live_link), offsetof(ExtSnapshot, fs_cfg.wysiwyg_preview)
+    };
+    for (unsigned i = 0; i < sizeof(fields) / sizeof(*fields); ++i)
+        assert(film->rows[1 + i].field == fields[i]);
+}
+
 int main(void) {
     engine();
+    stock_fields();
 #define Z8UI_PAGE(id, number, name, source) check_page(#id, number);
 #define Z8UI_LEGACY(id, number)
 #include "pages.def"

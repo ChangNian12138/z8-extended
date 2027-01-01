@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Nikon Z8 Face-Registration UI Glyph Metrics Table (read-only metadata only).
- * Glyphs: 282 | Table: 2820 B | Embedded Third-Party Bitmaps: 0 B
+ * Glyphs: 284 | Table: 2840 B | Embedded Third-Party Bitmaps: 0 B
  *
  * Outlines are indexed directly from the firmware's HIF fonts at build time
  * via core/font-cjk/face_outlines.py (no font files or glyph bitmaps in source).
@@ -20,8 +20,8 @@
 #endif
 
 #define Z8_ENROLL_FONT20_HEIGHT      20u
-#define Z8_ENROLL_FONT20_COUNT       282u
-#define Z8_ENROLL_FONT20_TABLE_BYTES 2820u
+#define Z8_ENROLL_FONT20_COUNT       284u
+#define Z8_ENROLL_FONT20_TABLE_BYTES 2840u
 
 typedef struct z8_enroll_glyph20 {
     uint16_t codepoint; /* Unicode BMP codepoint (strictly ascending) */
@@ -138,6 +138,7 @@ static const Z8EnrollGlyph20 k_z8_enroll_font20_table[Z8_ENROLL_FONT20_COUNT] = 
     { 0x4FA7u, 19u, 1u, 1u, 17u, 18u, 0u, 0u },
     { 0x4FDDu, 19u, 1u, 2u, 17u, 17u, 0u, 0u },
     { 0x504Fu, 19u, 1u, 2u, 17u, 17u, 0u, 0u },
+    { 0x505Cu, 19u, 1u, 1u, 17u, 18u, 0u, 0u },
     { 0x50A8u, 19u, 1u, 2u, 17u, 17u, 0u, 0u },
     { 0x5145u, 19u, 1u, 1u, 17u, 17u, 0u, 0u },
     { 0x5148u, 19u, 1u, 1u, 17u, 17u, 0u, 0u },
@@ -171,6 +172,7 @@ static const Z8EnrollGlyph20 k_z8_enroll_font20_table[Z8_ENROLL_FONT20_COUNT] = 
     { 0x540Eu, 19u, 1u, 2u, 17u, 17u, 0u, 0u },
     { 0x5411u, 19u, 2u, 1u, 15u, 18u, 0u, 0u },
     { 0x5426u, 19u, 1u, 2u, 17u, 17u, 0u, 0u },
+    { 0x542Fu, 19u, 1u, 1u, 17u, 18u, 0u, 0u },
     { 0x56FEu, 19u, 2u, 2u, 15u, 17u, 0u, 0u },
     { 0x5728u, 19u, 1u, 2u, 17u, 17u, 0u, 0u },
     { 0x578Bu, 19u, 1u, 1u, 17u, 17u, 0u, 0u },

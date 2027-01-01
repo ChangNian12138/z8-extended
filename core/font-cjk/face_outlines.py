@@ -12,12 +12,13 @@ STOCK_BMP_TABLE = 0x431D96E0
 STOCK_BMP_COUNT = 6241
 # Stock Z8 C 3.11 L8 PNG icon recipes: (name, tuple_of_bmp_ids_to_hstack, target_height)
 STOCK_ICON_SPECS = (
-    ('WARN',  (0x1478,),         40),  # Playback Page 0x5CA hollow ring (!)
-    ('OK',    (0x0092,),         20),  # Solid rounded-pill [OK] keycap
-    ('DISP',  (0x173B, 0x173C),  20),  # Solid rounded-pill [DISP] keycap
-    ('TRASH', (0x0090,),         20),  # Solid rounded-pill tilted-lid [trash] keycap
-    ('MENU',  (0x0172, 0x0173),  20),  # Solid rounded-pill [MENU] keycap
-    ('STAR',  (0x1680,),         18),  # Priority #1 five-point star
+    ('WARN',  (0x1478,),         47),  # Playback Page 0x5CA hollow ring (!)
+    ('OK',    (0x0092,),         32),  # Solid rounded-pill [OK] keycap
+    ('DISP',  (0x173B, 0x173C),  32),  # Solid rounded-pill [DISP] keycap
+    ('TRASH', (0x0090,),         32),  # Solid rounded-pill tilted-lid [trash] keycap
+    ('MENU',  (0x0172, 0x0173),  32),  # Solid rounded-pill [MENU] keycap
+    ('STAR',  (0x1680,),         20),  # Priority #1 five-point star
+    ('NEXT',  (0x126F,),         18),  # Chevron at the end of a list row
 )
 
 
@@ -175,6 +176,21 @@ def _extract_stock_icons(main):
         meta.append((name, len(blob), dw, dh, len(rle)))
         blob.extend(rle)
     return meta, bytes(blob)
+
+
+def outline_offset(blob, pos, glyph):
+    """Validate the scalar renderer's constraints before exposing a record."""
+    curves = glyph['contours']
+    if not curves or len(curves) > 32 or sum(map(len, curves)) > 255:
+        return None
+    if not all(c[0][2] and all(-4096 <= v <= 4096 for p in c for v in p[:2]) for c in curves):
+        return None
+    # Skip record metrics, point at npts. The decoder handles byte contour ends.
+    flags = glyph['flags']
+    pos += 12 + 2*((flags & 0x180) == 0x180) + 2*((flags & 0x60) == 0x60)
+    pos += 4*(not flags & 0x400) + 2*bool(flags & 0x200)
+    assert struct.unpack_from('<H', blob, pos)[0] == sum(map(len, curves))
+    return pos
 
 
 def index(main, extra, header, host):

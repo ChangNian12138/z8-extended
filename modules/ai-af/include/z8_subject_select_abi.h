@@ -96,6 +96,11 @@ extern "C" {
 
 /* Key scalar field addresses inside Z8_DRAM_SS_HELPER (0x0A04851C68) */
 #define Z8_DRAM_SS_FRAME_RECT            (Z8_DRAM_SS_HELPER + 0x001CULL) /* i16 x0,y0,w,h (+0x20/+0x22) */
+/* Eye sides are 1 left, 2 right (0x410FD210, 0x410FDDB8, 0x410FD578) */
+#define Z8_SS_HELPER_USER_EYE_GID        0x0068u  /* int32_t: subject whose eye the user picked  */
+#define Z8_SS_HELPER_USER_EYE            0x006Cu  /* uint32_t: that eye, 0 = automatic           */
+#define Z8_SS_HELPER_EYE_HOLD            0x0160u  /* uint32_t: eye shown when both are as near   */
+#define Z8_SS_HELPER_EYE_HOLD_ON         0x0164u  /* uint8_t: 1 = held by Nikon while AF runs    */
 #define Z8_DRAM_SS_LEFT_NEIGHBOR_GID     (Z8_DRAM_SS_HELPER + 0x0098ULL) /* int32_t: L-arrow target id  */
 #define Z8_DRAM_SS_RIGHT_NEIGHBOR_GID    (Z8_DRAM_SS_HELPER + 0x00C8ULL) /* int32_t: R-arrow target id  */
 #define Z8_DRAM_SS_MANUAL_SWITCH_ACTIVE  (Z8_DRAM_SS_HELPER + 0x0138ULL) /* uint8_t: 1=user L/R locked  */
