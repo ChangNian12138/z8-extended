@@ -174,12 +174,12 @@ struct bird_focus {
 enum { BIRD_MISSED, BIRD_PASSED, BIRD_ZOOMS, BIRD_HEARD };
 enum { BIRD_CLAIMS = 8 };
 struct bird_claim { double x, errs; };
-struct bird_ends { double low, high; int known; };
+struct bird_ends { double low, high; int known, set; };
 enum { BIRD_SEARCH_OFF, BIRD_SEARCH_OUT, BIRD_SEARCH_ACROSS, BIRD_SEARCH_OVER };
 struct bird_search {
     double each, heard, order;
-    int phase, run, times, slower, claims;
-    double way, side, begun, back, at, was, stood, trusts;
+    int phase, run, times, slower, claims, once, whole;
+    double way, side, first, begun, back, at, was, stood, trusts;
     struct bird_claim claim[BIRD_CLAIMS];
 };
 
@@ -272,7 +272,7 @@ int bird_search_over(const struct bird_search *q);
 void bird_search_ends(struct bird_search *q);
 void bird_search_hears(struct bird_search *q, const struct bird_focus *f, double ms, int what);
 int bird_search_due(const struct bird_search *q, const struct bird_focus *f, int unread);
-void bird_search_begins(struct bird_search *q, const struct bird_focus *f, double lens, struct bird_ends ends, int slow);
+void bird_search_begins(struct bird_search *q, const struct bird_focus *f, double lens, struct bird_ends ends, double first, int slow, int once);
 int bird_search_finds(struct bird_search *q, const struct bird_focus *f, double lens, const struct bird_read *r);
 void bird_search_goes(struct bird_search *q, const struct bird_focus *f, double h, double lens, struct bird_ends ends, double *out);
 

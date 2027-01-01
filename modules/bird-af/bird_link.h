@@ -82,6 +82,8 @@ struct bird_lens {
     double metres;
     int32_t metres_at;
     struct bird_limit limit[BIRD_LIMITS];
+    int32_t yields, rested;
+    double rests_at;
 };
 
 struct bird_cut { int32_t on; uint32_t ms, was; struct bird_point at, gone; struct bird_piece piece; };
@@ -268,6 +270,7 @@ enum { LINE_CONTRAST = 0x108, LINE_RANK = 0x344, LINE_ERROR = 0x364, LINE_PHASE 
 struct bird_reading { uintptr_t entry; int32_t d; int rank, lined; };
 struct bird_reading z8_bird_reading(const struct bird_cells *c, uintptr_t me, int i);
 int z8_bird_grid(struct bird_cells *c, uintptr_t camera);
+int z8_bird_there(struct bird_cells *c, uintptr_t camera, uintptr_t me);
 int z8_bird_cells(struct bird_cells *c, struct bird_line (*lines)[LINES], uintptr_t camera, uintptr_t me, int32_t zero, const struct bird_box *near);
 int z8_bird_af_exam(void);
 int z8_bird_af_shown(void);

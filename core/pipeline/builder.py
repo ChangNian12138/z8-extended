@@ -264,6 +264,8 @@ BIRD_AF_HOOKS = (
     (0x40E11440, '88f8ff97', 'z8_bird_lens',         True),
     (0x40E0F8F4, '0da1fe97', 'z8_bird_lens_place',   True),
     (0x40E0F05C, '4a2d40b9', 'z8_bird_lens_kind',    True),
+    (0x40DB13F4, '4b320094', 'z8_bird_way_of_focus', True),
+    (0x40E2B520, '1102fc97', 'z8_bird_subject_comes', True),
     # The focus limiter of a lens on the FTZ
     (0x4044C60C, '637ffe97', 'z8_bird_limiter_there', True),
     (0x40F3EDAC, 'b64f0394', 'z8_bird_limiter_there', True),

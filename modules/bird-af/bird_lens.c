@@ -48,15 +48,17 @@ static int knows_ends(uintptr_t camera)
     return -ENDLESS < low && low < high && high < ENDLESS;
 }
 
-static double magnifies(uintptr_t camera, const struct bird_lens *l, double x)
+static double endless(uintptr_t camera, const struct bird_lens *l)
 {
     const double f = word(camera + FOCAL), far = word(camera + DISTANCE);
     const int known = knows_ends(camera);
 
     if (f <= 0 || (!known && (far <= 0 || f * f / far < SHARP * half(camera + NUMBER))))
-        return 0;
-    return max2(((known ? um_of(camera, l->steps - word(camera + LOWEST)) : f * f / far) + l->um - x) / (1000 * f), 0);
+        return -ANYWHERE;
+    return (known ? um_of(camera, l->steps - word(camera + LOWEST)) : f * f / far) + l->um;
 }
+
+static double magnifies(uintptr_t camera, const struct bird_lens *l, double x) { return max2((endless(camera, l) - x) / (1000. * imax(word(camera + FOCAL), 1)), 0); }
 
 static void tells_focus(struct bird_focus *q, uintptr_t camera, const struct bird_lens *l, double x)
 {
@@ -279,7 +281,7 @@ static int looks(struct step *n, struct bird_lens *l, uintptr_t in)
     n->stock = word(me + 0x18);
     n->stock = (word(me + 0x14) && !n->rough) || n->stock == BIRD_INVALID ? BIRD_INVALID : n->stock + n->zero + word(camera + TRIM);
     limits_of(n, l);
-    n->ends = (struct bird_ends){ (n->lens - um_of(camera, n->high - n->steps)) / 256, (n->lens - um_of(camera, n->low - n->steps)) / 256, knows_ends(camera) };
+    n->ends = (struct bird_ends){ (n->lens - um_of(camera, n->high - n->steps)) / 256, (n->lens - um_of(camera, n->low - n->steps)) / 256, knows_ends(camera), knows_ends(camera) };
     return 1;
 }
 
@@ -332,6 +334,17 @@ static void allows(const struct step *n, struct bird_memory *m)
         l->followed = 0;
     } else if (bird_searches(&m->search) && (can->near > -ANYWHERE || can->far < ANYWHERE))
         m->search.back = best->at;
+}
+
+static void narrows(struct step *n, const struct bird_focus *f)
+{
+    const struct bird_ends lens = n->ends;
+
+    if (!n->held || bird_finds_in(f, f->can))
+        return;
+    n->ends.low = clip(f->can.near, lens.low, lens.high);
+    n->ends.high = clip(f->can.far, lens.low, lens.high);
+    n->ends.set |= f->can.near * 256 > -ANYWHERE && f->can.far * 256 < ANYWHERE;
 }
 
 static void times(struct bird_answers *q, uintptr_t newest, int32_t now)
@@ -465,6 +478,7 @@ static void meets(struct step *n, struct bird_memory *m)
     bird_sharp_start(&l->sharp);
     l->followed = 0;
     bird_follow_start(&m->focus);
+    m->search.once &= l->target.kind == BIRD_FREE;
     if (bird_search_over(&m->search))
         bird_search_ends(&m->search);
 }
@@ -502,6 +516,13 @@ static struct bird_reach expects(const struct step *n, struct bird_memory *m)
     return reach;
 }
 
+static double by_size(const struct step *n, const struct bird_lens *l)
+{
+    const double far = endless(n->camera, l);
+
+    return l->target.kind == BIRD_FREE || l->target.marked || far <= -ANYWHERE ? -ANYWHERE : far / 256 - 1000 * mm_of(n->camera) * wide_of(&l->target) / (FROM_FRONT * SHORTEST);
+}
+
 static void searches(const struct step *n, struct bird_memory *m, struct bird_read *r)
 {
     struct bird_lens *l = &m->lens;
@@ -509,7 +530,7 @@ static void searches(const struct step *n, struct bird_memory *m, struct bird_re
     const int read = r->d != BIRD_INVALID, calm = n->rest || (!l->lost && l->target.blur < 1000 * BLURRED && bird_within_sight(&m->focus, n->x));
     const int goes = bird_on_its_way(&m->focus, n->x, n->moved);
     const int beside = r->passed == BIRD_BESIDE || (r->passed == BIRD_BLANK_BESIDE && (!l->unread || bird_searches(w)));
-    const int waits = !m->focus.as.fast && l->known && n->ms - l->had < WAITS[lock_on(n->camera)];
+    const int waits = !m->focus.as.fast && l->known && l->target.blur < 1000 * BLURRED && n->ms - l->had < WAITS[lock_on(n->camera)];
 
     if (bird_search_over(w) && *(const volatile uint32_t *)&m->changed == (uint32_t)w->times)
         bird_search_ends(w);
@@ -521,7 +542,7 @@ static void searches(const struct step *n, struct bird_memory *m, struct bird_re
         else
             r->d = BIRD_INVALID;
     } else if (w->phase == BIRD_SEARCH_OFF && n->low < n->high && !waits && bird_search_due(w, &m->focus, l->unread)) {
-        bird_search_begins(w, &m->focus, n->x, n->ends, m->focus.as.fast ? 0 : 1);
+        bird_search_begins(w, &m->focus, n->x, n->ends, by_size(n, l), m->focus.as.fast ? 0 : 1, l->target.kind == BIRD_FREE);
         bird_follow_start(&m->focus);
         l->kept = 0;
     }
@@ -583,6 +604,10 @@ static void judges(const struct step *n, struct bird_memory *m, int turned)
 enum { LEAVES, HOLDS, DRIVES, NO_VERDICT = -1 };
 struct move { int what, stands; int32_t ms, focused; double speed; };
 
+enum { TO_NOBODY, TO_CONTRAST, FOUND, HAD_ITS_TURN, HAS_RESTED = 500, SAYS_SHARP = 2 };
+
+static int is_left(int yields) { return yields == TO_CONTRAST || yields == FOUND; }
+
 static struct move moves(const struct step *n, struct bird_memory *m)
 {
     struct bird_lens *l = &m->lens;
@@ -607,7 +632,10 @@ static struct move moves(const struct step *n, struct bird_memory *m)
         l->goal = n->steps + (int32_t)(to + (to > 0 ? .5 : -.5));
         l->exact = n->steps * 256 + (int32_t)(to * 256);
     }
-    if (!f->started && !bird_searches(&m->search) && mag(l->z - n->lens) <= 2 * f->still * 256) {
+    if (is_left(l->yields)) {
+        l->z = n->lens;
+        l->v = 0;
+    } else if (!f->started && !bird_searches(&m->search) && mag(l->z - n->lens) <= 2 * f->still * 256) {
         l->z = n->lens;
         m->search.back = n->x;
         q.what = HOLDS;
@@ -615,6 +643,26 @@ static struct move moves(const struct step *n, struct bird_memory *m)
     if (l->target.kind == BIRD_FREE && !n->rest && !n->point && m->search.phase == BIRD_SEARCH_OFF)
         q.focused = NO_VERDICT;
     return q;
+}
+
+static int is_back(const struct step *n, const struct bird_memory *m) { return mag(n->x - m->search.back) <= 2 * m->focus.still; }
+
+static int yields(const struct step *n, struct bird_memory *m, int holds)
+{
+    struct bird_lens *l = &m->lens;
+    const int was = l->yields, begins = was == TO_NOBODY && holds;
+
+    if (n->pressed || n->rest || l->target.kind != BIRD_FREE || !bird_search_over(&m->search))
+        l->yields = TO_NOBODY;
+    else if (begins || (was == TO_CONTRAST && mag(n->x - l->rests_at) > 2 * m->focus.still)) {
+        l->yields = begins && STOCK(HAS_LOCKED, 0) & 1 ? HAD_ITS_TURN : TO_CONTRAST;
+        l->rests_at = n->x;
+        l->rested = n->ms;
+    } else if (was == TO_CONTRAST && n->ms - l->rested >= HAS_RESTED)
+        l->yields = word(CAMERA_SAYS) == SAYS_SHARP ? FOUND : HAD_ITS_TURN;
+    if (is_left(l->yields) || l->yields != was)
+        (void)STOCK(KEEPS_TO_CONTRAST, (uintptr_t)is_left(l->yields));
+    return is_left(was) && is_left(l->yields);
 }
 
 static void tells_turns(const struct step *n, struct bird_memory *m)
@@ -625,7 +673,7 @@ static void tells_turns(const struct step *n, struct bird_memory *m)
 
     q->run = m->lens.run;
     q->rest = (uint32_t)n->rest;
-    q->spent = bird_search_over(&m->search) ? (uint32_t)m->search.times : 0;
+    q->spent = bird_search_over(&m->search) && (m->lens.target.kind != BIRD_FREE || m->lens.yields == FOUND || (m->lens.yields == HAD_ITS_TURN && is_back(n, m))) ? (uint32_t)m->search.times : 0;
     q->there = m->lens.target.kind == BIRD_FREE ? 0 : m->lens.there;
     q->barren = m->lens.target.kind == BIRD_TRIED && q->spent ? m->lens.of : 0;
     q->swift = swift_of(n->camera, &m->lens, m->focus.started ? m->focus.is.x * 256 : n->lens, PANS);
@@ -644,6 +692,7 @@ static struct move step(struct bird_memory *m, uintptr_t in)
     struct bird_reach reach;
     struct bird_target t;
     uint64_t since;
+    struct move q;
     int turned;
 
     if (bird_get(&t, &m->target, sizeof t))
@@ -658,6 +707,7 @@ static struct move step(struct bird_memory *m, uintptr_t in)
     tells_focus(f, n.camera, l, f->started ? f->is.x * 256 : BIRD_INVALID);
     sees(&n, m);
     allows(&n, m);
+    narrows(&n, f);
     since = bird_ticks();
     r = reads(&n, m);
     if (!f->started)
@@ -671,11 +721,13 @@ static struct move step(struct bird_memory *m, uintptr_t in)
         bird_count(&m->perf.read, bird_ticks() - since);
     judges(&n, m, turned);
     tells_turns(&n, m);
-    return moves(&n, m);
+    q = moves(&n, m);
+    return yields(&n, m, q.what == HOLDS) ? (struct move){ .what = LEAVES, .focused = NO_VERDICT } : q;
 }
 
 enum { VERDICT = 0x38, VERDICT_AT = 0x10, STATE_OF = 0x18, READING = 0x78, READING_OTHER = 0x70, IN_FOCUS = 1, OUT_OF_FOCUS = 2 };
 enum { READ_NOW = 0x20, WAITS_SINCE = 0x2C, DRIVE_TOLD = 0x0C, DRIVE = 0x10, WAITS_FOR_IT = 1, STAYS = 7 };
+enum { READING_SAYS = 0x10, MISSES_ENOUGH = 4, PHASE_THERE = 0x1B0, BY_PHASE = 1, BY_CONTRAST = 2, STAGE_FOLLOWS = 4, STAGE_SCANS = 5 };
 enum { DISTANCE_KNOWN = 0x1C, IS_KNOWN = 0, ORDER = 0xB00, SPEED = 0xB04, DRIFT = 0xB08, ORDER_SIZE = 0x38, PLACE = 0x1900, PLACE_SIZE = 0x3C, CERTAIN = 0x1978, CERTAINLY = 100, STEADY_WAY = 0x1980, NO_PLACE = 0x7FFFFFFF };
 
 static void call_focused(uintptr_t in, int focused)
@@ -711,6 +763,8 @@ int32_t z8_bird_lens_place(int32_t v)
         return (int32_t)STOCK(LENS_PLACE, (uint32_t)v);
     return (v - m->lens.goal * 256 + m->lens.exact + 128) >> 8;
 }
+
+static int leads_focus(const struct bird_memory *m) { return bird_runs(m) && bird_of_now(m, &m->target); }
 
 int z8_bird_lens_leads(void)
 {
@@ -759,6 +813,35 @@ int32_t z8_bird_stands(void)
     if (!bird_anchor()->limits)
         return (int32_t)STOCK(LENS_STANDS, 0);
     return here > 0 ? (int32_t)(PER_DIOPTRE / here) : 0;
+}
+
+uint32_t z8_bird_subject_comes(uintptr_t flags, uint32_t bits, uintptr_t got, uint32_t ms)
+{
+    const struct bird_memory *m = bird_mem();
+
+    return leads_focus(m) && *(const volatile int32_t *)&m->target.kind != BIRD_FREE ? 0 : (uint32_t)STOCK(WAITS_FOR_FLAGS, flags, bits, got, ms);
+}
+
+static int phase_there(void)
+{
+    uint64_t round = 0;
+
+    return (uint32_t)STOCK(FOCUS_BY, 0x290) != BY_CONTRAST && STOCK(FOCUS_ROUND, 0, (uintptr_t)&round) && word((uintptr_t)round + PHASE_THERE);
+}
+
+uint32_t z8_bird_way_of_focus(uintptr_t of, uint32_t stage, uintptr_t stops)
+{
+    const struct bird_memory *m = bird_mem();
+    uint32_t way;
+
+    if (!leads_focus(m) || is_left(*(const volatile int32_t *)&m->lens.yields) || STOCK(ADDS_CONTRAST, 0) & 1 || !phase_there())
+        return (uint32_t)STOCK(WAY_OF_FOCUS, of, stage, stops);
+    put_word(of + READING_SAYS, OUT_OF_FOCUS);
+    put_word(MISSES_IN_ROW, MISSES_ENOUGH);
+    (void)STOCK(KEEPS_TO_CONTRAST, 0);
+    way = (uint32_t)STOCK(WAY_OF_FOCUS, of, stage == STAGE_SCANS ? STAGE_FOLLOWS : stage, stops);
+    (void)STOCK(KEEPS_TO_CONTRAST, 0);
+    return way == BY_CONTRAST ? BY_PHASE : way;
 }
 
 static uint64_t leads(struct bird_lens *l, const struct move *q, uintptr_t state, uintptr_t in, uintptr_t out, OTHERS)
