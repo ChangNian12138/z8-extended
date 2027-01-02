@@ -3109,7 +3109,8 @@ static void test_p_large_lut(void)
     assert(v71r7_lut_stream_is_large(st) == 1);
     assert(v71r7_lut_stream_grid(st) == 65u);
     assert(v71r7_lut_stream_large_pages(st) == 65536u);
-    assert(v71r7_lut_stream_slab(st) != NULL);
+    assert(v71r7_lut_stream_slab_hold(st) != NULL);
+    v71r7_lut_stream_slab_drop(st);
     assert(v71r7_lut_stream_finish_large(st, &prog) == 1);
     assert(v71r7_lut_stream_large_pages(st) == 65536u);
     static const uint32_t probe_pages[] = { 0u, 1u, 255u, 256u, 12345u, 32768u, 65535u };
@@ -3231,9 +3232,23 @@ static void test_p_large_lut(void)
     memset(&prog, 0, sizeof(prog));
     void *cache_st = v71r7_lut_cache_begin(65u, 201u, &prog);
     assert(cache_st != NULL);
-    uint8_t *slab = v71r7_lut_stream_slab(cache_st);
+    /* Playback waits for the slice that writes the table, then takes it: the load can
+     * neither write on nor commit, and says so once. */
+    uint8_t *slab = v71r7_lut_stream_slab_hold(cache_st);
+    assert(slab != NULL);
+    assert(v71r7_lut_exact_release() == 0 && v71r7_lut_host_exact_slab_live() == 1);
+    v71r7_lut_stream_slab_drop(cache_st);
+    assert(v71r7_lut_exact_release() == 1 && v71r7_lut_host_exact_slab_live() == 0);
+    assert(v71r7_lut_stream_slab_hold(cache_st) == NULL);
+    assert(v71r7_lut_stream_commit_large(cache_st, "LUTS\\Big\\Zero.cube", 201u, &prog) == 0);
+    assert(v71r7_lut_take_table_loss() == 1 && v71r7_lut_take_table_loss() == 0);
+
+    cache_st = v71r7_lut_cache_begin(65u, 201u, &prog);
+    assert(cache_st != NULL);
+    slab = v71r7_lut_stream_slab_hold(cache_st);
     assert(slab != NULL);
     memset(slab, 0, CUBE_EXACT_BYTES);
+    v71r7_lut_stream_slab_drop(cache_st);
     assert(v71r7_lut_stream_commit_large(cache_st, "LUTS\\Big\\Zero.cube", 201u, &prog) == 1);
     uint32_t active_gen = 0u;
     assert(v71r7_lut_is_active(&active_gen) == 1 && active_gen == 201u);
@@ -3269,7 +3284,25 @@ static void test_p_large_lut(void)
     uint32_t cgen = 0u;
     assert(v71r7_lut_apply_nv12(dy, duv, W, H, W, W, cache4, &cgen, 0) == 1);
     for (uint32_t i = 0u; i < N; ++i) assert(dy[i] == 0u);
+    /* The preview still needs the table while photos are not graded. */
+    v71r7_anchor()->lut_stage_mask = V71R7_LUT_STAGE_PREVIEW;
+    assert(v71r7_lut_exact_step() == 1 && v71r7_lut_host_exact_slab_live() == 1);
+    v71r7_anchor()->lut_stage_mask = V71R7_LUT_STAGE_ALL;
     for (uint32_t i = 0u; i < N / 2u; ++i) assert(duv[i] == 0u);
+
+    /* Playback takes the table back. There is no cube to fall back on, so nothing
+     * may be graded until the table is loaded again. */
+    assert(v71r7_lut_exact_release() == 1 && v71r7_lut_host_exact_slab_live() == 0);
+    memcpy(dy, sy, N);
+    memcpy(duv, suv, N);
+    cgen = 0u;
+    assert(v71r7_lut_is_active_for(V71R7_LUT_STAGE_STILL, NULL) == 0);
+    assert(v71r7_lut_apply_still_nv16_oop(sy, suv, 0u, 0u, dy, duv, 0u, 0u,
+                                         W, H, W, W, cache4, &cgen) == 0);
+    assert(v71r7_lut_review_nv16(201u, dy, duv, W, H, W) == 0);
+    assert(v71r7_lut_apply_nv12(dy, duv, W, H, W, W, cache4, &cgen, 0) == 0);
+    assert(memcmp(dy, sy, N) == 0 && memcmp(duv, suv, N) == 0);
+    assert(v71r7_lut_take_table_loss() == 1);
     free(cache4);
     free(sy); free(suv); free(dy); free(duv);
     v71r7_lut_clear_active();

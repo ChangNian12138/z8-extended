@@ -52,6 +52,7 @@ typedef struct {
     char     last_prep_path[FX_Z8_LUT_PATH_BYTES];
     uint32_t last_prep_crc;
     int      force_prep_fail;
+    int      table_lost;
     int      cache_inval_calls;
     int      cache_inval_before_last_prep;
     int      pool_suspend_calls;
@@ -161,9 +162,17 @@ int v71r7_lut_stream_is_large(void *stream_handle) {
     return 0;
 }
 
-uint8_t *v71r7_lut_stream_slab(void *stream_handle) {
+uint8_t *v71r7_lut_stream_slab_hold(void *stream_handle) {
     (void)stream_handle;
     return NULL;
+}
+
+void v71r7_lut_stream_slab_drop(void *stream_handle) { (void)stream_handle; }
+
+int v71r7_lut_take_table_loss(void) {
+    int lost = g_b1.table_lost;
+    g_b1.table_lost = 0;
+    return lost;
 }
 
 uint32_t v71r7_lut_stream_large_pages(void *stream_handle) {
@@ -2065,6 +2074,18 @@ static void test_suite6_r4_ipc_dormant_flight_row47(void) {
     assert(v71r7_lut_ipc_service_call(V71R7_LUT_OP_SET_CFG, &cfg, sizeof(cfg), NULL, &rbytes) == 0);
     pump_slices(12);
     assert(g_b1.lut_prepares == 2 && g_b1.lut_active == 1);
+
+    /* Playback takes the table of a large LUT: the worker waits for the pool, then loads the LUT again. */
+    __atomic_fetch_or(&v71r7_anchor()->flags, V71R7_ANCHOR_FLAG_POOL_SUSPENDED, __ATOMIC_ACQ_REL);
+    g_b1.lut_active = 0;
+    g_b1.table_lost = 1;
+    pump_slices(12);
+    assert(g_b1.lut_prepares == 2 && g_b1.lut_active == 0);
+    assert(photo_lut_status().phase == PHOTO_QUEUED);
+    __atomic_fetch_and(&v71r7_anchor()->flags, ~V71R7_ANCHOR_FLAG_POOL_SUSPENDED, __ATOMIC_ACQ_REL);
+    pump_slices(12);
+    assert(g_b1.lut_prepares == 3 && g_b1.lut_active == 1);
+    assert(photo_lut_status().phase == PHOTO_READY);
 
     /* Disable-NP3 flag is tied to <=10 fps LUT stage activity for the i-menu gate. */
     v71r7_host_set_lut_release_mode(0u);

@@ -91,7 +91,8 @@ enum {
     JOB_CACHE_CHECK = 9u,
     JOB_CACHE_LOAD = 10u,
     JOB_GEN_EXACT = 11u,
-    JOB_GEN_FINISH = 12u
+    JOB_GEN_FINISH = 12u,
+    JOB_TABLE_WAIT = 13u
 };
 
 #if defined(__aarch64__) && defined(__ELF__) && !defined(V71R7_HOST_TEST)
@@ -1064,11 +1065,13 @@ static LUT_LARGE_WORKER_TEXT FxResult clean_exact_slab(PhotoMenuCtx *ctx)
     (void)ctx;
     return FX_OK;
 #else
-    uint8_t *slab = v71r7_lut_stream_slab(ctx->worker.cube_stream);
-    if (!slab || !z8_fs_plat_clean_dcache(slab, CUBE_EXACT_BYTES)) {
-        return FX_IO;
+    uint8_t *slab = v71r7_lut_stream_slab_hold(ctx->worker.cube_stream);
+    if (!slab) {
+        return FX_STATE;
     }
-    return FX_OK;
+    int cleaned = z8_fs_plat_clean_dcache(slab, CUBE_EXACT_BYTES);
+    v71r7_lut_stream_slab_drop(ctx->worker.cube_stream);
+    return cleaned ? FX_OK : FX_IO;
 #endif
 }
 
@@ -1248,6 +1251,12 @@ static void fail_job(PhotoMenuCtx *ctx, FxResult rc) {
     uint32_t opened = w->ticket;
     (void)__atomic_compare_exchange_n(&v71r7_anchor()->output_permit, &opened,
                                       w->ticket & ~1u, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    if (v71r7_lut_take_table_loss()) {
+        /* Playback took the table of a large LUT, loaded or halfway: once more when the pool is back. */
+        publish_status(ctx, PHOTO_QUEUED, FX_OK, 0u, 0u);
+        w->job = JOB_TABLE_WAIT;
+        return;
+    }
     w->save_result = rc;
     publish_status(ctx, rc == FX_EMPTY ? PHOTO_MISSING : PHOTO_LOAD_ERROR, rc, 0u, 0u);
     if (rc == FX_IO || rc == FX_CLOSE || rc == FX_STALE) w->media_fault = 1u;
@@ -1805,11 +1814,6 @@ static LUT_LARGE_WORKER_TEXT_A int job_cache_load(PhotoMenuCtx *ctx)
         fail_job(ctx, FX_STATE);
         return 0;
     }
-    uint8_t *slab = v71r7_lut_stream_slab(w->cube_stream);
-    if (!slab) {
-        fail_job(ctx, FX_STATE);
-        return 0;
-    }
     if (w->large_next_page < CUBE_EXACT_BYTES) {
         uint32_t want = CUBE_EXACT_BYTES - w->large_next_page;
         if (want > PHOTO_CACHE_CHUNK_BYTES) want = PHOTO_CACHE_CHUNK_BYTES;
@@ -1827,7 +1831,13 @@ static LUT_LARGE_WORKER_TEXT_A int job_cache_load(PhotoMenuCtx *ctx)
             return cache_reject_and_reparse(ctx);
         }
         w->large_crc = photo_crc32_update(w->large_crc, w->cube_buf, got);
+        uint8_t *slab = v71r7_lut_stream_slab_hold(w->cube_stream);
+        if (!slab) {
+            fail_job(ctx, FX_STATE);
+            return 0;
+        }
         memcpy(slab + w->large_next_page, w->cube_buf, got);
+        v71r7_lut_stream_slab_drop(w->cube_stream);
         w->large_next_page += got;
         if (w->large_next_page == CUBE_EXACT_BYTES) {
             rc = clean_exact_slab(ctx);
@@ -1935,6 +1945,13 @@ static int step_job(PhotoMenuCtx *ctx) {
         w->job = w->restore ? JOB_NONE : JOB_SAVE;
         if (w->restore) publish_status(ctx, PHOTO_NO_LUT, FX_OK, 0u, 0u);
         return w->job != JOB_NONE ? 1 : 0;
+
+    case JOB_TABLE_WAIT:
+        if (__atomic_load_n(&v71r7_anchor()->flags, __ATOMIC_ACQUIRE) & V71R7_ANCHOR_FLAG_POOL_SUSPENDED) {
+            return 0;
+        }
+        w->job = JOB_DRAIN;
+        return 1;
 
     case JOB_CACHE_CHECK:
         return job_cache_check(ctx);

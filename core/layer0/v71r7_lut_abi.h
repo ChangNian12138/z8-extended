@@ -24,7 +24,8 @@
 #define V71R7_DRAM_IO_GATE_VA       UINT64_C(0xA11640040)
 #ifdef V71R7_HOST_TEST
 #define V71R7_DRAM_HOST_MOD_VA      UINT64_C(0xA11640048) /* 4B host mock: 0=loaded, 1=disabled */
-#define V71R7_DRAM_HOST_RELEASE_VA  UINT64_C(0xA1164004C) /* 4B host mock: release mode */
+#define V71R7_DRAM_HOST_RELEASE_VA  UINT64_C(0xA1164004C) /* 4B host mock: V71R7_CONT_MODE_VA */
+#define V71R7_DRAM_HOST_DRIVE_VA    UINT64_C(0xA11640050) /* 4B host mock: V71R7_DRIVE_MODE_VA */
 #endif
 #define V71R7_DRAM_PV_TELEM_VA      UINT64_C(0xA11640180) /* 128 B 'PVTR' preview tear/jelly TLV  */
 #define V71R7_DRAM_PV_SCRATCH_VA    UINT64_C(0xA11640200) /* 224 B ring-dist & VSync flip scratch */
@@ -43,7 +44,8 @@
 #define V71R7_WLM_INFLIGHT_VA       UINT64_C(0xA1171B054)
 #define V71R7_PB_IO_INFLIGHT_VA     UINT64_C(0xA1171B058)
 #define V71R7_STANDBY_EPOCH_VA      UINT64_C(0xA1171B05C)
-#define V71R7_CONT_MODE_VA          UINT64_C(0xA03D7C7A4) /* 0=S,1=CH(H),2=CL(L),3=C30,4=C120,5=C60,6=C15 */
+#define V71R7_DRIVE_MODE_VA         UINT64_C(0xA03D74254) /* 0=Single,1=Continuous */
+#define V71R7_CONT_MODE_VA          UINT64_C(0xA03D7C7A4) /* 1=CH,2=CL,3=C30,4=C120,5=C60,6=C15; kept while in Single */
 
 /* Host-testable pointer indirection (on EL1 AArch64 compiles to fixed DRAM VA) */
 #ifdef V71R7_HOST_TEST
@@ -495,27 +497,33 @@ static inline void v71r7_host_set_lut_module_loaded(int loaded) {
 }
 #endif
 
-static inline uint32_t v71r7_lut_release_mode(void) {
 #ifdef V71R7_HOST_TEST
-    return __atomic_load_n(V71R7_DRAM_PTR(uint32_t, V71R7_DRAM_HOST_RELEASE_VA),
-                           __ATOMIC_ACQUIRE);
+#define V71R7_LUT_DRIVE_WORD    V71R7_DRAM_PTR(uint32_t, V71R7_DRAM_HOST_DRIVE_VA)
+#define V71R7_LUT_RELEASE_WORD  V71R7_DRAM_PTR(uint32_t, V71R7_DRAM_HOST_RELEASE_VA)
 #else
-    return __atomic_load_n((const volatile uint32_t *)(uintptr_t)V71R7_CONT_MODE_VA,
-                           __ATOMIC_ACQUIRE);
+#define V71R7_LUT_DRIVE_WORD    ((const volatile uint32_t *)(uintptr_t)V71R7_DRIVE_MODE_VA)
+#define V71R7_LUT_RELEASE_WORD  ((const volatile uint32_t *)(uintptr_t)V71R7_CONT_MODE_VA)
 #endif
+
+/* The release mode in use, 0 for Single. The stock code keeps the last continuous
+ * mode after a return to Single, so the drive mode decides first. */
+static inline uint32_t v71r7_lut_release_mode(void) {
+    if (__atomic_load_n(V71R7_LUT_DRIVE_WORD, __ATOMIC_ACQUIRE) == 0u) return 0u;
+    return __atomic_load_n(V71R7_LUT_RELEASE_WORD, __ATOMIC_ACQUIRE) & 0xFFu;
 }
 
 /* LUT is available only for Single (0) and Low-speed continuous CL (2).
  * Continuous High CH (1) and C15/C30/C60/C120 (3..6) exceed 10 fps and are hard-gated. */
 static inline int v71r7_lut_cont_speed_allowed(void) {
-    uint32_t mode = v71r7_lut_release_mode() & 0xFFu;
+    uint32_t mode = v71r7_lut_release_mode();
     return mode == 0u || mode == 2u;
 }
 
 #ifdef V71R7_HOST_TEST
+/* Select a release mode the way the camera does: Single leaves the last continuous mode in place. */
 static inline void v71r7_host_set_lut_release_mode(uint32_t mode) {
-    __atomic_store_n(V71R7_DRAM_PTR(uint32_t, V71R7_DRAM_HOST_RELEASE_VA),
-                     mode, __ATOMIC_RELEASE);
+    if (mode) __atomic_store_n(V71R7_LUT_RELEASE_WORD, mode, __ATOMIC_RELEASE);
+    __atomic_store_n(V71R7_LUT_DRIVE_WORD, mode ? 1u : 0u, __ATOMIC_RELEASE);
 }
 #endif
 

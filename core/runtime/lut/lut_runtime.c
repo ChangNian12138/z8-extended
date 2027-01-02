@@ -73,6 +73,7 @@ typedef struct {
     uintptr_t owner;
     uint32_t grid;
     uint32_t retry;
+    uint32_t lost;             /* The pool took the table back; the worker loads the LUT again. */
 } LutLargeCtx;
 
 typedef struct {
@@ -414,8 +415,38 @@ typedef struct {
     uint8_t           finished;
     uint8_t           pass;
     uint8_t           windowed;
+    uint8_t           held;
     uint32_t          split_slices;
 } LutCubeStream;
+
+/* The table of a large LUT is pool memory that Playback and power off take back at any time.
+ * A load touches it only while it holds the claim, and fails once the table is no longer its own. */
+static LUT_LARGE_A int lut_stream_hold(LutCubeStream *st, LutCoreCtx *ctx)
+{
+    for (unsigned i = 0u; i < 200u && lut_large_owner(ctx) == (void *)st; ++i) {
+        uint32_t idle = 0u;
+        if (__atomic_compare_exchange_n(&ctx->exact.busy, &idle, 1u, 0,
+                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            if (lut_large_owner(ctx) == (void *)st) {
+                st->held = 1u;
+                return 1;
+            }
+            __atomic_store_n(&ctx->exact.busy, 0u, __ATOMIC_RELEASE);
+            break;
+        }
+        lut_yield();
+    }
+    st->failed = 1u;
+    return 0;
+}
+
+static LUT_LARGE_A void lut_stream_drop(LutCubeStream *st, LutCoreCtx *ctx)
+{
+    if (st->held) {
+        st->held = 0u;
+        __atomic_store_n(&ctx->exact.busy, 0u, __ATOMIC_RELEASE);
+    }
+}
 
 static LUT_LARGE_A int lut_compact_domain_default(const int32_t low[3],
                                                   const int32_t high[3])
@@ -506,7 +537,9 @@ static LUT_LARGE_A int lut_stream_attach_large(LutCubeStream *st, LutCoreCtx *ct
         return 0;
     }
     st->slab = slab;
-    if (!lut_stream_setup_compact(st, node_bytes, windowed, keep_flags, low, high)) {
+    if (!lut_stream_hold(st, ctx) ||
+        !lut_stream_setup_compact(st, node_bytes, windowed, keep_flags, low, high)) {
+        lut_stream_drop(st, ctx);
         lut_large_abort_owner(ctx, st);
         st->slab = 0;
         st->failed = 1u;
@@ -682,14 +715,9 @@ LUT_LARGE_A void *v71r7_lut_stream_begin_pass(uint32_t generation, uint32_t pass
     return lut_stream_alloc(generation, pass, prog_out);
 }
 
-LUT_LARGE_A int v71r7_lut_stream_feed(void *stream_handle, const uint8_t *chunk,
-                                      uint32_t bytes, FxZ8LutProgress *prog_out)
+static LUT_LARGE_A int lut_stream_feed(LutCubeStream *st, LutCoreCtx *ctx, const uint8_t *chunk,
+                                       uint32_t bytes, FxZ8LutProgress *prog_out)
 {
-    LutCubeStream *st = (LutCubeStream *)stream_handle;
-    LutCoreCtx *ctx = lut_ctx_get();
-    if (!st || !ctx || (!chunk && bytes > 0u) || st->failed) {
-        return 0;
-    }
     if (st->large == LUT_STREAM_CACHE) {
         return 0;
     }
@@ -756,16 +784,39 @@ LUT_LARGE_A int v71r7_lut_stream_feed(void *stream_handle, const uint8_t *chunk,
     return 1;
 }
 
+LUT_LARGE_A int v71r7_lut_stream_feed(void *stream_handle, const uint8_t *chunk,
+                                      uint32_t bytes, FxZ8LutProgress *prog_out)
+{
+    LutCubeStream *st = (LutCubeStream *)stream_handle;
+    LutCoreCtx *ctx = lut_ctx_get();
+    if (!st || !ctx || (!chunk && bytes > 0u) || st->failed ||
+        (st->slab && !lut_stream_hold(st, ctx))) {
+        return 0;
+    }
+    int rc = lut_stream_feed(st, ctx, chunk, bytes, prog_out);
+    lut_stream_drop(st, ctx);
+    return rc;
+}
+
 LUT_LARGE_A int v71r7_lut_stream_is_large(void *stream_handle)
 {
     LutCubeStream *st = (LutCubeStream *)stream_handle;
     return st && (st->large == LUT_STREAM_LARGE || st->large == LUT_STREAM_CACHE);
 }
 
-LUT_LARGE_A uint8_t *v71r7_lut_stream_slab(void *stream_handle)
+LUT_LARGE_A uint8_t *v71r7_lut_stream_slab_hold(void *stream_handle)
 {
     LutCubeStream *st = (LutCubeStream *)stream_handle;
-    return st ? st->slab : 0;
+    LutCoreCtx *ctx = lut_ctx_get();
+    return st && ctx && st->slab && lut_stream_hold(st, ctx) ? st->slab : 0;
+}
+
+LUT_LARGE_A void v71r7_lut_stream_slab_drop(void *stream_handle)
+{
+    LutCoreCtx *ctx = lut_ctx_get();
+    if (stream_handle && ctx) {
+        lut_stream_drop((LutCubeStream *)stream_handle, ctx);
+    }
 }
 
 LUT_LARGE_A uint32_t v71r7_lut_stream_large_pages(void *stream_handle)
@@ -844,7 +895,8 @@ int v71r7_lut_stream_finish_large(void *stream_handle, FxZ8LutProgress *prog_out
     if (!st || !ctx || st->large != LUT_STREAM_LARGE) {
         return 0;
     }
-    int rc = lut_stream_finish_parse(st, ctx);
+    int rc = !st->slab || lut_stream_hold(st, ctx) ? lut_stream_finish_parse(st, ctx) : 0;
+    lut_stream_drop(st, ctx);
     if (rc == 2) {
         prog_update(prog_out, st->generation, FX_Z8_LUT_PREPARING, 0u,
                     st->total_bytes, st->total_bytes, st->total_bytes);
@@ -866,11 +918,10 @@ LUT_LARGE_A int v71r7_lut_stream_needs_second_pass(void *stream_handle)
     return st && st->windowed && st->split_slices < st->grid;
 }
 
-LUT_LARGE_A uint32_t v71r7_lut_stream_large_generate(void *stream_handle,
+static LUT_LARGE_A uint32_t lut_stream_large_generate(const LutCubeStream *st,
                                                      uint32_t first_page,
                                                      uint32_t page_count, uint32_t *out)
 {
-    LutCubeStream *st = (LutCubeStream *)stream_handle;
     uint32_t pages = CUBE_EXACT_BYTES / 1024u;
     if (!st || !out || st->large != LUT_STREAM_LARGE || !st->finished ||
         !st->compact.nodes || first_page >= pages || page_count > pages - first_page) {
@@ -899,11 +950,23 @@ LUT_LARGE_A uint32_t v71r7_lut_stream_large_generate(void *stream_handle,
     return page_count;
 }
 
-LUT_LARGE_A uint32_t v71r7_lut_stream_large_merge(void *stream_handle,
+LUT_LARGE_A uint32_t v71r7_lut_stream_large_generate(void *stream_handle, uint32_t first_page,
+                                                     uint32_t page_count, uint32_t *out)
+{
+    LutCubeStream *st = (LutCubeStream *)stream_handle;
+    LutCoreCtx *ctx = lut_ctx_get();
+    if (!st || !ctx || !st->slab || !lut_stream_hold(st, ctx)) {
+        return 0u;
+    }
+    uint32_t made = lut_stream_large_generate(st, first_page, page_count, out);
+    lut_stream_drop(st, ctx);
+    return made;
+}
+
+static LUT_LARGE_A uint32_t lut_stream_large_merge(const LutCubeStream *st,
                                                   uint32_t first_page,
                                                   uint32_t page_count, uint32_t *pages)
 {
-    LutCubeStream *st = (LutCubeStream *)stream_handle;
     uint32_t total_pages = CUBE_EXACT_BYTES / 1024u;
     if (!st || !pages || st->large != LUT_STREAM_LARGE || !st->finished ||
         !st->compact.nodes || !st->windowed || st->pass != 2u ||
@@ -931,6 +994,19 @@ LUT_LARGE_A uint32_t v71r7_lut_stream_large_merge(void *stream_handle,
         }
     }
     return page_count;
+}
+
+LUT_LARGE_A uint32_t v71r7_lut_stream_large_merge(void *stream_handle, uint32_t first_page,
+                                                     uint32_t page_count, uint32_t *pages)
+{
+    LutCubeStream *st = (LutCubeStream *)stream_handle;
+    LutCoreCtx *ctx = lut_ctx_get();
+    if (!st || !ctx || !st->slab || !lut_stream_hold(st, ctx)) {
+        return 0u;
+    }
+    uint32_t made = lut_stream_large_merge(st, first_page, page_count, pages);
+    lut_stream_drop(st, ctx);
+    return made;
 }
 
 void *v71r7_lut_cache_begin(uint32_t grid, uint32_t generation, FxZ8LutProgress *prog_out)
@@ -1375,6 +1451,7 @@ static LUT_LARGE_A uint8_t *lut_large_slab_acquire(LutCoreCtx *ctx, void *owner)
     slab.used = 0;
     table->slab = slab;
     lg->grid = 0u;
+    __atomic_store_n(&lg->lost, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&lg->owner, (uintptr_t)owner, __ATOMIC_RELEASE);
     __atomic_store_n(&table->busy, 0u, __ATOMIC_RELEASE);
     rw_write_unlock(ctx);
@@ -1458,10 +1535,44 @@ static int lut_large_commit_slab(LutCoreCtx *ctx, void *owner, const char *path,
     return 1;
 }
 
+/* A large LUT has no cube to fall back on, so it goes with its table. Frames read the table
+ * under the lock and a load writes it under the claim: take both, and never wait for either. */
+static EXACT_TEXT int lut_large_retire(LutCoreCtx *ctx, LutLargeCtx *lg)
+{
+    uint32_t idle = 0u;
+    if (!__atomic_compare_exchange_n(&ctx->rw_lock, &idle, LUT_RW_WRITER_BIT, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        return 0;
+    }
+    int ok = exact_claim(&ctx->exact);
+    if (ok) {
+        if (!ctx->active_cube) {
+            __atomic_store_n(&ctx->active, 0u, __ATOMIC_RELEASE);
+            __atomic_fetch_and(&v71r7_anchor()->flags, ~V71R7_ANCHOR_FLAG_LUT_ACTIVE, __ATOMIC_ACQ_REL);
+        }
+        __atomic_store_n(&lg->ready, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&lg->owner, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&lg->lost, 1u, __ATOMIC_RELEASE);
+        exact_discard(&ctx->exact);
+        __atomic_store_n(&ctx->exact.busy, 0u, __ATOMIC_RELEASE);
+    }
+    rw_write_unlock(ctx);
+    return ok;
+}
+
+int v71r7_lut_take_table_loss(void)
+{
+    LutLargeCtx *lg = lut_large_get(lut_ctx_get());
+    return lg && __atomic_exchange_n(&lg->lost, 0u, __ATOMIC_ACQ_REL) != 0u;
+}
+
 EXACT_TEXT int v71r7_lut_exact_release(void)
 {
     LutCoreCtx *ctx = lut_ctx_get();
     if (!ctx) return 1;
+    if (lut_large_busy(ctx) || lut_large_ready(ctx)) {
+        return lut_large_retire(ctx, lut_large_get(ctx));
+    }
     ExactTable *table = &ctx->exact;
     if (!exact_claim(table)) {
         return 0;
@@ -1480,12 +1591,18 @@ static int still_stage_configured(void)
            ((v71r7_lut_effective_stage_mask() & V71R7_LUT_STAGE_STILL) != 0u);
 }
 
+/* The preview of a large LUT needs the table as well. */
+static int table_wanted(LutCoreCtx *ctx)
+{
+    return lut_large_ready(ctx) || still_stage_configured();
+}
+
 static EXACT_TEXT void exact_drop(ExactTable *table)
 {
     __atomic_store_n(&table->busy, 0, __ATOMIC_RELEASE);
     LutCoreCtx *ctx = (LutCoreCtx *)((uint8_t *)table - offsetof(LutCoreCtx, exact));
     if (!fx_z8_lut_io_epoch(v71r7_io_gate()) || v71r7_smp_is_pool_suspended() ||
-        !still_stage_configured() ||
+        !table_wanted(ctx) ||
         !__atomic_load_n(&ctx->active, __ATOMIC_ACQUIRE))
         (void)v71r7_lut_exact_release();
 }
@@ -1540,7 +1657,7 @@ EXACT_TEXT int v71r7_lut_exact_step(void)
     if (!ctx) return 0;
     if (lut_large_busy(ctx)) return 0;
     if (v71r7_smp_is_pool_suspended() || !fx_z8_lut_io_epoch(v71r7_io_gate()) ||
-        !still_stage_configured()) {
+        !table_wanted(ctx)) {
         (void)v71r7_lut_exact_release();
         return 0;
     }

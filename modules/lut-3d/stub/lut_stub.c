@@ -119,11 +119,14 @@ int v71r7_lut_stream_is_large(void *stream_handle)
     return 0;
 }
 
-uint8_t *v71r7_lut_stream_slab(void *stream_handle)
+uint8_t *v71r7_lut_stream_slab_hold(void *stream_handle)
 {
     (void)stream_handle;
     return NULL;
 }
+
+void v71r7_lut_stream_slab_drop(void *stream_handle) { (void)stream_handle; }
+int v71r7_lut_take_table_loss(void) { return 0; }
 
 uint32_t v71r7_lut_stream_large_pages(void *stream_handle)
 {

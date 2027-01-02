@@ -48,7 +48,11 @@ int v71r7_lut_review_nv16_cached(uint32_t gen, uint8_t *y, uint8_t *uv,
  * a compact table in the exact-table slab; the worker writes the canonical
  * 64 MiB table to a card cache and copies it back before committing. */
 int      v71r7_lut_stream_is_large(void *stream_handle);
-uint8_t *v71r7_lut_stream_slab(void *stream_handle);
+/* The table being loaded, held until the drop; 0 once the pool took it back. */
+uint8_t *v71r7_lut_stream_slab_hold(void *stream_handle);
+void     v71r7_lut_stream_slab_drop(void *stream_handle);
+/* 1 once after the pool took the table of a large LUT back: the LUT is off until it is loaded again. */
+int      v71r7_lut_take_table_loss(void);
 uint32_t v71r7_lut_stream_large_pages(void *stream_handle);
 uint32_t v71r7_lut_stream_grid(void *stream_handle);
 void    *v71r7_lut_stream_begin_pass(uint32_t generation, uint32_t pass,
