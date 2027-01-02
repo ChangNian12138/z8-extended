@@ -5,6 +5,7 @@
  * Freestanding C11, scalar-only (-mgeneral-regs-only), zero .data/.bss.
  */
 #include "z8_native_photo_platform.h"
+#include "z8_hdf_async.h"
 #include <string.h>
 
 #define FN(a, t) ((t)(uintptr_t)UINT64_C(a))
@@ -288,7 +289,7 @@ static int allocate_cb(void *o, uint32_t requested, struct z8_nfsp_allocation *b
      * large 45MP still blocks (>24 MiB) NEVER trigger a 2x transient spacer spike (188 MiB)
      * that could starve stock PhotoDevelop (0x40eac56c unchecked NULL deref). If a large
      * block straddles 512 MiB, keep it directly for ARM NEON (XM6 cleanly falls back OOB). */
-    if (!z8_fs_plat_alloc_class24(requested, b)) {
+    if (!z8_fs_plat_alloc_class24_reserved(requested, Z8_HDF_PLAYBACK_RESERVE_BYTES, b)) {
         return 0;
     }
     if (!z8_fs_plat_span_straddles_512m(b->dma, b->actual) ||
@@ -297,7 +298,9 @@ static int allocate_cb(void *o, uint32_t requested, struct z8_nfsp_allocation *b
     }
     struct z8_nfsp_allocation fresh;
     memset(&fresh, 0, sizeof(fresh));
-    int fresh_ok = z8_fs_plat_alloc_class24(requested, &fresh);
+    int fresh_ok = z8_fs_plat_alloc_class24_reserved(requested,
+                                                     Z8_HDF_PLAYBACK_RESERVE_BYTES,
+                                                     &fresh);
     if (fresh_ok && !z8_fs_plat_span_straddles_512m(fresh.dma, fresh.actual)) {
         uint64_t spacer_dma = b->dma;
         uint32_t spacer_actual = b->actual;
@@ -337,6 +340,31 @@ static const uint8_t *map_source_cb(void *o, uint64_t dma, uint32_t bytes)
     }
     FN(0x40d2b940, int (*)(void *, uint32_t))(cpu, (uint32_t)span);
     return cpu + (dma - line_base);
+}
+
+/* Only called under the native reader's generation pin after source_span()
+ * has proved that the firmware owns the whole pair. The same stock cache
+ * alias must cover the two sides and the whole intervening sub-page. */
+__attribute__((section(".reserve_slot_a.lut_chroma"),noinline,minsize))
+const uint8_t *z8_fs_plat_map_owned_chroma(const struct z8_nfsp_plane *d,
+                                           uint64_t addr, uint32_t bytes)
+{
+    if (!z8_fs_owned_chroma_crossing(d, addr, bytes)) return 0;
+    const uint64_t lo = UINT64_C(0x8adf8da00), hi = UINT64_C(0x8adf8dc00);
+    uint8_t *left = cpu_alias(lo - 64u, 64u);
+    uint8_t *right = cpu_alias(hi, 64u);
+    if (!left || !right) return 0;
+    uint64_t delta = (uintptr_t)left - (lo - 64u);
+    if ((uintptr_t)right != hi + delta) return 0;
+    for (uint64_t a = lo; a < hi; a += 64u) {
+        if (FN(0x41186718, uint64_t (*)(uint64_t))(a) != a + delta) return 0;
+    }
+    if (FN(0x41186718, uint64_t (*)(uint64_t))(addr) != addr + delta ||
+        FN(0x41186718, uint64_t (*)(uint64_t))(addr + bytes - 1u) != addr + bytes - 1u + delta)
+        return 0;
+    uint8_t *cpu = (uint8_t *)(uintptr_t)(addr + delta);
+    FN(0x40d2b940, int (*)(void *, uint32_t))(cpu, bytes);
+    return cpu;
 }
 
 static void yield_cb(void *o)
@@ -429,7 +457,7 @@ void z8_nfsp_v66_ops(struct z8_nfsp_ops *ops)
 static int native_alloc_raw_cb(void *ctx, uint32_t requested, struct z8_nfsp_allocation *out)
 {
     (void)ctx;
-    return z8_fs_plat_alloc_class24(requested, out);
+    return z8_fs_plat_alloc_class24_reserved(requested, Z8_HDF_PLAYBACK_RESERVE_BYTES, out);
 }
 
 static void native_release_raw_cb(void *ctx, struct z8_nfsp_allocation *blk)

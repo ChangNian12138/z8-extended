@@ -10,7 +10,7 @@
 #include "z8_ai_ui_abi.h"
 #endif
 #ifndef Z8_NO_FILMSIM_HDF
-extern void filmsim_play_pressed(void);
+extern int filmsim_play_pressed(void);
 #endif
 
 #if !defined(Z8_NO_SQ_VIDEO) || !defined(Z8_NO_FACE_PRIORITY) || !defined(Z8_NO_FILMSIM_HDF) || defined(Z8_WITH_BIRD_AF)
@@ -24,7 +24,7 @@ void z8_input_key_decode(const uint8_t *raw_body, uint32_t *decoded_words)
     z8_fp_on_key_decode(raw_body, decoded_words);
 #endif
 #ifndef Z8_NO_FILMSIM_HDF
-    if (decoded_words[1] & 2u) filmsim_play_pressed();
+    if (decoded_words[1] & 2u) (void)filmsim_play_pressed();
 #endif
 #ifndef Z8_NO_SQ_VIDEO
     sq_on_key_decode(raw_body, decoded_words);

@@ -304,7 +304,7 @@ CC="$CC" bash "$ROOT/modules/filmsim-hdf/tests/run_xm6_bridge_test.sh"
 "$TMPDIR_TESTS/test_review_scaler_host"
 
 echo "[5/9] Host ASan+UBSan: modules/filmsim-hdf HDA1 Async Burst & Fault-Injection Stress"
-"$CC" "${ASAN_FLAGS[@]}" -pthread -DFILMSIM_HOST_TEST=1 \
+"$CC" "${ASAN_FLAGS[@]}" -pthread -DFILMSIM_HOST_TEST=1 -DV71R7_HOST_TEST=1 \
   -I"$ROOT/modules/filmsim-hdf/src/include" \
   -I"$ROOT/modules/filmsim-hdf/src/photo" \
   -I"$ROOT/modules/filmsim-hdf/src/runtime" \
@@ -329,6 +329,30 @@ echo "[5/9] Host ASan+UBSan: modules/filmsim-hdf HDA1 Async Burst & Fault-Inject
   "$ROOT/modules/filmsim-hdf/src/zf_grain/z8_zf_grain_kernels.c" \
   -lm -o "$TMPDIR_TESTS/test_hdf_async_burst"
 "$TMPDIR_TESTS/test_hdf_async_burst"
+
+echo "[5b/9] Host ASan+UBSan: modules/filmsim-hdf prepared/banded HDF byte-exactness"
+"$CC" "${ASAN_FLAGS[@]}" -DFILMSIM_HOST_TEST=1 -DV71R7_HOST_TEST=1 \
+  -I"$ROOT/modules/filmsim-hdf/src/include" \
+  -I"$ROOT/modules/filmsim-hdf/src/photo" \
+  -I"$ROOT/modules/filmsim-hdf/src/runtime" \
+  -I"$ROOT/modules/filmsim-hdf/src/pipeline" \
+  -I"$ROOT/modules/filmsim-hdf/src/hdf" \
+  -I"$ROOT/modules/filmsim-hdf/src/zf_grain" \
+  -I"$ROOT/core/include" \
+  -I"$ROOT/core/layer0" \
+  -I"$ROOT/core/runtime/lut" \
+  "$ROOT/modules/filmsim-hdf/tests/test_hdf_bands.c" \
+  "$ROOT/core/runtime/photo/z8_photo_source.c" \
+  "$ROOT/core/runtime/photo/z8_filmsim_pipeline.c" \
+  "$ROOT/modules/filmsim-hdf/src/pipeline/z8_filmsim_stage_hdf.c" \
+  "$ROOT/modules/filmsim-hdf/src/pipeline/z8_filmsim_stage_grain.c" \
+  "$ROOT/modules/filmsim-hdf/src/pipeline/z8_filmsim_assets.c" \
+  "$ROOT/modules/filmsim-hdf/src/hdf/z8_hdf.c" \
+  "$ROOT/modules/filmsim-hdf/src/hdf/z8_hdf_kernels.c" \
+  "$ROOT/modules/filmsim-hdf/src/zf_grain/z8_zf_grain.c" \
+  "$ROOT/modules/filmsim-hdf/src/zf_grain/z8_zf_grain_kernels.c" \
+  -lm -o "$TMPDIR_TESTS/test_hdf_bands"
+"$TMPDIR_TESTS/test_hdf_bands"
 
 echo "[6/9] Host ASan+UBSan: modules/ai-af + modules/face-priority + core/runtime/ext_menu (C 4.71)"
 # Exercise both sides of the six-module threshold and a full second page.

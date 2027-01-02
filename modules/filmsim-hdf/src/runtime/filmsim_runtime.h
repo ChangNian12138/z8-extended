@@ -11,6 +11,7 @@
 struct z8_native_filmsim_photo;
 struct z8_hdf_async_engine;
 struct filmsim_runtime_context;
+struct z8_xm6_bridge;
 
 /* Polled periodically by mux_worker (CPU2 prio 31, never GUI/IRQ/CPU0 capture).
  * Strict Dormant Bypass: allocates 0 bytes when filmsim.wlm is unloaded OR
@@ -27,9 +28,11 @@ void filmsim_runtime_on_card_change(void);
  * - pool_suspend(): cancels active work, releases held class24 arena_blk so
  *   Photo->Movie/Playback layout transitions never see class 0x24 BUSY.
  * - pool_resume(): clears suspend gate so next ui_poll() lazily restores arena. */
-void filmsim_play_pressed(void);
+int  filmsim_play_pressed(void);
 uint32_t filmsim_play_sequence(void);
+void filmsim_runtime_note_photo_activity(void);
 uint32_t filmsim_runtime_pool_suspend(void);
+uint32_t filmsim_runtime_power_off_suspend(void);
 void     filmsim_runtime_pool_resume(void);
 /* Return idle fixed NFSP arenas to Class 0x24 before a stock layout switch
  * (notably Menu -> Playback) may need the contiguous playback carve. */
@@ -54,7 +57,8 @@ int  filmsim_runtime_async_is_busy(void);
 int  filmsim_hda_path_pending(const char *path);
 int  filmsim_runtime_still_lut_active(void);
 void filmsim_async_notify_dcf_closed(const char *path, uint64_t size,
-                                     uint32_t card_epoch, uint32_t ticket_gen);
+                                     uint32_t card_epoch, uint32_t ticket_gen,
+                                     uint32_t file_id);
 
 /* Query active photo config; returns 1 and writes *out only if non-dormant. */
 int filmsim_runtime_photo_config(Z8FilmSimConfig *out, uint32_t *shot_seq_out);
@@ -66,7 +70,7 @@ int filmsim_runtime_photo_config(Z8FilmSimConfig *out, uint32_t *shot_seq_out);
 int filmsim_runtime_query_grain_exif(uint8_t *intensity_out, uint8_t *size_out);
 
 /* Return photo controller handle only when photo worker is active & ready; else NULL.
- * filmsim_runtime_photo_slot(0) == filmsim_runtime_photo(); slot 1 is the V71.5 burst slot. */
+ * filmsim_runtime_photo_slot(0) == filmsim_runtime_photo(); slots 1/2/3 are burst slots. */
 struct z8_native_filmsim_photo *filmsim_runtime_photo(void);
 struct z8_native_filmsim_photo *filmsim_runtime_photo_slot(unsigned slot_idx);
 
@@ -163,6 +167,7 @@ int            filmsim_runtime_live_push_layer0_nv12(const uint8_t *y, const uin
 int            filmsim_runtime_live_layer0_feed_active(void);
 int            filmsim_runtime_live_independent_active(void);
 int            filmsim_runtime_xm6_still_in_flight(void);
+const struct z8_xm6_bridge *filmsim_runtime_xm6_bridge(void);
 int            filmsim_runtime_photo_active(void);
 
 /* Legacy V70 I420 stubs retained for symbol/test compatibility. */

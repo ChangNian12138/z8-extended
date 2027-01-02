@@ -679,8 +679,9 @@ void z8_fp_on_key_decode(const uint8_t *raw, uint32_t *words) {
     if (raw[0]) words[1] &= ~2u;
 }
 
-void filmsim_play_pressed(void) {
+int filmsim_play_pressed(void) {
     ++play_keys;
+    return 1;
 }
 
 static void test_shared_input_without_sq(void) {

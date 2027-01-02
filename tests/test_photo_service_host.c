@@ -31,8 +31,10 @@ static uint32_t stock_0x406bd954(uint32_t event, void *payload) { assert(event &
 static int filmsim_runtime_async_is_busy(void) { return 1; }
 
 static unsigned delivered[2];
-static void filmsim_async_notify_dcf_closed(const char *path, uint64_t size, uint32_t epoch, uint32_t gen)
+static void filmsim_async_notify_dcf_closed(const char *path, uint64_t size, uint32_t epoch,
+                                            uint32_t gen, uint32_t file_id)
 {
+    (void)file_id;
     assert(!state.ticket_lock && epoch == state.card_epoch);
     assert(path[0] == 'A' || path[0] == 'B');
     unsigned drive = path[0] - 'A';

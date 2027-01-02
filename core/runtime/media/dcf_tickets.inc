@@ -75,6 +75,7 @@ struct live_async_jpg_note {
  uint64_t size;
  uint32_t epoch;
  uint32_t gen;
+ uint32_t file_id;
 };
 
 static __attribute__((section(".r463_ext.hdf"),noinline,minsize))
@@ -90,12 +91,14 @@ void live_async_jpg_collect(const struct live_ticket *q,
  dst->size=q->size;
  dst->epoch=q->card_epoch;
  dst->gen=q->generation;
+ dst->file_id=q->file_id;
 }
 
 static __attribute__((section(".r463_ext.hdf"),noinline,minsize))
 void live_async_jpg_flush(const struct live_async_jpg_note *notes, unsigned n_notes) {
  for(unsigned i=0u;i<n_notes;i++)
-  filmsim_async_notify_dcf_closed(notes[i].path,notes[i].size,notes[i].epoch,notes[i].gen);
+  filmsim_async_notify_dcf_closed(notes[i].path,notes[i].size,notes[i].epoch,
+                                  notes[i].gen,notes[i].file_id);
 }
 
 static __attribute__((noinline,minsize)) void ticket_recount(DcfState *r,const struct live_ticket *tab,unsigned cap){

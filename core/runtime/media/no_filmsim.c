@@ -11,7 +11,7 @@ extern void v71r7_photo_menu_on_card_change(void);
 void filmsim_runtime_ui_poll(void) {}
 void filmsim_runtime_on_stop(void) { v71r7_layer0_lifecycle_stop(); }
 void filmsim_runtime_on_card_change(void) { v71r7_photo_menu_on_card_change(); }
-void filmsim_play_pressed(void) {}
+int filmsim_play_pressed(void) { return 0; }
 uint32_t filmsim_play_sequence(void) { return 0u; }
 uint32_t filmsim_runtime_pool_suspend(void)
 {
@@ -27,9 +27,10 @@ int filmsim_runtime_async_is_busy(void) { return 0; }
 int filmsim_hda_path_pending(const char *path) { (void)path; return 0; }
 uint32_t filmsim_hda_storage_claim(void) { return 0u; }
 int filmsim_still_slots_busy(void) { return 0; }
-void filmsim_async_notify_dcf_closed(const char *path, uint64_t size, uint32_t epoch, uint32_t generation)
+void filmsim_async_notify_dcf_closed(const char *path, uint64_t size, uint32_t epoch,
+                                     uint32_t generation, uint32_t file_id)
 {
-    (void)path; (void)size; (void)epoch; (void)generation;
+    (void)path; (void)size; (void)epoch; (void)generation; (void)file_id;
 }
 int filmsim_runtime_live_mode(void) { return FILMSIM_LIVE_MODE_OFF; }
 uint32_t filmsim_runtime_live_is_busy(void) { return 0u; }

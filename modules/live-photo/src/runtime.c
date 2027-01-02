@@ -277,7 +277,7 @@ static __attribute__((section(".r463_ext.hdf"),noinline,minsize)) int live_real_
 #define filmsim_play_sequence()           0u
 #define filmsim_runtime_async_is_busy()   (0)
 #define filmsim_hda_path_pending(p)       (0)
-#define filmsim_async_notify_dcf_closed(p, s, e, g) ((void)(p), (void)(s), (void)(e), (void)(g))
+#define filmsim_async_notify_dcf_closed(p, s, e, g, i) ((void)(p), (void)(s), (void)(e), (void)(g), (void)(i))
 #else
 extern int filmsim_hda_path_pending(const char *path);
 #endif
